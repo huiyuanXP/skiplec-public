@@ -8,7 +8,7 @@
   "dependencies": {
     "@mariozechner/pi-agent-core": "0.73.1",
     "@mariozechner/pi-ai": "0.73.1",
-    "katex": "0.16.27",
-    "typebox": "1.1.24"
+    "katex": "0.19.4",
+    "typebox": "1.4.13"
   }
 }
