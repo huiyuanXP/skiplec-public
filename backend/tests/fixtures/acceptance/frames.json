@@ -1,0 +1,11 @@
+{
+  "frame_00_00": {
+    "detailed_markdown": "Epsilon-greedy_explores"
+  },
+  "frame_00_30": {
+    "detailed_markdown": "UCB_optimism"
+  },
+  "frame_01_00": {
+    "detailed_markdown": "Thompson_sampling_Beta"
+  }
+}

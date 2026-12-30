@@ -1,0 +1,494 @@
+{
+  "layout": {
+    "pages": [
+      {
+        "pageIndex": 0,
+        "width": 612.0,
+        "height": 792.0,
+        "blocks": [
+          {
+            "id": "p0-b1",
+            "pageIndex": 0,
+            "bbox": [
+              72,
+              72,
+              540,
+              100
+            ],
+            "type": "text",
+            "text": "Field methods series. All measurements and references in this example are fictional.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p0-b2",
+            "pageIndex": 0,
+            "bbox": [
+              72,
+              144,
+              540,
+              196
+            ],
+            "type": "title",
+            "text": "A Pocket Counter for Comparing Two Solar Roofs",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p0-b11",
+            "pageIndex": 0,
+            "bbox": [
+              72,
+              270,
+              540,
+              290
+            ],
+            "type": "title",
+            "text": "Abstract",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p0-b12",
+            "pageIndex": 0,
+            "bbox": [
+              72,
+              309,
+              540,
+              465
+            ],
+            "type": "text",
+            "text": "A mobile solar panel can spend each day on one of two roofs. We ask whether a short trial can identify the better site when only the chosen roof yields a measurement. A counter stores the numbers of visits and full charges for each site. In a ten-day example, the east roof leads after eight days, but two more visits erase its advantage. We report both counts alongside each rate so that readers can reconstruct the decision.",
+            "isTranslatableText": true
+          }
+        ]
+      },
+      {
+        "pageIndex": 1,
+        "width": 612.0,
+        "height": 792.0,
+        "blocks": [
+          {
+            "id": "p1-b0",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              62,
+              540,
+              80
+            ],
+            "type": "title",
+            "text": "1 Trial design",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b1",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              92,
+              540,
+              146
+            ],
+            "type": "text",
+            "text": "The garden shed faces east and the tool room faces west. A volunteer carries a single panel to one roof at dawn and checks the battery at dusk. The same battery starts empty each morning [1].",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b2",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              152,
+              540,
+              224
+            ],
+            "type": "text",
+            "text": "On day t we record r_t = 1 for a full charge and r_t = 0 otherwise. The unvisited site has no observation. Entering a zero there would confuse a missing measurement with an observed failure.",
+            "isTranslatableText": true,
+            "mathSpans": [
+              {
+                "type": "inline_equation",
+                "text": "r_t = 1"
+              },
+              {
+                "type": "inline_equation",
+                "text": "r_t = 0"
+              }
+            ]
+          },
+          {
+            "id": "p1-b3",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              230,
+              540,
+              274
+            ],
+            "type": "text",
+            "text": "We alternate sites for eight days. This schedule gives each site four observations before the first comparison and keeps the decision independent of earlier results.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b4",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              282,
+              540,
+              326
+            ],
+            "type": "text",
+            "text": "To expose the effect of a small sample, we then make one more visit to each site and compare the two rankings [1, 2].",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b5",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              342,
+              540,
+              360
+            ],
+            "type": "title",
+            "text": "2 Counting outcomes",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b6",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              370,
+              540,
+              439
+            ],
+            "type": "text",
+            "text": "Each site has a card with two columns. We mark a visit in the first column every time the panel arrives. We mark the second column only after a full charge. Figure 1 illustrates the first eight days.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b7",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              447,
+              540,
+              503
+            ],
+            "type": "text",
+            "text": "The east card has three successes and the west card has two. The difference is one charge in four visits, which corresponds to a lead of 25 percentage points.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b8",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              509,
+              540,
+              549
+            ],
+            "type": "text",
+            "text": "A rate is defined only after the first visit. Until then, a blank cell indicates that there is no estimate for the site.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b9",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              556,
+              540,
+              598
+            ],
+            "type": "text",
+            "text": "The cards retain their counts overnight. A new observer can continue the trial without copying the previous entries or rounding the rates.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b10",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              620,
+              540,
+              638
+            ],
+            "type": "title",
+            "text": "3 Updating a card",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p1-b11",
+            "pageIndex": 1,
+            "bbox": [
+              72,
+              652,
+              540,
+              718
+            ],
+            "type": "text",
+            "text": "Let n count visits and s count full charges. A new observation r changes the pair to (n + 1, s + r). The revised estimate is (s + r) / (n + 1). The other card stays unchanged.",
+            "isTranslatableText": true,
+            "mathSpans": [
+              {
+                "type": "inline_equation",
+                "text": "(n + 1, s + r)"
+              },
+              {
+                "type": "inline_equation",
+                "text": "(s + r) / (n + 1)"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "pageIndex": 2,
+        "width": 612.0,
+        "height": 792.0,
+        "blocks": [
+          {
+            "id": "p2-b0",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              58,
+              540,
+              188
+            ],
+            "type": "image",
+            "text": "Figure 1: The first four visits to each roof. Filled circles denote a full charge.",
+            "isTranslatableText": false,
+            "imagePath": "roof-visits.png",
+            "translationSkipKind": "hard",
+            "translationSkipReason": "image_block"
+          },
+          {
+            "id": "p2-b2",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              199,
+              540,
+              243
+            ],
+            "type": "text",
+            "text": "Reading each row from left to right gives the results in visit order. The days in the two rows alternate, so adjacent marks in one row are two days apart.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p2-b3",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              255,
+              540,
+              273
+            ],
+            "type": "title",
+            "text": "3.1 The last two days",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p2-b4",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              282,
+              540,
+              330
+            ],
+            "type": "text",
+            "text": "The east roof returns a partial charge on day nine. Its count becomes n = 5 with s = 3, and its observed success rate falls from 0.75 to 0.60.",
+            "isTranslatableText": true,
+            "mathSpans": [
+              {
+                "type": "inline_equation",
+                "text": "n = 5"
+              },
+              {
+                "type": "inline_equation",
+                "text": "s = 3"
+              }
+            ]
+          },
+          {
+            "id": "p2-b5",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              338,
+              540,
+              386
+            ],
+            "type": "text",
+            "text": "The west roof returns a full charge on day ten. With s = 3 in five visits, it now matches the east roof. Table 1 summarizes both cards.",
+            "isTranslatableText": true,
+            "mathSpans": [
+              {
+                "type": "inline_equation",
+                "text": "s = 3"
+              }
+            ]
+          },
+          {
+            "id": "p2-b6",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              402,
+              540,
+              420
+            ],
+            "type": "title",
+            "text": "3.2 A tie after ten days",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p2-b7",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              429,
+              540,
+              473
+            ],
+            "type": "text",
+            "text": "We can use a fair coin to pick the next site [2]. A tie in observed rates leaves open the question of which site is better over a full season.",
+            "isTranslatableText": true
+          },
+          {
+            "id": "p2-b8",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              484,
+              540,
+              588
+            ],
+            "type": "table",
+            "text": "Table 1: Charge counts after ten days.",
+            "isTranslatableText": false,
+            "html": "<table><thead><tr><th>Site</th><th>Visits</th><th>Full charges</th></tr></thead><tbody><tr><td>East</td><td>5</td><td>3</td></tr><tr><td>West</td><td>5</td><td>3</td></tr></tbody></table>",
+            "translationSkipKind": "hard",
+            "translationSkipReason": "table_block"
+          },
+          {
+            "id": "p2-b9",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              608,
+              540,
+              626
+            ],
+            "type": "title",
+            "text": "References",
+            "isTranslatableText": false,
+            "translationSkipKind": "soft",
+            "translationSkipReason": "reference_section"
+          },
+          {
+            "id": "p2-b10",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              646,
+              540,
+              674
+            ],
+            "type": "ref_text",
+            "text": "[1] Solar Garden Project. Daily setup and battery checks. Field card A.",
+            "isTranslatableText": false,
+            "translationSkipKind": "hard",
+            "translationSkipReason": "reference_block"
+          },
+          {
+            "id": "p2-b11",
+            "pageIndex": 2,
+            "bbox": [
+              72,
+              684,
+              540,
+              712
+            ],
+            "type": "ref_text",
+            "text": "[2] Solar Garden Project. Breaking ties between roof sites. Field card B.",
+            "isTranslatableText": false,
+            "translationSkipKind": "hard",
+            "translationSkipReason": "reference_block"
+          }
+        ]
+      }
+    ]
+  },
+  "translation": {
+    "blocks": {
+      "p0-b11": {
+        "source_hash": "d21b4a64a2d8656a0fdf7ab2e89a49164ac504686cfa2a3d442e87c209286330",
+        "source_text": "Abstract",
+        "translated_text": "摘要",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p0-b12": {
+        "source_hash": "5f99adcac6a48509daaf41c47f6b9fbc8d1b547ad4b3b4a18d9f412661afce73",
+        "source_text": "A mobile solar panel can spend each day on one of two roofs. We ask whether a short trial can identify the better site when only the chosen roof yields a measurement. A counter stores the numbers of visits and full charges for each site. In a ten-day example, the east roof leads after eight days, but two more visits erase its advantage. We report both counts alongside each rate so that readers can reconstruct the decision.",
+        "translated_text": "一块移动太阳能板每天可以放在两个屋顶之一。每天只能测量所选屋顶，我们想知道短期试验能否找出更好的位置。计数器分别记录每处的放置次数和充满电的次数。在十天的示例中，东侧屋顶在第八天领先，随后两次放置使这一优势消失。我们同时给出两项计数和比率，便于读者复原决策过程。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b0": {
+        "source_hash": "72da9d030767b142e1cf1ff0c1a21fcd29363216281cf34bfbd944247bba516b",
+        "source_text": "1 Trial design",
+        "translated_text": "1 试验设计",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b1": {
+        "source_hash": "5b43f5a11c3678849ad90d7228f346385494fe81db4128850cea3349a0ed0c6e",
+        "source_text": "The garden shed faces east and the tool room faces west. A volunteer carries a single panel to one roof at dawn and checks the battery at dusk. The same battery starts empty each morning [1].",
+        "translated_text": "花园小屋朝东，工具房朝西。志愿者在黎明时把唯一一块太阳能板带到一处屋顶，在黄昏时检查电池。同一块电池每天早晨都从空电量开始 [1]。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b2": {
+        "source_hash": "fac11aef5d126277919db8c28e9779baf56dd2d9c24bee8b7462e236ebd4dc4a",
+        "source_text": "On day t we record r_t = 1 for a full charge and r_t = 0 otherwise. The unvisited site has no observation. Entering a zero there would confuse a missing measurement with an observed failure.",
+        "translated_text": "在第 t 天，充满电记作 r_t = 1，其余情况记作 r_t = 0。未放置面板的一侧没有观测值。在那里填零会把缺失的测量和观测到的失败混为一谈。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b3": {
+        "source_hash": "f5fb303c41a761d3c86497b56b2555c882c32cbcd6f2a479d1871db5922a7b15",
+        "source_text": "We alternate sites for eight days. This schedule gives each site four observations before the first comparison and keeps the decision independent of earlier results.",
+        "translated_text": "前八天轮流选择两处屋顶。这样每处在第一次比较之前都有四次观测，选址也不受先前结果影响。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b4": {
+        "source_hash": "10c1fc38e93495f31117e3a2de54fb0b333f7e2a2f66fe76024551f1e5be7d62",
+        "source_text": "To expose the effect of a small sample, we then make one more visit to each site and compare the two rankings [1, 2].",
+        "translated_text": "为了展示小样本的影响，我们随后再到每处各测一次，并比较两次排名 [1, 2]。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b5": {
+        "source_hash": "6f2a40b94aeb3b01ff3098232054b7f214d3c19f0a57d07da8fda9c231c496d0",
+        "source_text": "2 Counting outcomes",
+        "translated_text": "2 结果计数",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b6": {
+        "source_hash": "f1561a4ccec29d56aa82fe3c7d5b8c291d21d86525935dac3e445e2f994e4865",
+        "source_text": "Each site has a card with two columns. We mark a visit in the first column every time the panel arrives. We mark the second column only after a full charge. Figure 1 illustrates the first eight days.",
+        "translated_text": "每处屋顶都有一张两栏记录卡。每放置一次面板，就在第一栏做一个标记。只有充满电时才在第二栏做标记。图 1 展示了前八天的情况。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      },
+      "p1-b7": {
+        "source_hash": "4ce72caf79c633fbda2bfb3d985c4902caa0e699b94080050b0762766618818c",
+        "source_text": "The east card has three successes and the west card has two. The difference is one charge in four visits, which corresponds to a lead of 25 percentage points.",
+        "translated_text": "东侧记录卡上有三次成功，西侧有两次。四次放置相差一次充满电，对应的领先幅度为 25 个百分点。",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    },
+    "file_name": "note.md",
+    "model": "sample",
+    "target_language": "zh-CN",
+    "version": 1
+  }
+}

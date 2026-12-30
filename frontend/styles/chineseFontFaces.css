@@ -1,0 +1,7 @@
+/*
+ * Bundled Simplified Chinese webfonts. The app entry reaches these through fontFaces.css, so the app
+ * and offline notes carry them; the marketing site links this file as its own stylesheet and loads
+ * it only when the interface language is Chinese, so English pages download neither the faces nor the slices.
+ */
+@import '@fontsource-variable/noto-sans-sc/wght.css';
+@import '@fontsource-variable/noto-serif-sc/wght.css';

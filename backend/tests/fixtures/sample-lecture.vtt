@@ -1,0 +1,285 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:02.500
+Imagine two rooftops.
+
+2
+00:00:02.500 --> 00:00:05.000
+We have one solar panel.
+
+3
+00:00:05.000 --> 00:00:07.500
+It fits on either roof.
+
+4
+00:00:07.500 --> 00:00:10.000
+Call them east and west.
+
+5
+00:00:10.000 --> 00:00:12.500
+Each morning we choose one.
+
+6
+00:00:12.500 --> 00:00:15.000
+We leave it there all day.
+
+7
+00:00:15.000 --> 00:00:17.500
+At dusk we check the battery.
+
+8
+00:00:17.500 --> 00:00:20.000
+A full charge earns one point.
+
+9
+00:00:20.000 --> 00:00:22.500
+Anything less earns zero.
+
+10
+00:00:22.500 --> 00:00:25.000
+We record that single result.
+
+11
+00:00:25.000 --> 00:00:27.500
+The other roof stays empty.
+
+12
+00:00:27.500 --> 00:00:30.000
+Its reward remains unknown.
+
+13
+00:00:30.000 --> 00:00:32.500
+Clouds change from day to day.
+
+14
+00:00:32.500 --> 00:00:35.000
+One sunny day proves little.
+
+15
+00:00:35.000 --> 00:00:37.500
+Our goal is simple.
+
+16
+00:00:37.500 --> 00:00:40.000
+Collect many full charges.
+
+17
+00:00:40.000 --> 00:00:42.500
+Which roof should we try?
+
+18
+00:00:42.500 --> 00:00:45.000
+This is a bandit problem.
+
+19
+00:00:45.000 --> 00:00:47.500
+Start with a small trial.
+
+20
+00:00:47.500 --> 00:00:50.000
+Alternate the two roofs.
+
+21
+00:00:50.000 --> 00:00:52.500
+Give each roof four days.
+
+22
+00:00:52.500 --> 00:00:55.000
+Read the dots from left to right.
+
+23
+00:00:55.000 --> 00:00:57.500
+A solid dot means success.
+
+24
+00:00:57.500 --> 00:01:00.000
+A ring means failure.
+
+25
+00:01:00.000 --> 00:01:02.500
+Look at the east roof.
+
+26
+00:01:02.500 --> 00:01:05.000
+Three days gave full charges.
+
+27
+00:01:05.000 --> 00:01:07.500
+One day fell short.
+
+28
+00:01:07.500 --> 00:01:10.000
+Now look at the west roof.
+
+29
+00:01:10.000 --> 00:01:12.500
+Two days gave full charges.
+
+30
+00:01:12.500 --> 00:01:15.000
+Two days fell short.
+
+31
+00:01:15.000 --> 00:01:17.500
+Divide wins by trials.
+
+32
+00:01:17.500 --> 00:01:20.000
+East scores three quarters.
+
+33
+00:01:20.000 --> 00:01:22.500
+West scores one half.
+
+34
+00:01:22.500 --> 00:01:25.000
+East leads by a quarter.
+
+35
+00:01:25.000 --> 00:01:27.500
+Can we trust that lead?
+
+36
+00:01:27.500 --> 00:01:30.000
+Four trials leave some doubt.
+
+37
+00:01:30.000 --> 00:01:32.500
+Let us update the totals.
+
+38
+00:01:32.500 --> 00:01:35.000
+Try the east roof again.
+
+39
+00:01:35.000 --> 00:01:37.500
+Suppose the battery falls short.
+
+40
+00:01:37.500 --> 00:01:40.000
+Record a zero for today.
+
+41
+00:01:40.000 --> 00:01:42.500
+The count rises to five.
+
+42
+00:01:42.500 --> 00:01:45.000
+The wins stay at three.
+
+43
+00:01:45.000 --> 00:01:47.500
+Divide three by five.
+
+44
+00:01:47.500 --> 00:01:50.000
+The new rate is sixty percent.
+
+45
+00:01:50.000 --> 00:01:52.500
+The west rate stays the same.
+
+46
+00:01:52.500 --> 00:01:55.000
+Why leave it alone?
+
+47
+00:01:55.000 --> 00:01:57.500
+We only measured the east.
+
+48
+00:01:57.500 --> 00:02:00.000
+Now try the west roof.
+
+49
+00:02:00.000 --> 00:02:02.500
+This time we earn one point.
+
+50
+00:02:02.500 --> 00:02:05.000
+West has three wins too.
+
+51
+00:02:05.000 --> 00:02:07.500
+Both roofs have five trials.
+
+52
+00:02:07.500 --> 00:02:10.000
+Their rates are now equal.
+
+53
+00:02:10.000 --> 00:02:12.500
+The early lead has vanished.
+
+54
+00:02:12.500 --> 00:02:15.000
+How should we break the tie?
+
+55
+00:02:15.000 --> 00:02:17.647
+Here is one simple rule.
+
+56
+00:02:17.647 --> 00:02:20.294
+Flip a coin for ties.
+
+57
+00:02:20.294 --> 00:02:22.941
+Otherwise roll a ten sided die.
+
+58
+00:02:22.941 --> 00:02:25.588
+On one we explore.
+
+59
+00:02:25.588 --> 00:02:28.235
+Pick a roof at random.
+
+60
+00:02:28.235 --> 00:02:30.882
+Both choices remain possible.
+
+61
+00:02:30.882 --> 00:02:33.529
+On other rolls we exploit.
+
+62
+00:02:33.529 --> 00:02:36.176
+Choose the current leader.
+
+63
+00:02:36.176 --> 00:02:38.823
+Even a leader can fail.
+
+64
+00:02:38.823 --> 00:02:41.470
+Keep updating the counts.
+
+65
+00:02:41.470 --> 00:02:44.117
+Try ten more mornings.
+
+66
+00:02:44.117 --> 00:02:46.764
+Log every choice and result.
+
+67
+00:02:46.764 --> 00:02:49.411
+Count the full charges.
+
+68
+00:02:49.411 --> 00:02:52.058
+Then change the rule.
+
+69
+00:02:52.058 --> 00:02:54.705
+Explore on two rolls instead.
+
+70
+00:02:54.705 --> 00:02:57.352
+Repeat over many trials.
+
+71
+00:02:57.352 --> 00:03:00.000
+Compare the average totals.

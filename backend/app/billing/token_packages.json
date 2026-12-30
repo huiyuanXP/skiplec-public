@@ -1,0 +1,23 @@
+{
+  "test": {
+    "price_cents": 50,
+    "tokens": 1,
+    "name": "Test Pack",
+    "admin_only": true
+  },
+  "basic": {
+    "price_cents": 500,
+    "tokens": 500,
+    "name": "Basic Pack"
+  },
+  "standard": {
+    "price_cents": 1000,
+    "tokens": 1200,
+    "name": "Standard Pack"
+  },
+  "premium": {
+    "price_cents": 2500,
+    "tokens": 3500,
+    "name": "Premium Pack"
+  }
+}

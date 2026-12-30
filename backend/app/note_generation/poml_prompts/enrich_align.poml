@@ -1,0 +1,31 @@
+<poml>
+  <system-msg>你负责把一篇已有的讲座笔记与这节课的录音转录对齐：为笔记的每一章找出老师讲这一章内容的时间段。只输出 JSON。</system-msg>
+
+  <human-msg>
+    <task>为笔记的 {{ chapter_count }} 章分别给出转录中的时间段，并找出不属于任何一章、但有学习价值的讲话时间段。</task>
+
+    <cp caption="讲座">
+      <p><b>讲座标题：</b>{{ lecture_title }}</p>
+      <p><b>笔记语言：</b>{{ language }}</p>
+      <p><b>录音时长：</b>{{ duration_text }}</p>
+    </cp>
+
+    <cp caption="笔记章节（格式：编号. 标题 / 概述 / 开头）">
+      <text syntax="text">{{ chapters_text }}</text>
+    </cp>
+
+    <cp caption="录音转录（格式：[mm:ss] 内容）">
+      <text syntax="text">{{ transcript_text }}</text>
+    </cp>
+
+    <cp caption="对齐规则">
+      <p>1. 每章给出 0–4 个时间段 `{"start": "mm:ss", "end": "mm:ss"}`，覆盖老师讲解这一章内容的全部讲话；老师回头再讲某章时，为该章追加一个时间段。</p>
+      <p>2. 不同章的时间段可以重叠；老师没有讲到的章给空列表。</p>
+      <p>3. 时间取自转录行首的时间戳，分钟可以超过 59（例如 `75:20`）。时间段宁可稍宽，不要截断讲解。</p>
+      <p>4. `extra` 列出不属于任何一章、但对学习有用的讲话：课程安排、考试或作业说明、额外例子、课堂问答、与本课相关的扩展。寒暄、调试设备、点名等不列入。</p>
+      <p>5. `chapters` 里的 `id` 使用上面的章节编号，每章恰好出现一次。</p>
+    </cp>
+
+    <output-format>只输出一个 JSON 对象：{"chapters": [{"id": 1, "ranges": [{"start": "mm:ss", "end": "mm:ss"}]}], "extra": [{"start": "mm:ss", "end": "mm:ss"}]}，不要输出解释或代码块。</output-format>
+  </human-msg>
+</poml>

@@ -1,0 +1,69 @@
+"""Feature purposes that can bind a default Profile.
+
+Each feature registers its purpose when its module loads so the kernel does not
+need to know about plugins.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+_PURPOSE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+PurposeNeeds = Literal["chat", "vision", "tools"]
+
+
+@dataclass(frozen=True)
+class PurposeDefinition:
+    purpose_id: str
+    # Non-admin users may only pick the note-generation model list for this purpose.
+    platform_note_models: bool = False
+    # Capability an Agent Provider must satisfy to serve this purpose's default.
+    needs: PurposeNeeds = "chat"
+    # Resolve this purpose's model from another purpose when no saved default is usable.
+    fallback_purpose: str | None = None
+    # Sent as reasoning_effort for this purpose instead of the model-family default.
+    reasoning_effort: str | None = None
+
+
+_purposes: dict[str, PurposeDefinition] = {}
+
+
+def register_purpose(definition: PurposeDefinition | str) -> None:
+    if isinstance(definition, str):
+        definition = PurposeDefinition(definition)
+    if not _PURPOSE_ID_RE.fullmatch(definition.purpose_id):
+        raise ValueError(f"Invalid purpose id: {definition.purpose_id!r}")
+    existing = _purposes.get(definition.purpose_id)
+    if existing == definition:
+        return
+    if existing is not None:
+        raise ValueError(f"Purpose {definition.purpose_id!r} is already registered")
+    _purposes[definition.purpose_id] = definition
+
+
+def unregister_purpose(purpose_id: str) -> None:
+    _purposes.pop(purpose_id, None)
+
+
+def get_purpose(purpose_id: str) -> PurposeDefinition | None:
+    return _purposes.get(purpose_id)
+
+
+def list_purposes() -> list[PurposeDefinition]:
+    return list(_purposes.values())
+
+
+register_purpose(PurposeDefinition("chat", needs="tools"))
+register_purpose(PurposeDefinition("note_generation", platform_note_models=True))
+register_purpose(PurposeDefinition("translation"))
+register_purpose(
+    PurposeDefinition(
+        "knowledge_suggestion",
+        platform_note_models=True,
+        fallback_purpose="note_generation",
+        reasoning_effort="low",
+    )
+)

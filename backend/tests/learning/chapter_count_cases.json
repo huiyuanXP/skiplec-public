@@ -1,0 +1,51 @@
+[
+  {
+    "name": "raw HTML heading",
+    "markdown": "## Real\n\nreal\n\n<h2>Extra</h2>\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 3,
+    "client_count": 4
+  },
+  {
+    "name": "HTML heading inside a div",
+    "markdown": "## Real\n\nreal\n\n<div><h2>Extra</h2></div>\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 3,
+    "client_count": 4
+  },
+  {
+    "name": "image without alt text",
+    "markdown": "## Real\n\nreal\n\n## ![](image.png)\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 3,
+    "client_count": 3,
+    "reader_count": 4
+  },
+  {
+    "name": "bold markers around a space",
+    "markdown": "## Real\n\nreal\n\n## ** **\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 3,
+    "client_count": 4
+  },
+  {
+    "name": "nonbreaking space entity",
+    "markdown": "## Real\n\nreal\n\n## &nbsp;\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 4,
+    "client_count": 3
+  },
+  {
+    "name": "HTML comment only",
+    "markdown": "## Real\n\nreal\n\n## <!-- comment -->\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 4,
+    "client_count": 3
+  },
+  {
+    "name": "empty heading with trailing spaces",
+    "markdown": "## Real\n\nreal\n\n##   \n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 3,
+    "client_count": 3
+  },
+  {
+    "name": "hard break only",
+    "markdown": "## Real\n\nreal\n\n## <br>\n\nextra\n\n## A\n\na\n\n## B\n\nb\n",
+    "server_count": 4,
+    "client_count": 4
+  }
+]

@@ -1,0 +1,334 @@
+@charset "UTF-8";
+
+/*
+ * Viewer styles taken from pdfjs-dist 4.10.38 web/pdf_viewer.css (Apache-2.0):
+ * Copyright 2014 Mozilla Foundation. Only the rules this viewer uses are kept,
+ * scoped under .sidebar-pdf-viewer so PDF.js global rules such as .dialog and
+ * #editorUndoBar never leak into the application.
+ */
+
+.sidebar-pdf-viewer .pdfViewer {
+  --scale-factor: 1;
+}
+
+.sidebar-pdf-viewer .pdfViewer .page {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+
+  direction: ltr;
+  position: relative;
+  overflow: visible;
+  margin: 0 auto;
+  background-clip: content-box;
+  background-color: rgb(255 255 255);
+  box-shadow: 2px 2px 8px rgb(0 0 0 / 0.2);
+}
+
+.sidebar-pdf-viewer .pdfViewer .canvasWrapper {
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+.sidebar-pdf-viewer .pdfViewer .canvasWrapper canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  contain: content;
+}
+
+.sidebar-pdf-viewer .pdfViewer .page[data-render-error='true'] canvas {
+  visibility: hidden;
+}
+
+.sidebar-pdf-viewer .textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.sidebar-pdf-viewer .textLayer span {
+  pointer-events: auto;
+}
+
+.sidebar-pdf-viewer .textLayer[data-main-rotation='90'],
+.sidebar-pdf-viewer .annotationLayer[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.sidebar-pdf-viewer .textLayer[data-main-rotation='180'],
+.sidebar-pdf-viewer .annotationLayer[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.sidebar-pdf-viewer .textLayer[data-main-rotation='270'],
+.sidebar-pdf-viewer .annotationLayer[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.sidebar-pdf-viewer .textLayer.selecting {
+  pointer-events: auto;
+}
+
+.sidebar-pdf-viewer .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.sidebar-pdf-viewer .textLayer > :not(.markedContent),
+.sidebar-pdf-viewer .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+}
+
+.sidebar-pdf-viewer .textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+
+.sidebar-pdf-viewer .textLayer span[role='img'] {
+  user-select: none;
+  cursor: default;
+}
+
+.sidebar-pdf-viewer .textLayer ::-moz-selection {
+  background: rgba(0 0 255 / 0.25);
+  background: color-mix(in srgb, AccentColor, transparent 75%);
+}
+
+.sidebar-pdf-viewer .textLayer ::selection {
+  background: rgba(0 0 255 / 0.25);
+  background: color-mix(in srgb, AccentColor, transparent 75%);
+}
+
+.sidebar-pdf-viewer .textLayer br::-moz-selection {
+  background: transparent;
+}
+
+.sidebar-pdf-viewer .textLayer br::selection {
+  background: transparent;
+}
+
+.sidebar-pdf-viewer .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+.sidebar-pdf-viewer .textLayer.selecting .endOfContent {
+  top: 0;
+}
+
+.sidebar-pdf-viewer .annotationLayer {
+  --annotation-unfocused-field-background: url("data:image/svg+xml;charset=UTF-8,<svg width='1px' height='1px' xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' style='fill:rgba(0, 54, 255, 0.13);'/></svg>");
+  --input-focus-border-color: Highlight;
+  --input-focus-outline: 1px solid Canvas;
+  --input-unfocused-border-color: transparent;
+  --input-disabled-border-color: transparent;
+  --input-hover-border-color: black;
+  --link-outline: none;
+
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  z-index: 3;
+}
+
+.sidebar-pdf-viewer .annotationLayer[data-main-rotation='90'] .norotate {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.sidebar-pdf-viewer .annotationLayer[data-main-rotation='180'] .norotate {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.sidebar-pdf-viewer .annotationLayer[data-main-rotation='270'] .norotate {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.sidebar-pdf-viewer .annotationLayer.disabled section,
+.sidebar-pdf-viewer .annotationLayer.disabled .popup {
+  pointer-events: none;
+}
+
+.sidebar-pdf-viewer .annotationLayer .annotationContent {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.sidebar-pdf-viewer .annotationLayer section {
+  position: absolute;
+  text-align: initial;
+  pointer-events: auto;
+  box-sizing: border-box;
+  transform-origin: 0 0;
+}
+
+.sidebar-pdf-viewer .textLayer.selecting ~ .annotationLayer section {
+  pointer-events: none;
+}
+
+.sidebar-pdf-viewer .annotationLayer :is(.linkAnnotation, .buttonWidgetAnnotation.pushButton) > a {
+  position: absolute;
+  font-size: 1em;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sidebar-pdf-viewer
+  .annotationLayer
+  :is(.linkAnnotation, .buttonWidgetAnnotation.pushButton):not(.hasBorder)
+  > a:hover {
+  opacity: 0.2;
+  background-color: rgb(255 255 0);
+  box-shadow: 0 2px 10px rgb(255 255 0);
+}
+
+.sidebar-pdf-viewer .annotationLayer .linkAnnotation.hasBorder:hover {
+  background-color: rgb(255 255 0 / 0.2);
+}
+
+.sidebar-pdf-viewer .annotationLayer .hasBorder {
+  background-size: 100% 100%;
+}
+
+.sidebar-pdf-viewer .annotationLayer .textAnnotation img {
+  position: absolute;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+  top: 0;
+  left: 0;
+}
+
+.sidebar-pdf-viewer .annotationLayer .fileAttachmentAnnotation .popupTriggerArea {
+  height: 100%;
+  width: 100%;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popupAnnotation {
+  position: absolute;
+  font-size: calc(9px * var(--scale-factor));
+  pointer-events: none;
+  width: max-content;
+  max-width: 45%;
+  height: auto;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popup {
+  background-color: rgb(255 255 153);
+  box-shadow: 0 calc(2px * var(--scale-factor)) calc(5px * var(--scale-factor)) rgb(136 136 136);
+  border-radius: calc(2px * var(--scale-factor));
+  outline: 1.5px solid rgb(255 255 74);
+  padding: calc(6px * var(--scale-factor));
+  cursor: pointer;
+  font: message-box;
+  white-space: normal;
+  word-wrap: break-word;
+  pointer-events: auto;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popupAnnotation.focused .popup {
+  outline-width: 3px;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popup * {
+  font-size: calc(9px * var(--scale-factor));
+}
+
+.sidebar-pdf-viewer .annotationLayer .popup > .header {
+  display: inline-block;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popup > .header h1 {
+  display: inline;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popup > .header .popupDate {
+  display: inline-block;
+  margin-left: calc(5px * var(--scale-factor));
+  width: fit-content;
+}
+
+.sidebar-pdf-viewer .annotationLayer .popupContent {
+  border-top: 1px solid rgb(51 51 51);
+  margin-top: calc(2px * var(--scale-factor));
+  padding-top: calc(2px * var(--scale-factor));
+}
+
+.sidebar-pdf-viewer .annotationLayer .richText > * {
+  white-space: pre-wrap;
+  font-size: calc(9px * var(--scale-factor));
+}
+
+.sidebar-pdf-viewer .annotationLayer .popupTriggerArea {
+  cursor: pointer;
+}
+
+.sidebar-pdf-viewer .annotationLayer section svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  top: 0;
+  left: 0;
+}
+
+.sidebar-pdf-viewer .annotationLayer .annotationTextContent {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+}
+
+.sidebar-pdf-viewer .annotationLayer .annotationTextContent span {
+  width: 100%;
+  display: inline-block;
+}
+
+.sidebar-pdf-viewer .annotationLayer svg.quadrilateralsContainer {
+  contain: strict;
+  width: 0;
+  height: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+}
+
+.sidebar-pdf-viewer #hiddenCopyElement,
+.sidebar-pdf-viewer .hiddenCanvasElement {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  display: none;
+}

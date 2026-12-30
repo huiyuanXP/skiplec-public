@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+
+    /* Linting */
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+
+    /* Path aliases */
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./frontend/*"],
+      "@skiplec/client": ["./sdk/ts/client/src/index.ts"],
+      "@deepseek-ai/dsh-client-ui-slots/client": ["./sdk/ts/ui-slots/src/client/index.ts"],
+      "@deepseek-ai/dsh-client-ui-renderer": ["./sdk/ts/ui-renderer/src/client/index.ts"],
+      "@deepseek-ai/dsh-client-ui-renderer/client": ["./sdk/ts/ui-renderer/src/client/index.ts"]
+    }
+  },
+  /* CI excludes test globs, but the SDK's type assertions need tsc. */
+  "files": ["scripts/sdk/client.test.ts"],
+  "include": ["frontend", "agents", "scripts/**/*.ts", "sdk/ts/**/*.d.ts"],
+  "references": [{ "path": "./tsconfig.node.json" }]
+}

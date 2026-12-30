@@ -1,0 +1,1086 @@
+@import './styles/fontStacks.css';
+
+/* PLEASE NOTE: THESE TAILWIND IMPORTS SHOULD NEVER BE DELETED */
+@import 'tailwindcss/base';
+@import './styles/tokens.css';
+@import 'tailwindcss/components';
+@import 'tailwindcss/utilities';
+/* DO NOT DELETE THESE TAILWIND IMPORTS, OTHERWISE THE STYLING WILL NOT RENDER AT ALL */
+
+/* Preflight inherits a resolved font list. A field with its own language needs its own stack. */
+input:where([lang]),
+textarea:where([lang]) {
+  font-family: var(--font-sans);
+}
+
+::highlight(knowledge-suggestion) {
+  text-decoration: underline dotted oklch(var(--muted-foreground) / 0.75);
+  text-underline-offset: 3px;
+}
+
+/* Knowledge-point terms in a note body: a light underline only, mastered terms are not painted. */
+::highlight(knowledge-term) {
+  text-decoration: underline dotted;
+  text-decoration-color: oklch(var(--muted-foreground));
+  text-underline-offset: 3px;
+  background-color: color-mix(in srgb, oklch(var(--foreground)) 6%, transparent);
+}
+
+[data-over-term] {
+  cursor: pointer;
+}
+
+/* Highlight colors shared by annotation surfaces: Paper Reader swatches, highlight cards and note popovers. */
+.highlight-swatch {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
+  border: 1px solid rgb(0 0 0 / 0.12);
+}
+
+.highlight-yellow {
+  background-color: rgb(250 204 21 / 0.45);
+}
+
+.highlight-green {
+  background-color: rgb(74 222 128 / 0.4);
+}
+
+.highlight-blue {
+  background-color: rgb(96 165 250 / 0.4);
+}
+
+.highlight-pink {
+  background-color: rgb(244 114 182 / 0.4);
+}
+
+.highlight-purple {
+  background-color: rgb(192 132 252 / 0.4);
+}
+
+.highlight-surface.highlight-yellow {
+  background-color: color-mix(in srgb, rgb(250 204 21) 45%, oklch(var(--popover)));
+}
+
+.highlight-surface.highlight-green {
+  background-color: color-mix(in srgb, rgb(74 222 128) 40%, oklch(var(--popover)));
+}
+
+.highlight-surface.highlight-blue {
+  background-color: color-mix(in srgb, rgb(96 165 250) 40%, oklch(var(--popover)));
+}
+
+.highlight-surface.highlight-pink {
+  background-color: color-mix(in srgb, rgb(244 114 182) 40%, oklch(var(--popover)));
+}
+
+.highlight-surface.highlight-purple {
+  background-color: color-mix(in srgb, rgb(192 132 252) 40%, oklch(var(--popover)));
+}
+
+.paper-reader-highlight-brush-active .markdown-renderer {
+  cursor: crosshair;
+}
+
+::highlight(paper-reader-highlight-yellow) {
+  background-color: rgb(250 204 21 / 0.45);
+}
+
+::highlight(paper-reader-highlight-green) {
+  background-color: rgb(74 222 128 / 0.4);
+}
+
+::highlight(paper-reader-highlight-blue) {
+  background-color: rgb(96 165 250 / 0.4);
+}
+
+::highlight(paper-reader-highlight-pink) {
+  background-color: rgb(244 114 182 / 0.4);
+}
+
+::highlight(paper-reader-highlight-purple) {
+  background-color: rgb(192 132 252 / 0.4);
+}
+
+/* Note highlights: CSS Custom Highlight names match noteHighlightName(color). */
+::highlight(note-highlight-yellow) {
+  background-color: rgb(250 204 21 / 0.45);
+}
+
+::highlight(note-highlight-green) {
+  background-color: rgb(74 222 128 / 0.4);
+}
+
+::highlight(note-highlight-blue) {
+  background-color: rgb(96 165 250 / 0.4);
+}
+
+::highlight(note-highlight-pink) {
+  background-color: rgb(244 114 182 / 0.4);
+}
+
+::highlight(note-highlight-purple) {
+  background-color: rgb(192 132 252 / 0.4);
+}
+
+/* A note tool drag paints the range it will act on; the browser's own drag selection, which can run
+   past the note, stays invisible meanwhile. */
+::highlight(note-tool-selection) {
+  background-color: Highlight;
+  color: HighlightText;
+}
+
+[data-note-tool-drag] ::selection {
+  background-color: transparent;
+  color: inherit;
+}
+
+/* The heading rail and the panel dividers reach over the note's edges: a drag passing over them still
+   ends on that line. */
+[data-note-tool-drag] :is([data-heading-rail], [role='separator']) {
+  pointer-events: none;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    overflow: clip;
+  }
+
+  body,
+  #root {
+    position: fixed;
+    inset: 0;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings:
+      'rlig' 1,
+      'calt' 1;
+  }
+
+  [data-wob_ref],
+  [data-wob_eps],
+  button[id^='subbtn'][style*='position: absolute'] {
+    display: none !important;
+    pointer-events: none !important;
+  }
+}
+
+/* A passage in another language inside serif text stays serif. Follows the zero-specificity [lang] rule of
+   fontStacks.css and covers the headings this file sets in serif. */
+:where(
+    .font-serif,
+    .prose h1,
+    .prose h2,
+    .prose h3,
+    .prose-terms h1,
+    .prose-terms h2,
+    .tiptap-editor-container .ProseMirror h1,
+    .tiptap-editor-container .ProseMirror h2,
+    .tiptap-editor-container .ProseMirror h3
+  )
+  :where([lang]) {
+  font-family: var(--font-serif);
+}
+
+/* Likewise for the lines of a diff inside monospaced text. */
+:where(.font-mono) :where([lang]) {
+  font-family: var(--font-mono);
+}
+
+/* CJK inside formulas (\text{中文}) has no KaTeX glyphs and takes the content language's serif. `:root`
+   outranks katex.min.css, which loads later with the lazy renderers. */
+:root .katex,
+:root .katex .cjk_fallback {
+  font-family: KaTeX_Main, 'Times New Roman', var(--font-cjk-serif), serif;
+}
+
+/* Prose styles for note content */
+.prose {
+  @apply max-w-none;
+}
+
+.prose h1 {
+  @apply font-serif text-2xl font-medium mb-4;
+}
+
+.prose h2 {
+  @apply font-serif text-xl font-medium mb-3;
+}
+
+.prose h3 {
+  @apply font-serif text-lg font-medium mb-2;
+}
+
+.prose p {
+  @apply mb-4 leading-relaxed;
+}
+
+.prose ul,
+.prose ol {
+  @apply mb-4 pl-6;
+}
+
+.prose li {
+  @apply mb-1;
+}
+
+.prose code {
+  @apply bg-muted px-1 py-0.5 rounded text-sm;
+}
+
+.prose pre {
+  @apply bg-muted p-4 rounded-lg overflow-x-auto mb-4;
+}
+
+.prose blockquote {
+  @apply border-l-4 border-primary/30 pl-4 italic my-4;
+}
+
+/* Paper Reader adjustable reading typography: scales body, headings, tables, and code together */
+.paper-reader-reading-surface {
+  --paper-reader-font-size: 15px;
+}
+
+.paper-reader-reading-surface .markdown-renderer {
+  font-size: var(--paper-reader-font-size);
+  line-height: 1.75;
+}
+
+.paper-reader-reading-surface .markdown-renderer h1 {
+  font-size: 1.6em;
+  line-height: 1.3;
+}
+
+.paper-reader-reading-surface .markdown-renderer h2 {
+  font-size: 1.35em;
+  line-height: 1.35;
+}
+
+.paper-reader-reading-surface .markdown-renderer h3 {
+  font-size: 1.2em;
+  line-height: 1.4;
+}
+
+.paper-reader-reading-surface .markdown-renderer table {
+  font-size: 0.93em;
+  line-height: 1.5;
+}
+
+.paper-reader-reading-surface .markdown-renderer code {
+  font-size: 0.93em;
+  line-height: inherit;
+}
+
+.paper-reader-reading-surface .markdown-renderer pre {
+  font-size: 0.93em;
+  line-height: 1.6;
+}
+
+.paper-reader-reading-surface .markdown-renderer pre code {
+  font-size: 1em;
+  line-height: inherit;
+}
+
+/* MinerU PDF/Markdown block linking */
+[data-mineru-block-id] {
+  scroll-margin: 96px;
+}
+
+.markdown-renderer [data-mineru-block-id] {
+  cursor: pointer;
+}
+
+.markdown-renderer .immersive-translate-target-wrapper {
+  display: inline;
+}
+
+.markdown-renderer .immersive-translate-target-translation-block-wrapper {
+  display: block;
+  margin-top: 0.35rem;
+}
+
+/* Inline inside its block wrapper, so the retranslate control follows the last word. */
+.markdown-renderer .immersive-translate-target-inner {
+  color: rgb(107 114 128);
+  font-size: 0.96em;
+  line-height: 1.65;
+}
+
+.dark .markdown-renderer .immersive-translate-target-inner {
+  color: rgb(156 163 175);
+}
+
+/* Retranslate is a hover/focus affordance on translated blocks; failures and retries keep it on screen.
+   `:where` keeps the resting rule weak enough for the hover and focus rules to override it. */
+.retranslate-control:where(:not([data-failed]):not([data-busy])) {
+  opacity: 0;
+}
+
+.markdown-renderer :is(p, li, h1, h2, h3, td, th):hover:not(:has([data-mineru-block-id]:hover)) > .immersive-translate-target-wrapper .retranslate-control,
+.markdown-renderer [data-mineru-block-run]:hover:not(:has([data-mineru-block-id]:hover)) > .immersive-translate-target-wrapper .retranslate-control,
+.retranslate-control:focus-visible {
+  opacity: 1;
+}
+
+.markdown-renderer [data-mineru-block-run] > .immersive-translate-target-wrapper > br {
+  display: none;
+}
+
+/* A block run spaces like a paragraph; its translation follows the last piece of content at 0.35rem. */
+.markdown-renderer [data-mineru-block-run] {
+  margin-top: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.markdown-renderer [data-mineru-block-run] > :has(+ .immersive-translate-target-wrapper) {
+  margin-bottom: 0;
+}
+
+/* Click-to-translate: the block under the pointer is outlined and carries a label that is a button. */
+/* The label is the block's child. */
+.markdown-renderer [data-mineru-block-id]:has(> .mineru-translate-label) {
+  position: relative;
+}
+
+.markdown-renderer [data-mineru-block-id]:has(> .mineru-translate-label):hover:not(:has([data-mineru-block-id]:hover)),
+.markdown-renderer [data-mineru-block-id]:has(> .mineru-translate-label:focus-visible) {
+  outline: 2px solid oklch(var(--primary) / 0.6);
+  outline-offset: 2px;
+}
+
+/* The label sits flush on the block's top edge, so the pointer can travel onto it. `clip-path` keeps the
+   hidden button focusable while it takes no pointer events, and the delay covers a diagonal approach.
+   Both clip values are `inset()` so they interpolate and the delay applies to them. */
+.markdown-renderer .mineru-translate-label {
+  @apply rounded-md bg-popover px-1.5 py-0.5 font-sans text-[10px] font-normal not-italic leading-none text-popover-foreground ring-1 ring-border;
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 10;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  opacity: 0;
+  clip-path: inset(100%);
+  transition:
+    opacity 0s linear 200ms,
+    clip-path 0s linear 200ms;
+}
+
+.markdown-renderer [data-mineru-block-id]:hover:not(:has([data-mineru-block-id]:hover)) > .mineru-translate-label,
+.markdown-renderer .mineru-translate-label:focus-visible,
+.markdown-renderer .mineru-translate-label[data-pending] {
+  opacity: 1;
+  clip-path: inset(-4px);
+  transition-delay: 0s;
+}
+
+.markdown-renderer .mineru-translate-label[data-pending] {
+  cursor: progress;
+}
+
+.markdown-renderer .mineru-translate-label-action,
+.markdown-renderer .mineru-translate-label:is(:hover, :focus-visible) .mineru-translate-label-rest {
+  display: none;
+}
+
+.markdown-renderer .mineru-translate-label:is(:hover, :focus-visible) .mineru-translate-label-action {
+  display: inline;
+}
+
+/* While the pointer is pressed on the text, labels step aside so a drag selects only content. */
+.markdown-renderer:active .mineru-translate-label:not(:active) {
+  opacity: 0;
+  clip-path: inset(100%);
+  transition-delay: 0s;
+}
+
+@media (hover: none) {
+  .retranslate-control {
+    opacity: 1;
+  }
+}
+
+/* "Hide translation": the nodes stay so highlight anchors keep their paths. A failed block keeps its
+   retry control on a line of its own; every other translation takes no space. */
+[data-translations='hidden'] .markdown-renderer .immersive-translate-target-wrapper:not(:has([data-failed])),
+[data-translations='hidden'] .markdown-renderer .immersive-translate-target-wrapper > br,
+[data-translations='hidden'] .markdown-renderer .immersive-translate-target-inner {
+  display: none;
+}
+
+.markdown-renderer .mineru-artifact {
+  margin: 1.25rem 0;
+  border-radius: 0.375rem;
+}
+
+.markdown-renderer .mineru-artifact-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown-renderer .mineru-table-scroll-frame {
+  position: relative;
+  display: flow-root;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.markdown-renderer .mineru-table-scroll-main {
+  max-width: 100%;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.markdown-renderer .mineru-table-scroll-main::-webkit-scrollbar {
+  display: none;
+}
+
+.markdown-renderer .mineru-table-scroll-main:focus-visible {
+  outline: 2px solid oklch(var(--primary) / 0.6);
+  outline-offset: 2px;
+}
+
+.markdown-renderer .mineru-table-scrollbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  height: 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-top: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+}
+
+.dark .markdown-renderer .mineru-table-scrollbar {
+  background: rgba(15, 23, 42, 0.88);
+}
+
+.markdown-renderer .mineru-table-scrollbar[hidden] {
+  display: none;
+}
+
+.markdown-renderer .mineru-table-scrollbar-spacer {
+  height: 1px;
+}
+
+.markdown-renderer [data-mineru-block-id]:hover,
+.markdown-renderer .mineru-block-hover {
+  background: rgba(59, 130, 246, 0.06);
+}
+
+.markdown-renderer .mineru-block-selected {
+  background: rgba(59, 130, 246, 0.12);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.34);
+}
+
+.mineru-box {
+  border: 1px solid rgba(59, 130, 246, 0.78);
+  background: rgba(59, 130, 246, 0.015);
+  transition:
+    background-color 80ms ease,
+    box-shadow 80ms ease,
+    border-color 80ms ease;
+}
+
+.mineru-box:hover,
+.mineru-box.mineru-block-hover {
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.mineru-box.mineru-block-selected {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(37, 99, 235, 0.95);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.5);
+}
+
+@keyframes mineru-click-pulse {
+  0% {
+    box-shadow:
+      0 0 0 2px rgba(37, 99, 235, 0.55),
+      0 0 0 0 rgba(37, 99, 235, 0.45);
+  }
+  60% {
+    box-shadow:
+      0 0 0 1px rgba(37, 99, 235, 0.3),
+      0 0 0 7px rgba(37, 99, 235, 0);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(37, 99, 235, 0.22),
+      0 0 0 0 rgba(37, 99, 235, 0);
+  }
+}
+
+.mineru-block-clicked {
+  animation: mineru-click-pulse 650ms ease-out;
+  background: rgba(59, 130, 246, 0.16) !important;
+}
+
+/* Legal terms prose styles */
+.prose-terms {
+  @apply max-w-none text-sm text-foreground leading-relaxed;
+}
+
+.prose-terms h1 {
+  @apply font-serif text-2xl font-medium mb-2;
+}
+
+.prose-terms h2 {
+  @apply font-serif text-lg font-medium mt-8 mb-3 text-foreground;
+}
+
+.prose-terms p {
+  @apply mb-3 leading-relaxed;
+}
+
+.prose-terms ul,
+.prose-terms ol {
+  @apply mb-3 pl-6;
+}
+
+.prose-terms ul {
+  @apply list-disc;
+}
+
+.prose-terms ol {
+  @apply list-decimal;
+}
+
+.prose-terms li {
+  @apply mb-1.5;
+}
+
+.prose-terms hr {
+  @apply border-foreground/10 my-6;
+}
+
+.prose-terms strong {
+  @apply font-medium;
+}
+
+/* Typewriter caret at the end of a chapter that is still being written (ChapterStreamView) */
+.chapter-stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: oklch(var(--foreground));
+  animation: chapter-stream-caret-blink 1s steps(1) infinite;
+}
+
+@keyframes chapter-stream-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chapter-stream-caret {
+    animation: none;
+  }
+}
+
+/* Shake animation for form validation nudges */
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  15% {
+    transform: translateX(-4px);
+  }
+  30% {
+    transform: translateX(4px);
+  }
+  45% {
+    transform: translateX(-3px);
+  }
+  60% {
+    transform: translateX(3px);
+  }
+  75% {
+    transform: translateX(-1px);
+  }
+  90% {
+    transform: translateX(1px);
+  }
+}
+
+.animate-shake {
+  animation: shake 0.5s ease-in-out;
+}
+
+/* TiptapEditor styles */
+.tiptap-editor-container .ProseMirror {
+  @apply outline-none min-h-[200px] px-6 py-4;
+}
+
+.tiptap-editor-container .ProseMirror:focus {
+  @apply outline-none;
+}
+
+/* Headings and code follow the reader's font size, which sits on .ProseMirror. */
+.tiptap-editor-container .ProseMirror h1 {
+  @apply font-serif text-[1.6em] leading-[1.34] font-semibold mb-4 mt-6 first:mt-0;
+}
+
+.tiptap-editor-container .ProseMirror h2 {
+  @apply font-serif text-[1.333em] leading-[1.4] font-semibold mb-3 mt-5 first:mt-0;
+}
+
+.tiptap-editor-container .ProseMirror h3 {
+  @apply font-serif text-[1.2em] leading-[1.55] font-medium mb-2 mt-4 first:mt-0;
+}
+
+.tiptap-editor-container .ProseMirror p {
+  @apply mb-3 leading-relaxed;
+}
+
+.tiptap-editor-container .ProseMirror ul,
+.tiptap-editor-container .ProseMirror ol {
+  @apply mb-3 pl-6;
+}
+
+.tiptap-editor-container .ProseMirror ul {
+  @apply list-disc;
+}
+
+.tiptap-editor-container .ProseMirror ol {
+  @apply list-decimal;
+}
+
+.tiptap-editor-container .ProseMirror li {
+  @apply mb-1;
+}
+
+.tiptap-editor-container .ProseMirror li p {
+  @apply mb-1;
+}
+
+.tiptap-editor-container .ProseMirror blockquote {
+  @apply border-l-4 border-primary/30 pl-4 italic my-4 text-muted-foreground;
+}
+
+.tiptap-editor-container .ProseMirror hr {
+  @apply border-foreground/10 my-6;
+}
+
+.tiptap-editor-container .ProseMirror a {
+  @apply text-primary underline;
+}
+
+.tiptap-editor-container .ProseMirror code {
+  @apply bg-muted px-1 py-0.5 rounded text-[0.933em];
+}
+
+.tiptap-editor-container .ProseMirror img.note-image {
+  @apply max-w-full h-auto rounded-lg my-4;
+}
+
+.tiptap-editor-container .ProseMirror .note-table-scroll {
+  @apply my-4 max-w-full overflow-x-auto;
+}
+
+.tiptap-editor-container .ProseMirror table {
+  @apply border-collapse w-full my-0;
+}
+
+.tiptap-editor-container .ProseMirror th,
+.tiptap-editor-container .ProseMirror td {
+  @apply border border-border px-4 py-2 text-left;
+}
+
+.tiptap-editor-container .ProseMirror th {
+  @apply bg-muted font-semibold;
+}
+
+.tiptap-editor-container .ProseMirror .code-block {
+  @apply bg-muted p-4 rounded-lg overflow-x-auto my-4 font-mono text-sm;
+}
+
+/* Content brought into the note from Chat: collapsible, marked by a muted summary line (editor and reader) */
+details[data-chat-insert] {
+  @apply my-4 rounded-lg border border-border border-l-2 border-l-primary/40 bg-foreground/[0.03] px-4 py-2;
+}
+
+details[data-chat-insert] > summary {
+  @apply cursor-pointer select-none text-xs font-medium text-muted-foreground;
+}
+
+details[data-chat-insert][open] > summary {
+  @apply mb-2;
+}
+
+/* Headings clear the sticky editor toolbar when an in-note #anchor link scrolls to them */
+.tiptap-editor-container .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 5rem;
+}
+
+.markdown-renderer :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 1rem;
+}
+
+/* Mermaid diagrams (editor node view and MarkdownRenderer) */
+.mermaid-block {
+  @apply my-4;
+}
+
+.ProseMirror-selectednode > .mermaid-block {
+  @apply rounded-lg;
+  outline: 2px solid oklch(var(--primary));
+  outline-offset: 4px;
+}
+
+/* Keep diagram labels out of IME replacement ranges while allowing pointer selection.
+   Chrome restarts IME composition on a selected diagram unless its wrapper stays read-only,
+   so the wrapper becomes editable again while the source textarea has focus or parse-failure
+   code is shown for dragging. */
+.ProseMirror-selectednode
+  > .mermaid-block:not(:active):not(:has(.mermaid-block-source:focus)):not(:has(.mermaid-diagram-fallback)) {
+  @apply select-none;
+  -webkit-user-modify: read-only;
+}
+
+.ProseMirror-selectednode > .mermaid-block:not(:active) .mermaid-block-source {
+  @apply select-text;
+  -webkit-user-modify: read-write;
+}
+
+.mermaid-block-preview {
+  @apply relative;
+}
+
+.mermaid-block .code-block {
+  @apply mt-2;
+}
+
+.mermaid-block-source {
+  @apply block w-full resize-none whitespace-pre border-0 bg-transparent p-0 font-mono text-sm text-foreground outline-none;
+}
+
+.mermaid-block-toggle {
+  @apply absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md
+         border border-border bg-card text-muted-foreground opacity-0 transition-opacity
+         hover:text-foreground focus-visible:opacity-100;
+}
+
+.mermaid-block:hover .mermaid-block-toggle,
+.mermaid-block-toggle[aria-pressed='true'] {
+  @apply opacity-100;
+}
+
+.mermaid-diagram {
+  @apply flex justify-center overflow-x-auto rounded-lg border border-border bg-card p-4;
+}
+
+.mermaid-diagram--loading {
+  @apply min-h-24 animate-pulse bg-muted;
+}
+
+.mermaid-diagram svg {
+  @apply h-auto max-w-full;
+}
+
+.mermaid-diagram-fallback {
+  @apply overflow-x-auto rounded-lg bg-muted p-4 font-mono text-sm;
+}
+
+.tiptap-editor-container .ProseMirror p.is-editor-empty:first-child::before {
+  @apply text-muted-foreground pointer-events-none float-left h-0;
+  content: attr(data-placeholder);
+}
+
+/* Per-chapter regenerate button on note H2s (ChapterRegenerate extension): faint, shown on heading hover or focus */
+.tiptap-editor-container .ProseMirror .chapter-regenerate-button {
+  @apply ml-2 inline-flex size-6 items-center justify-center rounded-md align-middle text-muted-foreground opacity-0 transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/40;
+}
+
+.tiptap-editor-container .ProseMirror h2:hover .chapter-regenerate-button {
+  @apply opacity-70 hover:opacity-100;
+}
+
+.tiptap-editor-container .ProseMirror .chapter-regenerate-button svg {
+  @apply size-3.5;
+}
+
+@media (hover: none) {
+  .tiptap-editor-container .ProseMirror .chapter-regenerate-button {
+    @apply opacity-50;
+  }
+}
+
+@media print {
+  .chapter-regenerate-button,
+  .chapter-regenerate-panel {
+    display: none !important;
+  }
+}
+
+/* Chapter ends: the containers note overlays (Quick Check) are drawn into. */
+note-chapter-end {
+  display: block;
+  white-space: normal;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+note-chapter-end:empty {
+  display: none;
+}
+
+note-chapter-end:not(:empty) {
+  margin-block: 1rem 1.5rem;
+}
+
+note-chapter-end :is(input, textarea) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Card content keeps the card's own spacing instead of the note's prose margins. */
+:is(.tiptap-editor-container .ProseMirror, .markdown-renderer) note-chapter-end :is(p, ul, ol, li, blockquote, h1, h2, h3, h4) {
+  margin-block: 0;
+}
+
+note-chapter-end .quiz-markdown > * + *,
+note-chapter-end .quiz-markdown > div > * + * {
+  margin-top: 0.5rem;
+}
+
+:is(.tiptap-editor-container .ProseMirror, .markdown-renderer) note-chapter-end ol.quiz-questions {
+  list-style: none;
+  padding-left: 0;
+}
+
+:is(.tiptap-editor-container .ProseMirror, .markdown-renderer) note-chapter-end ol.quiz-steps {
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+
+:is(.tiptap-editor-container .ProseMirror, .markdown-renderer) note-chapter-end ul.quiz-key-points {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+
+/* A highlight range running across a note overlay paints the note's text only. */
+note-chapter-end *::highlight(knowledge-term),
+note-chapter-end *::highlight(knowledge-suggestion),
+note-chapter-end *::highlight(note-highlight-yellow),
+note-chapter-end *::highlight(note-highlight-green),
+note-chapter-end *::highlight(note-highlight-blue),
+note-chapter-end *::highlight(note-highlight-pink),
+note-chapter-end *::highlight(note-highlight-purple) {
+  background-color: transparent;
+  text-decoration: none;
+}
+
+note-chapter-end *::highlight(note-tool-selection) {
+  background-color: transparent;
+  color: currentColor;
+}
+
+@media print {
+  note-chapter-end {
+    display: none !important;
+  }
+}
+
+/* Bubble menu styles */
+.bubble-menu-bar {
+  animation: bubble-menu-fade-in 0.15s ease-out;
+}
+
+@keyframes bubble-menu-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Lazy image placeholder */
+.lazy-image-wrapper {
+  @apply block max-w-full;
+}
+
+/* Citation pill styles */
+.citation-node-wrapper {
+  display: inline;
+}
+
+.citation-pill {
+  @apply inline-flex items-center px-1.5 py-0 text-xs font-medium
+         bg-primary/10 text-primary rounded cursor-pointer
+         border border-primary/20 transition-colors;
+  vertical-align: baseline;
+  line-height: 1.4;
+}
+
+.citation-pill:hover {
+  @apply bg-primary/20 border-primary/40;
+}
+
+.video-citation-pill {
+  @apply gap-1;
+}
+
+.video-citation-pill svg {
+  @apply size-3 shrink-0;
+}
+
+.shared-note-placeholder {
+  @apply my-5 rounded-lg border border-dashed border-foreground/15 bg-foreground/[0.03] px-4 py-3 text-sm text-muted-foreground;
+}
+
+.shared-note-inline-placeholder {
+  @apply inline-flex rounded-sm border border-foreground/10 bg-foreground/[0.04] px-2 py-0.5 text-xs text-muted-foreground;
+}
+
+/* Citation preview popover */
+.citation-preview {
+  @apply fixed bg-popover border border-border rounded-lg shadow-lg p-1.5;
+  z-index: 2147483000;
+  width: min(280px, calc(100vw - 24px));
+  max-height: min(260px, calc(100vh - 24px));
+  overflow: hidden;
+  animation: citation-preview-fade-in 0.15s ease-out;
+}
+
+.citation-preview-image {
+  @apply w-full h-auto rounded;
+  max-height: min(200px, calc(100vh - 90px));
+  object-fit: contain;
+}
+
+.citation-preview-label {
+  @apply text-xs text-muted-foreground text-center mt-1;
+}
+
+/* The inline PDF sidebar keeps its own vertical scroller inside the viewport;
+   touch panning stays vertical so drag gestures scroll the PDF. */
+.sidebar-pdf-viewer__viewport {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sidebar-pdf-viewer__scroller {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+@keyframes citation-preview-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Vibe Study diagrams: the palette model-drawn SVG may reference, mapped onto Veil tokens. */
+.vibe-diagram {
+  --vs-ink: oklch(var(--foreground));
+  --vs-ink-2: oklch(var(--muted-foreground));
+  --vs-ink-3: oklch(var(--foreground) / 0.35);
+  --vs-rule: oklch(var(--border));
+  --vs-sheet: oklch(var(--card));
+  --vs-paper: oklch(var(--foreground) / 0.05);
+  --vs-accent: oklch(var(--primary));
+  --vs-accent-soft: oklch(var(--primary) / 0.16);
+  --vs-marker: oklch(0.86 0.16 95);
+  --vs-ok: oklch(0.62 0.14 150);
+  --vs-warn: oklch(0.7 0.15 55);
+  --vs-bad: oklch(0.58 0.2 27);
+}
+
+/* Labels on the marker use the ink color, which is light here. */
+.dark .vibe-diagram {
+  --vs-marker: oklch(0.47 0.09 90);
+}
+
+.vibe-diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Text the model left unpainted reads in the ink color. */
+.vibe-diagram svg text:not([fill]):not([style*='fill']) {
+  fill: var(--vs-ink);
+}
+
+.vibe-diagram [data-vs-topic] {
+  cursor: pointer;
+}
+
+.vibe-diagram text[data-vs-topic]:hover,
+.vibe-diagram [data-vs-topic]:hover text {
+  text-decoration: underline;
+}
+
+.vibe-diagram[data-pins] svg text {
+  pointer-events: none;
+}
+
+.vibe-diagram[data-pins] svg text[data-vs-pinned],
+.vibe-diagram[data-pins] svg [data-vs-pinned] text {
+  visibility: hidden;
+}
+
+.vibe-diagram svg [data-step],
+.vibe-diagram svg [data-say] {
+  transition: opacity 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vibe-diagram svg [data-step],
+  .vibe-diagram svg [data-say] {
+    transition: none;
+  }
+}
+
+.markdown-renderer figure.reading-contextual-selected {
+  outline: none;
+}
+
+.markdown-renderer figure.reading-contextual-selected img {
+  outline: 2px solid oklch(var(--primary));
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.markdown-renderer .mineru-artifact-table.reading-contextual-selected,
+.markdown-renderer table.reading-contextual-selected {
+  outline: 2px solid oklch(var(--primary));
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+/* A line sets a page section apart from the visible one before it. Settings slots wrap sections in
+   their own elements, so the earlier section is either a sibling or inside one. */
+:is([data-page-section], :has([data-page-section]:not([hidden] *))) ~ [data-page-section],
+:is([data-page-section], :has([data-page-section]:not([hidden] *))) ~ * [data-page-section] {
+  border-top: 1px solid oklch(var(--border));
+  padding-top: theme('spacing.block');
+}

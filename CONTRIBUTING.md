@@ -1,0 +1,49 @@
+# Contributing to Skiplec
+
+## Open an issue
+
+Search [existing issues](https://github.com/huiyuanXP/skiplec-public/issues) first. Use the [bug report or feature request form](https://github.com/huiyuanXP/skiplec-public/issues/new/choose). For bugs, include a minimal example and remove keys, personal data and private course material from logs and screenshots. For features, describe the task you want to complete and your current workaround.
+
+Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## Run locally
+
+Start with the [Docker prerequisites](README.md#install). For frontend work, install Node.js 24, npm and pnpm. Run these commands in a Bash shell at the repository root.
+
+```bash
+npm ci
+docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml up -d --build
+VITE_AUTH_MODE=local VITE_PROXY_TARGET=http://localhost:8010 pnpm dev
+```
+
+Open the URL printed by Vite (usually <http://localhost:5173>). The development overlay mounts `backend/` for live reload and exposes the API on localhost port 8010. The proxy in `vite.config.ts` reads `VITE_PROXY_TARGET`. See [the deployment guide](deploy/README.md) for the other local ports and volume mounts.
+
+## Check your changes
+
+Run the relevant checks before editing to establish a baseline. After editing, run the focused tests and repeat the affected checks. The [testing guide](docs/testing.md) maps changes to tests and explains how the Docker test stack works.
+
+```bash
+./scripts/ci.sh contracts  # documentation, automation and shared contracts
+./scripts/ci.sh frontend   # UI, client code and browser tests
+./scripts/ci.sh backend    # API, workers and persistence
+./scripts/ci.sh build      # production build
+```
+
+## Submit a pull request
+
+Keep each pull request focused on one change. Link the issue if there is one, explain the user impact, and include steps to verify the result. Add regression tests for changed behavior, update the relevant documentation and include screenshots for visible UI changes. List the commands you ran, their results and any checks you skipped.
+
+Read the terms below and include the exact agreement sentence at the end of this file in your pull request description.
+
+## Contributor terms
+
+By submitting a contribution to Skiplec, you agree that:
+
+1. You wrote the contribution, or you have the right to submit it under these terms.
+2. You keep the copyright in your contribution.
+3. You grant the Licensor named in `LICENSE` a perpetual, worldwide, non-exclusive, royalty-free, irrevocable, transferable license to use, copy, modify, publish, distribute, make available over a network, sublicense, and sell your contribution, and to license it under any terms, including commercial terms and hosted services.
+4. You grant the Licensor and recipients of Skiplec a perpetual, irrevocable, worldwide, royalty-free patent license to make, use, offer, sell, import, and otherwise transfer your contribution, alone or combined with Skiplec. The Licensor may sublicense it, including to users of hosted services. For other recipients, it applies only to use permitted by `LICENSE`.
+5. The public receives your contribution under `LICENSE`.
+6. Your contribution is provided "as is", without warranty of any kind.
+
+State your agreement in the pull request: `I have read and agree to the Skiplec contributor terms.`

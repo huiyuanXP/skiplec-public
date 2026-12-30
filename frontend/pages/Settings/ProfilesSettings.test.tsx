@@ -1,0 +1,499 @@
+import { createLocaleI18n } from '@/test/localeI18n'
+import { initReactI18next } from 'react-i18next'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ProfilesProvider } from '../../contexts/ProfilesContext'
+import type { AgentProvider, ModelDefaultEntry, Profile } from '../../services/api'
+import { ApiError } from '../../services/api/client'
+import { ProfilesSettings } from './ProfilesSettings'
+
+let mockDefaults: Record<string, ModelDefaultEntry> | null = null
+const mockRefreshDefaults = vi.fn()
+
+const api = vi.hoisted(() => ({
+  getAgentProviders: vi.fn(),
+  getProfiles: vi.fn(),
+  createProfile: vi.fn(),
+  updateProfile: vi.fn(),
+  deleteProfile: vi.fn(),
+}))
+
+vi.mock('../../services/api', () => ({ apiService: api }))
+vi.mock('../../contexts/AuthContext', () => ({ IS_LOCAL_AUTH_MODE: true }))
+const endpointConfig = vi.hoisted(() => ({
+  endpoints: [
+    { endpoint_id: 'main', display_name: 'Main Endpoint', enabled: true, model_ids: [] },
+    { endpoint_id: 'disabled', display_name: 'Disabled Endpoint', enabled: false, model_ids: [] },
+  ],
+}))
+vi.mock('../../contexts/EndpointConfigContext', () => ({
+  useEndpointConfig: () => ({
+    ...endpointConfig,
+    endpointId: 'main',
+    activeEndpoint: { endpoint_id: 'main', display_name: 'Main Endpoint' },
+    isLoading: false,
+  }),
+}))
+vi.mock('../../contexts/ModelDefaultsContext', () => ({
+  useOptionalModelDefaults: () => ({
+    defaults: mockDefaults,
+    loading: false,
+    error: null,
+    savingPurpose: null,
+    refreshDefaults: mockRefreshDefaults,
+    saveDefault: vi.fn(),
+    saveProfileDefault: vi.fn(),
+  }),
+}))
+const i18n = createLocaleI18n('en', initReactI18next)
+beforeEach(async () => {
+  await i18n.changeLanguage('en')
+})
+
+const piProvider: AgentProvider = {
+  provider_id: 'pi',
+  label: 'pi',
+  description: 'Built-in pi agent',
+  extends: 'pi',
+  enabled: true,
+  available: true,
+  unavailable_code: '',
+  unavailable_reason: '',
+  models: [
+    {
+      id: 'gpt-5',
+      label: 'GPT 5',
+      endpoint_id: 'main',
+      thinking_options: [],
+      hidden: false,
+      added: false,
+    },
+    {
+      id: 'gpt-hidden',
+      label: 'GPT Hidden',
+      endpoint_id: 'main',
+      thinking_options: [],
+      hidden: true,
+      added: false,
+    },
+  ],
+  modes: [],
+  thinking_options: [],
+}
+
+const claudeProvider: AgentProvider = {
+  provider_id: 'claude',
+  label: 'Claude Code',
+  description: 'Claude agent on this host',
+  extends: 'claude',
+  enabled: true,
+  available: true,
+  unavailable_code: '',
+  unavailable_reason: '',
+  models: [
+    {
+      id: 'sonnet',
+      label: 'Sonnet',
+      endpoint_id: '',
+      thinking_options: [{ id: 'high', label: 'High' }],
+      hidden: false,
+      added: false,
+    },
+  ],
+  modes: [{ id: 'plan', label: 'Plan' }],
+  thinking_options: [{ id: 'low', label: 'Low' }],
+}
+
+const fastProfile: Profile = {
+  profile_id: 'p1',
+  name: 'Fast',
+  provider_id: 'pi',
+  endpoint_id: 'main',
+  model: 'gpt-5',
+  mode: '',
+  thinking: '',
+  system_prompt: '',
+}
+
+const claudeProfile: Profile = {
+  profile_id: 'p2',
+  name: 'Claude Plan',
+  provider_id: 'claude',
+  endpoint_id: '',
+  model: 'sonnet',
+  mode: 'plan',
+  thinking: 'high',
+  system_prompt: 'Be brief.',
+}
+
+function renderProfiles() {
+  return render(
+    <ProfilesProvider>
+      <ProfilesSettings />
+    </ProfilesProvider>,
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockDefaults = null
+  endpointConfig.endpoints = [
+    { endpoint_id: 'main', display_name: 'Main Endpoint', enabled: true, model_ids: [] },
+    { endpoint_id: 'disabled', display_name: 'Disabled Endpoint', enabled: false, model_ids: [] },
+  ]
+  api.getAgentProviders.mockResolvedValue({ providers: [piProvider, claudeProvider] })
+  api.getProfiles.mockResolvedValue({ profiles: [fastProfile, claudeProfile] })
+  api.createProfile.mockImplementation(async (input: Record<string, unknown>) => ({
+    ...input,
+    profile_id: 'p3',
+  }))
+  api.updateProfile.mockImplementation(async (profileId: string, input: Record<string, unknown>) => ({
+    ...input,
+    profile_id: profileId,
+  }))
+  api.deleteProfile.mockResolvedValue(undefined)
+})
+
+describe('ProfilesSettings', () => {
+  it.each([
+    ['removed', 'Endpoint removed'],
+    ['disabled', 'Endpoint disabled'],
+  ])('explains a %s endpoint and lets the user repair the profile', async (endpoint_id, reason) => {
+    const user = userEvent.setup()
+    api.getProfiles.mockResolvedValue({ profiles: [{ ...fastProfile, endpoint_id }] })
+    renderProfiles()
+    expect(await screen.findByRole('status')).toHaveTextContent(`${reason} · Edit this profile to choose another endpoint.`)
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+    expect(screen.getByLabelText('Endpoint')).toHaveValue(endpoint_id)
+    expect(screen.getByRole('button', { name: 'Save profile' })).toBeDisabled()
+    await user.selectOptions(screen.getByLabelText('Endpoint'), 'main')
+    expect(screen.getByRole('button', { name: 'Save profile' })).toBeEnabled()
+  })
+
+
+  it.each([
+    [
+      "Agent Provider 'codex' is unavailable: The Skiplec daemon is not running at http://localhost:17890 (ConnectError: refused). Start it on the host with 'npm run -s skiplec -- daemon start'.",
+      'Agent Provider“codex”不可用：Skiplec daemon 未在 http://localhost:17890 运行（ConnectError: refused）。请在宿主机运行 npm run -s skiplec -- daemon start 启动它。',
+    ],
+    ['Model unavailable', '模型不可用。请选择其他模型。'],
+    ['upstream: pool closed', 'upstream: pool closed'],
+  ])('localizes profile save errors and preserves unknown details (%s)', async (message, expected) => {
+    await i18n.changeLanguage('zh')
+    const user = userEvent.setup()
+    api.updateProfile.mockRejectedValueOnce(new Error(message))
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: '编辑 Profile Fast' }))
+    await user.click(screen.getByRole('button', { name: '保存 Profile' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected)
+  })
+
+  it('renders labeled fields, hides hidden models, and clears dependent fields on provider change', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await screen.findByRole('heading', { name: 'Fast' })
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+
+    expect(screen.getByLabelText('Name')).toHaveValue('Fast')
+    expect(screen.getByLabelText('Provider')).toHaveValue('pi')
+    expect(screen.getByLabelText('Endpoint')).toHaveValue('main')
+    expect(screen.getByLabelText('Model')).toHaveValue('gpt-5')
+    expect(screen.getByLabelText('System prompt')).toHaveValue('')
+    expect(screen.queryByLabelText('Mode')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Thinking')).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'GPT Hidden' })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Main Endpoint' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Disabled Endpoint' })).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Provider'), 'claude')
+
+    expect(screen.queryByLabelText('Endpoint')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Model')).toHaveValue('')
+    expect(screen.getByLabelText('Mode')).toHaveValue('')
+    expect(screen.getByLabelText('Thinking')).toHaveValue('')
+  })
+
+  it('loads mode and thinking options for an external profile', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit profile Claude Plan' }))
+
+    expect(screen.getByLabelText('Mode')).toHaveValue('plan')
+    expect(screen.getByLabelText('Thinking')).toHaveValue('high')
+    expect(screen.getByLabelText('System prompt')).toHaveValue('Be brief.')
+    expect(within(screen.getByLabelText('Mode')).getByRole('option', { name: 'Plan' })).toBeInTheDocument()
+    expect(within(screen.getByLabelText('Thinking')).getByRole('option', { name: 'High' })).toBeInTheDocument()
+  })
+
+  it('creates a pi profile and keeps the form open on a 422 save error', async () => {
+    const user = userEvent.setup()
+    api.createProfile.mockRejectedValueOnce(new Error('Profile name is already taken'))
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'New profile' }))
+    expect(screen.getByLabelText('Provider')).toHaveValue('pi')
+    await user.type(screen.getByLabelText('Name'), 'Deep Work')
+    await user.selectOptions(screen.getByLabelText('Endpoint'), 'main')
+    await user.selectOptions(screen.getByLabelText('Model'), 'gpt-5')
+    await user.click(screen.getByRole('button', { name: 'Save profile' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Profile name is already taken')
+    expect(screen.getByLabelText('Name')).toHaveValue('Deep Work')
+    expect(screen.getByLabelText('Model')).toHaveValue('gpt-5')
+    expect(mockRefreshDefaults).not.toHaveBeenCalled()
+
+    api.createProfile.mockResolvedValueOnce({
+      profile_id: 'p3',
+      name: 'Deep Work',
+      provider_id: 'pi',
+      endpoint_id: 'main',
+      model: 'gpt-5',
+      mode: '',
+      thinking: '',
+      system_prompt: '',
+    })
+    await user.click(screen.getByRole('button', { name: 'Save profile' }))
+
+    await waitFor(() =>
+      expect(api.createProfile).toHaveBeenLastCalledWith({
+        name: 'Deep Work',
+        provider_id: 'pi',
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        mode: '',
+        thinking: '',
+        system_prompt: '',
+      }),
+    )
+    expect(await screen.findByRole('heading', { name: 'Deep Work' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Profile saved.')
+  })
+
+  it('updates a profile and refreshes purpose defaults', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit profile Fast' }))
+    await user.clear(screen.getByLabelText('Name'))
+    await user.type(screen.getByLabelText('Name'), 'Faster')
+    await user.click(screen.getByRole('button', { name: 'Save profile' }))
+
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledWith('p1', {
+        name: 'Faster',
+        provider_id: 'pi',
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        mode: '',
+        thinking: '',
+        system_prompt: '',
+      }),
+    )
+    expect(mockRefreshDefaults).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('heading', { name: 'Faster' })).toBeInTheDocument()
+  })
+
+  it('lists the purposes using a profile before deleting it and refreshes defaults', async () => {
+    mockDefaults = {
+      chat: {
+        profile_id: 'p1',
+        profile_name: 'Fast',
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        source: 'saved',
+        invalidated: null,
+      },
+      note_generation: {
+        profile_id: null,
+        profile_name: null,
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        source: 'fallback',
+        invalidated: null,
+      },
+      translation: {
+        profile_id: null,
+        profile_name: null,
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        source: 'fallback',
+        invalidated: {
+          profile_id: 'p1',
+          profile_name: 'Fast',
+          endpoint_id: 'main',
+          model: 'gpt-5',
+          reason: 'endpoint_disabled',
+        },
+      },
+    }
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Delete profile Fast' }))
+    expect(screen.getByRole('heading', { name: 'Delete profile' })).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'This profile is used by Chat, Translation. Deleting it returns those purposes to automatic selection.',
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(api.deleteProfile).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Delete profile Fast' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(api.deleteProfile).toHaveBeenCalledWith('p1'))
+    expect(mockRefreshDefaults).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('status')).toHaveTextContent('Profile deleted.')
+    expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
+  })
+
+  it('keeps a saved edit when an older refresh finishes afterwards', async () => {
+    const user = userEvent.setup()
+    const view = renderProfiles()
+    await screen.findByRole('heading', { name: 'Fast' })
+
+    let resolveRefresh: (value: { profiles: Profile[] }) => void = () => {}
+    api.getProfiles.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve
+        }),
+    )
+    endpointConfig.endpoints = [
+      ...endpointConfig.endpoints,
+      { endpoint_id: 'extra', display_name: 'Extra Endpoint', enabled: true, model_ids: [] },
+    ]
+    view.rerender(
+      <ProfilesProvider>
+        <ProfilesSettings />
+      </ProfilesProvider>,
+    )
+    await waitFor(() => expect(api.getProfiles).toHaveBeenCalledTimes(2))
+
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+    await user.clear(screen.getByLabelText('Name'))
+    await user.type(screen.getByLabelText('Name'), 'Faster')
+    api.getProfiles.mockResolvedValue({ profiles: [{ ...fastProfile, name: 'Faster' }, claudeProfile] })
+    await user.click(screen.getByRole('button', { name: 'Save profile' }))
+    expect(await screen.findByRole('heading', { name: 'Faster' })).toBeInTheDocument()
+
+    await act(async () => {
+      resolveRefresh({ profiles: [fastProfile, claudeProfile] })
+    })
+    expect(await screen.findByRole('heading', { name: 'Faster' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+  })
+
+  it('closes the edit form and drops a profile deleted elsewhere on save', async () => {
+    const user = userEvent.setup()
+    api.updateProfile.mockRejectedValueOnce(new ApiError('Profile not found: p1', 404, 'Not Found'))
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit profile Fast' }))
+    await user.click(screen.getByRole('button', { name: 'Save profile' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Profile not found: p1')
+    expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument()
+  })
+
+  it('drops a profile deleted elsewhere when delete returns 404', async () => {
+    const user = userEvent.setup()
+    api.deleteProfile.mockRejectedValueOnce(new ApiError('Profile not found: p1', 404, 'Not Found'))
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Delete profile Fast' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Profile not found: p1')
+    expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
+  })
+
+  it('asks for confirmation about unknown purposes before defaults load', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Delete profile Fast' }))
+
+    expect(
+      screen.getByText('Deleting this profile returns any purpose that uses it to automatic selection.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/No purpose uses this profile/)).not.toBeInTheDocument()
+  })
+
+  it('closes the edit form when deleting the profile being edited', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit profile Fast' }))
+    await user.click(screen.getByRole('button', { name: 'Delete profile Fast' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(api.deleteProfile).toHaveBeenCalledWith('p1'))
+    expect(await screen.findByRole('status')).toHaveTextContent('Profile deleted.')
+    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
+  })
+
+  it('disables stopped or unavailable providers and labels their status while keeping the current value', async () => {
+    const stoppedClaude = { ...claudeProvider, enabled: false }
+    const unavailableCodex = {
+      ...claudeProvider,
+      provider_id: 'codex',
+      label: 'Codex',
+      extends: 'codex',
+      available: false,
+      unavailable_code: 'provider_unavailable',
+    }
+    api.getAgentProviders.mockResolvedValue({ providers: [piProvider, stoppedClaude, unavailableCodex] })
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit profile Claude Plan' }))
+    const select = screen.getByLabelText('Provider')
+    expect(select).toHaveValue('claude')
+
+    const stoppedOption = within(select).getByRole('option', {
+      name: 'Claude Code (Disabled)',
+    }) as HTMLOptionElement
+    const unavailableOption = within(select).getByRole('option', {
+      name: 'Codex (Unavailable)',
+    }) as HTMLOptionElement
+    const piOption = within(select).getByRole('option', { name: 'pi' }) as HTMLOptionElement
+
+    expect(stoppedOption.disabled).toBe(true)
+    expect(unavailableOption.disabled).toBe(true)
+    expect(piOption.disabled).toBe(false)
+  })
+
+  it('lists the models of the chosen Endpoint only', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'New profile' }))
+    expect(within(screen.getByLabelText('Model')).queryByRole('option', { name: 'GPT 5' })).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Endpoint'), 'main')
+    expect(within(screen.getByLabelText('Model')).getByRole('option', { name: 'GPT 5' })).toBeInTheDocument()
+  })
+
+  it('reports a load failure and retries', async () => {
+    const user = userEvent.setup()
+    api.getProfiles.mockRejectedValueOnce(new Error('network down'))
+    renderProfiles()
+
+    const region = screen.getByRole('region', { name: 'Profiles' })
+    expect(await within(region).findByRole('alert')).toHaveTextContent('Could not load profiles. network down')
+
+    api.getProfiles.mockResolvedValueOnce({ profiles: [fastProfile] })
+    await user.click(within(region).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('heading', { name: 'Fast' })).toBeInTheDocument()
+  })
+})

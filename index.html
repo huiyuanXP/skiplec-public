@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>skip lec — turn any lecture into study notes</title>
+
+    <!-- SEO -->
+    <meta name="description" content="Upload lecture slides and recordings. AI generates structured study notes with key concepts, images, and summaries. Then chat with your notes." />
+    <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <!-- hosted-metadata -->
+
+    <!-- Self-hosted builds and share entries keep page URLs and titles out of third-party analytics. -->
+    <script>
+      (function () {
+        var shareRoute = /^\/(?:shared)(?:\/|$)/i
+        function decodePath(value) {
+          try {
+            return decodeURIComponent(value)
+          } catch (error) {
+            return value
+          }
+        }
+        function isSharePath(value) {
+          return typeof value === 'string' && (shareRoute.test(value) || shareRoute.test(decodePath(value)))
+        }
+        var redirectPath = ''
+        try {
+          var redirect = new URLSearchParams(location.search).get('redirect')
+          if (redirect) redirectPath = new URL(redirect, 'https://skiplec.invalid').pathname
+        } catch (error) {}
+        if (isSharePath(location.pathname) || isSharePath(redirectPath)) {
+          document.documentElement.setAttribute('data-share-entry', '')
+          const policy = document.createElement('meta')
+          policy.name = 'referrer'
+          policy.content = 'no-referrer'
+          document.head.append(policy)
+        } /* hosted-analytics */
+      })()
+    </script>
+
+    <!-- Favicon -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+
+    <style>
+      html {
+        background: oklch(0.9779 0.0042 56.38);
+        color-scheme: light;
+      }
+      html.dark {
+        background: oklch(0.1448 0 0);
+        color-scheme: dark;
+      }
+      body {
+        background: transparent;
+      }
+    </style>
+    <script>
+      (function() {
+        try {
+          var stored = localStorage.getItem('theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = stored ? stored === 'dark' : prefersDark;
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (error) {
+          if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            document.documentElement.classList.add('dark');
+          }
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root">
+      <div id="initial-loader" style="min-height:100vh;display:flex;align-items:center;justify-content:center">
+        <style>
+          #initial-loader{background:oklch(0.9779 0.0042 56.38)}
+          html.dark #initial-loader{background:oklch(0.1448 0 0)}
+          @keyframes sl-bounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-12px)}}
+          .sl-loader{animation:sl-bounce .8s ease-in-out infinite}
+        </style>
+        <svg class="sl-loader" viewBox="0 0 28 28" width="36" height="36" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect width="28" height="28" rx="6" fill="hsl(20 14.3% 4.1%)"/>
+          <text x="14" y="19.5" font-family="Georgia,serif" font-size="15" font-weight="500" fill="hsl(60 9.1% 97.8%)" text-anchor="middle">sl</text>
+        </svg>
+      </div>
+    </div>
+    <script type="module" src="/frontend/index.tsx"></script>
+  </body>
+</html>

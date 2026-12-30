@@ -1,0 +1,2 @@
+# Containers run these scripts; CRLF from a Windows checkout stops the shell.
+*.sh text eol=lf

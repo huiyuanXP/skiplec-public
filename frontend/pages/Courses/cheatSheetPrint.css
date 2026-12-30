@@ -1,0 +1,132 @@
+/*
+ * Dense black-and-white A4 layout for printing a cheat sheet from the browser.
+ * The dialog is portalled to <body>; printing hides every other body child and the dialog chrome.
+ */
+
+@page {
+  size: A4;
+  margin: 9mm 9mm 12mm;
+
+  @bottom-center {
+    content: 'P' counter(page);
+    font: bold 7pt var(--font-sans);
+    color: #000;
+  }
+}
+
+@media print {
+  body > *:not(.cheatsheet-portal) {
+    display: none !important;
+  }
+
+  .cheatsheet-portal,
+  .cheatsheet-panel,
+  .cheatsheet-body {
+    position: static !important;
+    display: block !important;
+    inset: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+
+  .cheatsheet-backdrop,
+  .cheatsheet-chrome {
+    display: none !important;
+  }
+
+  .cheatsheet-sheet {
+    padding: 0 !important;
+    font-size: 7.5pt;
+    line-height: 1.25;
+    color: #000;
+    background: #fff;
+  }
+
+  .cheatsheet-sheet,
+  .cheatsheet-sheet * {
+    color: #000 !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .cheatsheet-sheet h1 {
+    margin: 3mm 0 1mm;
+    padding-bottom: 0.5mm;
+    border-bottom: 0.4pt solid #000;
+    font: bold 11pt var(--font-sans);
+    break-after: avoid;
+  }
+
+  .cheatsheet-sheet h1:first-child {
+    font-size: 13pt;
+    border-bottom: 0;
+  }
+
+  /* H2 are the lookup bars: black band, white text. */
+  .cheatsheet-sheet h2 {
+    margin: 1.4mm 0 0.6mm;
+    padding: 0.4mm 1.5mm;
+    font: bold 8pt var(--font-sans);
+    background-color: #000 !important;
+    color: #fff !important;
+    break-after: avoid;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .cheatsheet-sheet h3 {
+    margin: 0.8mm 0 0;
+    font: bold 7.5pt var(--font-sans);
+    break-after: avoid;
+  }
+
+  .cheatsheet-sheet p,
+  .cheatsheet-sheet ul,
+  .cheatsheet-sheet ol {
+    margin: 0.4mm 0;
+  }
+
+  .cheatsheet-sheet ul,
+  .cheatsheet-sheet ol {
+    padding-left: 3.5mm;
+  }
+
+  .cheatsheet-sheet table {
+    width: 100%;
+    margin: 0.5mm 0;
+    border-collapse: collapse;
+    font-size: 7pt;
+  }
+
+  .cheatsheet-sheet th,
+  .cheatsheet-sheet td {
+    padding: 0.2mm 1mm;
+    border: 0.3pt solid #000;
+    vertical-align: top;
+  }
+
+  .cheatsheet-sheet th {
+    font-weight: bold;
+  }
+
+  .cheatsheet-sheet tr {
+    break-inside: avoid;
+  }
+
+  .cheatsheet-sheet pre {
+    margin: 0.5mm 0;
+    padding: 0.5mm 1mm;
+    border-top: 0.3pt solid #000;
+    font-size: 6pt;
+    line-height: 1.2;
+    white-space: pre-wrap;
+  }
+}

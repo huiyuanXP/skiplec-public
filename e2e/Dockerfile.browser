@@ -1,0 +1,4 @@
+# Runs the browser smokes away from the machine's network interfaces; see isolated-network.mjs.
+# Node and Chromium's system libraries only: the checkout brings node_modules, the home directory brings the browsers.
+FROM node:24.15.0-trixie-slim@sha256:291be77873bc04731968cacf82f0fcef17cee8cf200c6b6951e2bcab41560eb7
+RUN npx --yes playwright@1.58.2 install-deps chromium && rm -rf /var/lib/apt/lists/* /root/.npm

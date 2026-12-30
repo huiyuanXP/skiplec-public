@@ -1,0 +1,68 @@
+# Node agent CLI (agents/runtime/node/cli.ts): Node >= 22.18 runs its TypeScript directly.
+FROM node:24.15.0-trixie-slim@sha256:291be77873bc04731968cacf82f0fcef17cee8cf200c6b6951e2bcab41560eb7 AS agents
+
+WORKDIR /app/agents
+COPY agents/package.json agents/package-lock.json /app/agents/
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY agents /app/agents
+
+FROM python:3.12-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf AS dependencies
+
+WORKDIR /app/backend
+
+ENV PIP_DEFAULT_TIMEOUT=120 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_RETRIES=5
+
+# System deps for video/audio (ffmpeg/ffprobe), Pango for WeasyPrint, and fonts: PDFium and WeasyPrint draw text
+# whose font is not embedded, including Chinese, Japanese and Korean, with the installed fonts.
+# ca-certificates 20250419+deb13u1 distrusts the compromised eMudhra intermediates.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    ca-certificates \
+    fonts-liberation \
+    fonts-wqy-microhei \
+    libharfbuzz-subset0 \
+    libpango-1.0-0 \
+    libpangoft2-1.0-0 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419+deb13u1 \
+  && rm -rf /var/lib/apt/lists/*
+
+# Install python deps
+COPY backend/requirements.txt /app/backend/requirements.txt
+RUN pip install --no-cache-dir -r /app/backend/requirements.txt
+
+# Workers call the agent CLI through app.shared.agents_bridge.
+COPY --from=agents /usr/local/bin/node /usr/local/bin/node
+COPY --from=agents /app/agents /app/agents
+ENV AGENTS_CLI_PATH=/app/agents/runtime/node/cli.ts
+
+FROM dependencies AS runtime
+LABEL org.opencontainers.image.licenses="LicenseRef-MITNC-1.1-CommonsClause"
+
+# Copy backend source after dependencies so source-only changes preserve caches.
+COPY backend /app/backend
+
+EXPOSE 8000
+
+# Production server (Gunicorn + Uvicorn worker)
+# --timeout 120: allow slow LLM/upload requests without killing workers
+# --graceful-timeout 30: drain connections before worker restart
+# --keep-alive 5: reuse connections from nginx proxy
+ENTRYPOINT ["bash", "/app/backend/scripts/entrypoint.sh"]
+CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "-w", "4", "-b", "0.0.0.0:8000", "--timeout", "120", "--graceful-timeout", "30", "--keep-alive", "5", "app.main:app"]
+
+FROM dependencies AS test
+
+COPY backend/requirements-dev.txt /app/backend/requirements-dev.txt
+RUN pip install --no-cache-dir -r /app/backend/requirements-dev.txt
+
+# Keep test dependency layers independent from backend source changes.
+COPY backend /app/backend
+
+EXPOSE 8000
+
+ENTRYPOINT ["bash", "/app/backend/scripts/entrypoint.sh"]
+CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "-w", "4", "-b", "0.0.0.0:8000", "--timeout", "120", "--graceful-timeout", "30", "--keep-alive", "5", "app.main:app"]
+
+FROM runtime AS production

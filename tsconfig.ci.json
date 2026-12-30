@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "frontend/**/*.test*.ts",
+    "frontend/**/*.test*.tsx",
+    "frontend/test",
+    "agents/**/*.test.ts",
+    "scripts/**/*.test.ts"
+  ]
+}

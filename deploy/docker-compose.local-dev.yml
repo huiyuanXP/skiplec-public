@@ -1,0 +1,44 @@
+# =============================================================================
+# Local Single-User Development Overlay
+# =============================================================================
+# Usage:
+#   docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml up -d --build
+#
+# Mounts backend source for hot reload and publishes ports on loopback only.
+# Both the API and object storage ports go through Nginx for origin checks.
+# =============================================================================
+
+services:
+  web:
+    ports:
+      - "127.0.0.1:8010:80"
+      - "127.0.0.1:9000:80"
+
+  backend:
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ../backend:/app/backend
+      - ../backend/data:/app/backend/data
+
+  worker-default:
+    volumes:
+      - ../backend:/app/backend
+      - ../backend/data:/app/backend/data
+
+  worker-video:
+    volumes:
+      - ../backend:/app/backend
+      - ../backend/data:/app/backend/data
+
+  migrate:
+    volumes:
+      - ../backend:/app/backend
+      - ../backend/data:/app/backend/data
+
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"

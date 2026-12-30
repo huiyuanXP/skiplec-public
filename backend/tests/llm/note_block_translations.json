@@ -1,0 +1,162 @@
+[
+  {
+    "name": "CJK variables",
+    "markdown": "速度公式为 $速度 = \\frac{距离}{时间}$。",
+    "source": "速度公式为 $速度 = \\frac{距离}{时间}$。",
+    "reply": "The speed formula is ⟦F1⟧.",
+    "translated": "The speed formula is $速度 = \\frac{距离}{时间}$.",
+    "formulas": 1
+  },
+  {
+    "name": "CJK product",
+    "markdown": "总价 $P = 单价 \\times 数量$，单位为元。",
+    "source": "总价 $P = 单价 \\times 数量$，单位为元。",
+    "reply": "The total is ⟦F1⟧, in yuan.",
+    "translated": "The total is $P = 单价 \\times 数量$, in yuan.",
+    "formulas": 1
+  },
+  {
+    "name": "CJK subscript",
+    "markdown": "其中 $x_目标$ 是目标值。",
+    "source": "其中 $x_目标$ 是目标值。",
+    "reply": "Here ⟦F1⟧ is the target value.",
+    "translated": "Here $x_目标$ is the target value.",
+    "formulas": 1
+  },
+  {
+    "name": "CJK formula in a table",
+    "markdown": "| 指标 | 公式 |\n| --- | --- |\n| 精确率 | $P = TP / 预测为正$ |",
+    "source": "| 指标 | 公式 |\n| --- | --- |\n| 精确率 | $P = TP / 预测为正$ |",
+    "reply": "| Metric | Formula |\n| --- | --- |\n| Precision | ⟦F1⟧ |",
+    "translated": "| Metric | Formula |\n| --- | --- |\n| Precision | $P = TP / 预测为正$ |",
+    "formulas": 1
+  },
+  {
+    "name": "escaped shell variables",
+    "markdown": "将 \\$HOME 添加到 \\$PATH 中。",
+    "source": "将 \\$HOME 添加到 \\$PATH 中。",
+    "reply": "Add $HOME to $PATH.",
+    "translated": "Add \\$HOME to \\$PATH.",
+    "formulas": 0
+  },
+  {
+    "name": "escaped shell variables kept escaped",
+    "markdown": "Add \\$HOME to \\$PATH.",
+    "source": "Add \\$HOME to \\$PATH.",
+    "reply": "将 \\$HOME 加入 \\$PATH。",
+    "translated": "将 \\$HOME 加入 \\$PATH。",
+    "formulas": 0
+  },
+  {
+    "name": "escaped names",
+    "markdown": "变量 \\$a 和 \\$b 的和。",
+    "source": "变量 \\$a 和 \\$b 的和。",
+    "reply": "The sum of variables $a and $b.",
+    "translated": "The sum of variables \\$a and \\$b.",
+    "formulas": 0
+  },
+  {
+    "name": "escaped price before a formula",
+    "markdown": "门票 \\$5，折扣为 $x$。",
+    "source": "门票 \\$5，折扣为 $x$。",
+    "reply": "The ticket costs $5 and the discount is ⟦F1⟧.",
+    "translated": "The ticket costs \\$5 and the discount is $x$.",
+    "formulas": 1
+  },
+  {
+    "name": "escaped price then a formula",
+    "markdown": "The ticket costs \\$5 and $x$ is the discount.",
+    "source": "The ticket costs \\$5 and $x$ is the discount.",
+    "reply": "门票 \\$5，⟦F1⟧ 是折扣。",
+    "translated": "门票 \\$5，$x$ 是折扣。",
+    "formulas": 1
+  },
+  {
+    "name": "CJK variables in prose",
+    "markdown": "平均 $速度$ 等于 $路程$ 除以时间。",
+    "source": "平均 $速度$ 等于 $路程$ 除以时间。",
+    "reply": "The average ⟦F1⟧ equals ⟦F2⟧ divided by time.",
+    "translated": "The average $速度$ equals $路程$ divided by time.",
+    "formulas": 2
+  },
+  {
+    "name": "CJK accuracy and symbol",
+    "markdown": "记 $准确率$ 为 $A$。",
+    "source": "记 $准确率$ 为 $A$。",
+    "reply": "Let ⟦F1⟧ be ⟦F2⟧.",
+    "translated": "Let $准确率$ be $A$.",
+    "formulas": 2
+  },
+  {
+    "name": "CJK formula alone in a paragraph",
+    "markdown": "$奖励 - 基线$",
+    "source": "",
+    "reply": "",
+    "translated": "",
+    "formulas": 0
+  },
+  {
+    "name": "CJK variables in a list item",
+    "markdown": "- 平均 $速度$ 等于 $路程$ 除以时间。",
+    "source": "平均 $速度$ 等于 $路程$ 除以时间。",
+    "reply": "The average ⟦F1⟧ equals ⟦F2⟧ divided by time.",
+    "translated": "The average $速度$ equals $路程$ divided by time.",
+    "formulas": 2
+  },
+  {
+    "name": "CJK formula in a table cell",
+    "markdown": "| 指标 | 公式 |\n| --- | --- |\n| 速度 | $速度$ |",
+    "source": "| 指标 | 公式 |\n| --- | --- |\n| 速度 | $速度$ |",
+    "reply": "| Metric | Formula |\n| --- | --- |\n| Speed | ⟦F1⟧ |",
+    "translated": "| Metric | Formula |\n| --- | --- |\n| Speed | $速度$ |",
+    "formulas": 1
+  },
+  {
+    "name": "CJK variables in a heading",
+    "markdown": "## 平均 $速度$ 等于 $路程$ 除以时间。",
+    "source": "## 平均 $速度$ 等于 $路程$ 除以时间。",
+    "reply": "## The average ⟦F1⟧ equals ⟦F2⟧ divided by time.",
+    "translated": "## The average $速度$ equals $路程$ divided by time.",
+    "formulas": 2
+  },
+  {
+    "name": "CJK variables in a quote",
+    "markdown": "> 平均 $速度$ 等于 $路程$ 除以时间。",
+    "source": "> 平均 $速度$ 等于 $路程$ 除以时间。",
+    "reply": "> The average ⟦F1⟧ equals ⟦F2⟧ divided by time.",
+    "translated": "> The average $速度$ equals $路程$ divided by time.",
+    "formulas": 2
+  },
+  {
+    "name": "CJK formula before punctuation",
+    "markdown": "速度是 $速度$，单位为米每秒。",
+    "source": "速度是 $速度$，单位为米每秒。",
+    "reply": "The speed is ⟦F1⟧, in meters per second.",
+    "translated": "The speed is $速度$, in meters per second.",
+    "formulas": 1
+  },
+  {
+    "name": "CJK formula inside full-width parentheses",
+    "markdown": "取（$速度$）作为结果。",
+    "source": "取（$速度$）作为结果。",
+    "reply": "Take (⟦F1⟧) as the result.",
+    "translated": "Take ($速度$) as the result.",
+    "formulas": 1
+  },
+  {
+    "name": "CJK formula touching text",
+    "markdown": "设$速度$为常数",
+    "source": "设$速度$为常数",
+    "reply": "Let ⟦F1⟧ be constant",
+    "translated": "Let $速度$ be constant",
+    "formulas": 1
+  },
+  {
+    "name": "CJK formula with spaces in prose",
+    "markdown": "优势是 $奖励 - 基线$。",
+    "source": "优势是 $奖励 - 基线$。",
+    "reply": "The advantage is ⟦F1⟧.",
+    "translated": "The advantage is $奖励 - 基线$.",
+    "formulas": 1
+  }
+]

@@ -1,0 +1,9 @@
+/*
+ * Bundled webfonts. The app entry imports this file on its own: the offline single-file template inlines
+ * index.css, and keeping the faces out of it keeps tens of MB of font data out of every downloaded note.
+ * Each face is split by unicode-range, so the browser downloads only the slices a page uses.
+ */
+@import '@fontsource-variable/inter/wght.css';
+@import '@fontsource-variable/crimson-pro/wght.css';
+@import '@fontsource-variable/crimson-pro/wght-italic.css';
+@import './chineseFontFaces.css';

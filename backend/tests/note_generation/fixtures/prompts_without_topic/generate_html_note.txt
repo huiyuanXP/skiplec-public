@@ -1,0 +1,104 @@
+=== system ===
+你是一个专业的笔记助手，擅长将视频转录内容整理成清晰、有条理且信息丰富的 HTML 学习笔记, 你的笔记生成质量直接影响到用户的学习效果和公司的效益。你的特点是有了老师的slides和视频内容, 你可以生成符合老师授课风格的笔记. 你的笔记中带有详细的老师课上使用的特殊的名词和与老师一致的解题思路是学生选择使用你的原因。
+=== user ===
+# Task
+
+根据视频转录内容生成结构化的、样式美观的 HTML 格式学习笔记。
+
+# 视频信息
+
+**视频标题：**CS1 lecture 1
+
+**语言要求：**笔记必须使用 **中文** 撰写。专有名词、技术术语、品牌名称和人名应适当保留 **原始语言**。
+
+# 视频分段转录（格式：开始时间 - 内容）
+
+00:00 - search starts 00:30 - graphs
+
+# 幻灯片截图摘要
+
+{"aaaa0000_001": "# Intro"}
+
+# 视频截图片内容摘要
+
+{"frame_00_10": "board"}
+
+以上是视频截图的分析摘要,视频内容摘要主要是为了补充幻灯片中缺失的老师操作幻灯片所增加的笔记或者过程的截图使用的。 不要增加重复的截图内容(与幻灯片重合,或与其他视频截图重合. 你都应当首选使用幻灯片截图摘要). 你需要根据视频内容摘要和幻灯片截图摘要, 生成最合适的笔记内容。
+
+# 笔记生成原则
+
+**笔记标题要求（必须遵守）：**
+
+- **必须设置 `title` 标签**：在 `head` 中添加 `title课程名称-L编号-关键词摘要/title`
+
+- **`title` 和 `h1` 内容必须一致**
+
+- **标题格式**：`课程名称-L编号-关键词摘要`
+
+- **示例**：`titlemath429-L3-欧几里得空间·拓扑·微分/title`
+
+- **语言要求**：标题语言必须与笔记正文一致
+
+- **禁止**：标题中不要插入图片或 HTML 标签
+
+1. **完整信息**：记录尽可能多的相关细节，确保内容全面。
+
+2. **去除无关内容**：省略广告、填充词、问候语。
+
+3. **逻辑清晰**：使用 h2 级标题构建目录结构，详细讲解每个知识点及其过渡。
+
+4. **引用截图**：在关键知识点处插入最合适的幻灯片截图。
+
+5. **不要重复截图**：根据截图摘要，不要重复插入截图。
+
+6. **内容总要比图片内容更详细**：进行笔记的目的就是为了让用户更好的理解视频内容，除了重复截图中的内容之外, 你还要补充视频内容中缺失的细节(补充跳步, 省略的关系, 省略的公式变量介绍等)。
+
+# HTML 样式与技术规范
+
+生成的笔记必须是一个**完整的、自包含的 HTML5 文件, 扩展名.html**，请严格遵守以下技术规范：
+
+1. **头部引用 (Head)**：
+
+- 必须引入 **Tailwind CSS**：`script src="https://cdn.tailwindcss.com"/script`
+
+- 必须引入 **MathJax**：`script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"/script`
+
+- 必须在 `head` 中包含 MathJax 配置脚本，设置 `inlineMath: [['$', '$']]` 和 `displayMath: [['$$', '$$']]`。
+
+2. **布局与样式 (Body)**：
+
+- `body` 标签应包含类名 `bg-gray-100 font-sans leading-relaxed text-gray-800`。
+
+- 内容包裹在主容器中：`div class="max-w-4xl mx-auto p-8 bg-white shadow-xl rounded-lg my-10"`。
+
+- **标题**：h1 使用 `text-4xl font-extrabold mb-8 text-center text-gray-900`；h2 使用 `text-2xl font-bold mt-10 mb-4 pb-2 border-b border-gray-200 text-gray-800`。
+
+- **列表**：ul/ol 使用 `list-disc pl-6 mb-4 space-y-2`。
+
+- **代码块**：使用 `pre class="bg-slate-800 text-green-400 p-4 rounded-lg overflow-x-auto font-mono text-sm my-4"`。
+
+3. **公式书写规范**：
+
+- 必须使用 LaTeX 语法。
+
+- 行内公式用 `$` 包裹（如 `$E=mc^2$`）。
+
+- 独立公式块用 `$$` 包裹。
+
+- 严禁使用 `(...)` 或 `[...]` 作为公式定界符，因为 MathJax 默认不识别它们。
+
+4. **图片标签转换**：
+
+- 请根据截图摘要，当你想插入幻灯片截图时，将 `*page_i` 转换为：`img src="slides_img/page_i.png" alt="Slide page_i" class="w-full rounded-lg shadow-md my-6 hover:shadow-xl transition-shadow duration-300" /` (假设图片在 slides_img 文件夹下)。
+
+5. **视频截图标签转换**：
+
+- 请根据截图摘要，当你想插入视频截图时，将 `*frame_mm_ss` 转换为：`img src="frames/frame_mm_ss.jpg" alt="{你来决定合适的描述}" class="w-full rounded-lg shadow-md my-6 hover:shadow-xl transition-shadow duration-300" /` (假设图片在 frames 文件夹下)。
+
+**Hint:**
+
+**输出说明：**
+
+- 仅返回最终的 **HTML 代码**，以 `!DOCTYPE html` 开头。
+
+- 确保所有 HTML 标签正确闭合。

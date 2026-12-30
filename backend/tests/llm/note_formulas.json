@@ -1,0 +1,243 @@
+[
+  {
+    "name": "inline dollars",
+    "markdown": "Energy is $E = mc^2$ here.",
+    "formulas": [
+      "$E = mc^2$"
+    ]
+  },
+  {
+    "name": "display dollars on one line",
+    "markdown": "Before\n\n$$\\sum_i x_i$$\n\nAfter",
+    "formulas": [
+      "$$\\sum_i x_i$$"
+    ]
+  },
+  {
+    "name": "multi-line display",
+    "markdown": "Before\n\n$$\nF = E - TS \\\\\nG = H - TS\n$$\n\nAfter",
+    "formulas": [
+      "$$\nF = E - TS \\\\\nG = H - TS\n$$"
+    ]
+  },
+  {
+    "name": "parentheses",
+    "markdown": "Let \\(x_i\\) be small.",
+    "formulas": [
+      "\\(x_i\\)"
+    ]
+  },
+  {
+    "name": "brackets",
+    "markdown": "Then\n\n\\[a^2 + b^2 = c^2\\]\n\nholds.",
+    "formulas": [
+      "\\[a^2 + b^2 = c^2\\]"
+    ]
+  },
+  {
+    "name": "bare environment",
+    "markdown": "Solve\n\n\\begin{aligned}a &= b \\\\ c &= d\\end{aligned}\n\nnow.",
+    "formulas": [
+      "\\begin{aligned}a &= b \\\\ c &= d\\end{aligned}"
+    ]
+  },
+  {
+    "name": "matrix with row breaks",
+    "markdown": "$$\\begin{bmatrix}1 & 2 \\\\[4pt] 3 & 4\\end{bmatrix}$$",
+    "formulas": [
+      "$$\\begin{bmatrix}1 & 2 \\\\[4pt] 3 & 4\\end{bmatrix}$$"
+    ]
+  },
+  {
+    "name": "formulas in a table",
+    "markdown": "| Name | Value |\n| --- | --- |\n| Loss | $L = \\sum_i l_i$ |\n| Rate | $\\eta$ |",
+    "formulas": [
+      "$L = \\sum_i l_i$",
+      "$\\eta$"
+    ]
+  },
+  {
+    "name": "formula in a list",
+    "markdown": "- first $a_1$\n- second $a_2$",
+    "formulas": [
+      "$a_1$",
+      "$a_2$"
+    ]
+  },
+  {
+    "name": "one price",
+    "markdown": "A ticket costs $5 today.",
+    "formulas": []
+  },
+  {
+    "name": "escaped prices",
+    "markdown": "Pay \\$5 or \\$10 for $x$.",
+    "formulas": [
+      "$x$"
+    ]
+  },
+  {
+    "name": "dollars in code",
+    "markdown": "Run `echo $HOME $PATH` with $n$.\n\n```sh\necho $A $B\n```",
+    "formulas": [
+      "$n$"
+    ]
+  },
+  {
+    "name": "chinese text in a formula",
+    "markdown": "损失为 $L_{\\text{目标}}$。",
+    "formulas": [
+      "$L_{\\text{目标}}$"
+    ]
+  },
+  {
+    "name": "inline math across a line break",
+    "markdown": "Let $a +\nb$ be small.",
+    "formulas": [
+      "$a +\nb$"
+    ]
+  },
+  {
+    "name": "link inside a formula",
+    "markdown": "See $\\href{https://a.org/x}{y}$ now.",
+    "formulas": [
+      "$\\href{https://a.org/x}{y}$"
+    ]
+  },
+  {
+    "name": "formula after a literal dollar",
+    "markdown": "Costs \\$$x$ each.",
+    "formulas": [
+      "$x$"
+    ]
+  },
+  {
+    "name": "dollars in an address",
+    "markdown": "See https://a.org/$x$/b for $y$.",
+    "formulas": [
+      "$y$"
+    ]
+  },
+  {
+    "name": "escaped dollar before a display formula",
+    "markdown": "Pay \\$$x$ first.\n\n$$y$$",
+    "formulas": [
+      "$x$",
+      "$$y$$"
+    ]
+  },
+  {
+    "name": "formula before a number",
+    "markdown": "延迟约 $\\sim$10 ms，误差 $\\pm$0.5。",
+    "formulas": [
+      "$\\sim$",
+      "$\\pm$"
+    ]
+  },
+  {
+    "name": "relation before a number",
+    "markdown": "显著性 $p<$0.05。",
+    "formulas": [
+      "$p<$"
+    ]
+  },
+  {
+    "name": "formula before a digit and another formula",
+    "markdown": "$x$2 与 $y$",
+    "formulas": [
+      "$x$",
+      "$y$"
+    ]
+  },
+  {
+    "name": "chinese words as a formula",
+    "markdown": "优势是 $奖励 - 基线$，记 $准确率$ 为 $A$。",
+    "formulas": [
+      "$奖励 - 基线$",
+      "$准确率$",
+      "$A$"
+    ]
+  },
+  {
+    "name": "formula before a number in a table",
+    "markdown": "| Name | Value |\n| --- | --- |\n| Delay | $\\approx$5 |\n| Error | $\\pm$0.5 |",
+    "formulas": [
+      "$\\approx$",
+      "$\\pm$"
+    ]
+  },
+  {
+    "name": "spaced formula before a number",
+    "markdown": "置信度 $\\geq $ 95%，误差 $\\pm $ 2。",
+    "formulas": [
+      "$\\geq $",
+      "$\\pm $"
+    ]
+  },
+  {
+    "name": "spaced equation before a number",
+    "markdown": "当 $n = $ 5 时，$m$ 取 1。",
+    "formulas": [
+      "$n = $",
+      "$m$"
+    ]
+  },
+  {
+    "name": "formula starting with a digit before a number",
+    "markdown": "学习率 $10^{-3}$2 次，范围 $1\\sim$5 层。",
+    "formulas": [
+      "$10^{-3}$",
+      "$1\\sim$"
+    ]
+  },
+  {
+    "name": "coefficient before a number",
+    "markdown": "共 $2x$5 项。",
+    "formulas": [
+      "$2x$"
+    ]
+  },
+  {
+    "name": "formula after an escaped price and punctuation",
+    "markdown": "从 \\$5 到 \\$10，$x$ 表示数量",
+    "formulas": [
+      "$x$"
+    ]
+  },
+  {
+    "name": "punctuation inside number formulas",
+    "markdown": "取 $1,$ 则 $x$，比例 $3:$ 成立",
+    "formulas": [
+      "$1,$",
+      "$x$",
+      "$3:$"
+    ]
+  },
+  {
+    "name": "subscript with punctuation before prose",
+    "markdown": "取 $X_1,$其中 $y$，$H_2O,$共 $X_1,$…,$X_n$",
+    "formulas": [
+      "$X_1,$",
+      "$y$",
+      "$H_2O,$",
+      "$X_1,$",
+      "$X_n$"
+    ]
+  },
+  {
+    "name": "bar between formulas in prose",
+    "markdown": "取 $1,$|$x$ 两项",
+    "formulas": [
+      "$1,$",
+      "$x$"
+    ]
+  },
+  {
+    "name": "punctuation inside formulas at the end of table cells",
+    "markdown": "|a|b|\n|---|---|\n|$1,$|$X_1,$|",
+    "formulas": [
+      "$1,$",
+      "$X_1,$"
+    ]
+  }
+]

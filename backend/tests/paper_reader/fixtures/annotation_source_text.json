@@ -1,0 +1,31 @@
+{
+  "description": "Shared contract of annotation anchors: the source text of a layout block and the text each anchor point stores. Read by the frontend and backend tests.",
+  "blocks": [
+    { "name": "text", "block": { "id": "p0-b1", "type": "text", "text": "Attention is all you need." }, "source": "Attention is all you need." },
+    { "name": "figure", "block": { "id": "p0-b2", "type": "image", "text": "Figure 1: Model" }, "source": "\ufffcFigure 1: Model" },
+    { "name": "chart without caption", "block": { "id": "p0-b3", "type": "chart", "text": "" }, "source": "\ufffc" },
+    {
+      "name": "table",
+      "block": {
+        "id": "p0-b4",
+        "type": "table",
+        "text": "Table 1: Yield",
+        "html": "\n<table><tr><th>Stage &amp; step</th><th>Net <eq>x ^ { 2 }</eq></th></tr>\n<tr><td>Glycolysis</td><td>2</td></tr></table>"
+      },
+      "source": "Table 1: YieldStage&stepNetx^{2}Glycolysis2"
+    },
+    {
+      "name": "table without caption",
+      "block": { "id": "p0-b6", "type": "table", "text": "", "html": "<table><tr><td>Net yield</td>\n<td>2</td></tr></table>" },
+      "source": "Netyield2"
+    },
+    { "name": "table without html", "block": { "id": "p0-b5", "type": "table", "text": "Table 2: Cost" }, "source": "Table 2: Cost" }
+  ],
+  "points": [
+    { "name": "start", "source": "Attention is all you need for this task.", "side": "start", "offset": 10, "text": "is all you need for this" },
+    { "name": "start near the end", "source": "Attention is all", "side": "start", "offset": 13, "text": "all" },
+    { "name": "end", "source": "Attention is all you need for this task.", "side": "end", "offset": 34, "text": "is all you need for this" },
+    { "name": "end near the start", "source": "Attention is all", "side": "end", "offset": 9, "text": "Attention" },
+    { "name": "offsets count UTF-16 units, text counts code points", "source": "𝛼𝛽 decay", "side": "start", "offset": 4, "text": " decay" }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "skiplec-agents",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "description": "Runtime dependencies of the Node agent CLI, installed into the backend image. Versions match the root package-lock.json.",
+  "engines": { "node": ">=22.18" },
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "0.73.1",
+    "@mariozechner/pi-ai": "0.73.1",
+    "katex": "0.16.27",
+    "typebox": "1.1.24"
+  }
+}

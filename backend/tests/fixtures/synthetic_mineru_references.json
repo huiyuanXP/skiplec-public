@@ -1,0 +1,957 @@
+{
+  "pdf_info": [
+    {
+      "para_blocks": [
+        {
+          "bbox": [
+            64,
+            64,
+            280,
+            80
+          ],
+          "type": "title",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                64,
+                280,
+                80
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    64,
+                    280,
+                    80
+                  ],
+                  "type": "text",
+                  "content": "Limitations"
+                }
+              ]
+            }
+          ],
+          "index": 0,
+          "level": 1
+        },
+        {
+          "bbox": [
+            64,
+            96,
+            280,
+            112
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                96,
+                280,
+                112
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    96,
+                    280,
+                    112
+                  ],
+                  "type": "text",
+                  "content": "Our clocks sample only dry intervals."
+                }
+              ]
+            }
+          ],
+          "index": 1
+        },
+        {
+          "bbox": [
+            64,
+            164,
+            280,
+            180
+          ],
+          "type": "title",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                164,
+                280,
+                180
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    164,
+                    280,
+                    180
+                  ],
+                  "type": "text",
+                  "content": "References"
+                }
+              ]
+            }
+          ],
+          "index": 2,
+          "level": 1
+        },
+        {
+          "bbox": [
+            64,
+            204,
+            280,
+            220
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                204,
+                280,
+                220
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    204,
+                    280,
+                    220
+                  ],
+                  "type": "text",
+                  "content": "A. Brinal. 2011. Wind clocks."
+                }
+              ]
+            }
+          ],
+          "index": 3
+        },
+        {
+          "bbox": [
+            64,
+            292,
+            280,
+            308
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                292,
+                280,
+                308
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    292,
+                    280,
+                    308
+                  ],
+                  "type": "text",
+                  "content": "B. Cindor. 2012. Roof chimes."
+                }
+              ]
+            }
+          ],
+          "index": 4
+        },
+        {
+          "bbox": [
+            64,
+            380,
+            280,
+            396
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                380,
+                280,
+                396
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    380,
+                    280,
+                    396
+                  ],
+                  "type": "text",
+                  "content": "C. Dovri. 2013. Petal scales."
+                }
+              ]
+            }
+          ],
+          "index": 5
+        },
+        {
+          "bbox": [
+            64,
+            468,
+            280,
+            484
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                468,
+                280,
+                484
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    468,
+                    280,
+                    484
+                  ],
+                  "type": "text",
+                  "content": "D. Emlin. 2014. Frost bells."
+                }
+              ]
+            }
+          ],
+          "index": 6
+        },
+        {
+          "bbox": [
+            64,
+            556,
+            280,
+            572
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                556,
+                280,
+                572
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    556,
+                    280,
+                    572
+                  ],
+                  "type": "text",
+                  "content": "E. Flaren. 2015. Hail dials."
+                }
+              ]
+            }
+          ],
+          "index": 7
+        },
+        {
+          "bbox": [
+            64,
+            644,
+            280,
+            660
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                644,
+                280,
+                660
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    644,
+                    280,
+                    660
+                  ],
+                  "type": "text",
+                  "content": "F. Grinlo. 2016. Hill echoes."
+                }
+              ]
+            }
+          ],
+          "index": 8
+        },
+        {
+          "bbox": [
+            316,
+            64,
+            532,
+            80
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                64,
+                532,
+                80
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    64,
+                    532,
+                    80
+                  ],
+                  "type": "text",
+                  "content": "G. Harpli. 2017. Hill clocks."
+                }
+              ]
+            }
+          ],
+          "index": 9
+        },
+        {
+          "bbox": [
+            316,
+            144,
+            532,
+            160
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                144,
+                532,
+                160
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    144,
+                    532,
+                    160
+                  ],
+                  "type": "text",
+                  "content": "H. Ivola. 2018. Mist lights."
+                }
+              ]
+            }
+          ],
+          "index": 10
+        },
+        {
+          "bbox": [
+            316,
+            224,
+            532,
+            240
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                224,
+                532,
+                240
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    224,
+                    532,
+                    240
+                  ],
+                  "type": "text",
+                  "content": "I. Jovrek. 2019. Roof echoes."
+                }
+              ]
+            }
+          ],
+          "index": 11
+        },
+        {
+          "bbox": [
+            316,
+            304,
+            532,
+            320
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                304,
+                532,
+                320
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    304,
+                    532,
+                    320
+                  ],
+                  "type": "text",
+                  "content": "J. Kirvol. 2020. Mist timers."
+                }
+              ]
+            }
+          ],
+          "index": 12
+        },
+        {
+          "bbox": [
+            316,
+            384,
+            532,
+            400
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                384,
+                532,
+                400
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    384,
+                    532,
+                    400
+                  ],
+                  "type": "text",
+                  "content": "K. Luvrin. 2021. Fog tones."
+                }
+              ]
+            }
+          ],
+          "index": 13
+        },
+        {
+          "bbox": [
+            316,
+            464,
+            532,
+            480
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                464,
+                532,
+                480
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    464,
+                    532,
+                    480
+                  ],
+                  "type": "text",
+                  "content": "L. Mervik. 2022. Storm dots."
+                }
+              ]
+            }
+          ],
+          "index": 14
+        },
+        {
+          "bbox": [
+            316,
+            544,
+            532,
+            560
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                544,
+                532,
+                560
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    544,
+                    532,
+                    560
+                  ],
+                  "type": "text",
+                  "content": "M. Norpli. 2023. Storm maps."
+                }
+              ]
+            }
+          ],
+          "index": 15
+        },
+        {
+          "bbox": [
+            316,
+            624,
+            532,
+            640
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                624,
+                532,
+                640
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    624,
+                    532,
+                    640
+                  ],
+                  "type": "text",
+                  "content": "N. Orvix. 2024. Light traps."
+                }
+              ]
+            }
+          ],
+          "index": 16
+        },
+        {
+          "bbox": [
+            316,
+            704,
+            532,
+            720
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                704,
+                532,
+                720
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    704,
+                    532,
+                    720
+                  ],
+                  "type": "text",
+                  "content": "O. Pervil. 2025. Rain keys."
+                }
+              ]
+            }
+          ],
+          "index": 17
+        }
+      ],
+      "discarded_blocks": [],
+      "page_size": [
+        595,
+        841
+      ],
+      "page_idx": 5
+    },
+    {
+      "para_blocks": [
+        {
+          "bbox": [
+            64,
+            64,
+            280,
+            80
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                64,
+                280,
+                80
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    64,
+                    280,
+                    80
+                  ],
+                  "type": "text",
+                  "content": "P. Quenlo. 2011. Ice drums."
+                }
+              ]
+            }
+          ],
+          "index": 0
+        },
+        {
+          "bbox": [
+            64,
+            132,
+            280,
+            148
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                132,
+                280,
+                148
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    132,
+                    280,
+                    148
+                  ],
+                  "type": "text",
+                  "content": "Q. Rilvo. 2012. Dew drums."
+                }
+              ]
+            }
+          ],
+          "index": 1
+        },
+        {
+          "bbox": [
+            64,
+            200,
+            280,
+            216
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                200,
+                280,
+                216
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    200,
+                    280,
+                    216
+                  ],
+                  "type": "text",
+                  "content": "R. Sorlit. 2013. Rain drums."
+                }
+              ]
+            }
+          ],
+          "index": 2
+        },
+        {
+          "bbox": [
+            64,
+            268,
+            280,
+            284
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                268,
+                280,
+                284
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    268,
+                    280,
+                    284
+                  ],
+                  "type": "text",
+                  "content": "S. Tenvik. 2014. Bell arrays."
+                }
+              ]
+            }
+          ],
+          "index": 3
+        },
+        {
+          "bbox": [
+            64,
+            336,
+            280,
+            352
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                336,
+                280,
+                352
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    336,
+                    280,
+                    352
+                  ],
+                  "type": "text",
+                  "content": "T. Ulvri. 2015. Wind pipes."
+                }
+              ]
+            }
+          ],
+          "index": 4
+        },
+        {
+          "bbox": [
+            64,
+            404,
+            280,
+            420
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                404,
+                280,
+                420
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    404,
+                    280,
+                    420
+                  ],
+                  "type": "text",
+                  "content": "U. Vordil. 2016. Dry chords."
+                }
+              ]
+            }
+          ],
+          "index": 5
+        },
+        {
+          "bbox": [
+            64,
+            472,
+            280,
+            488
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                472,
+                280,
+                488
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    472,
+                    280,
+                    488
+                  ],
+                  "type": "text",
+                  "content": "V. Wilpro. 2017. Rain tiles."
+                }
+              ]
+            }
+          ],
+          "index": 6
+        },
+        {
+          "bbox": [
+            64,
+            540,
+            280,
+            556
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                540,
+                280,
+                556
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    540,
+                    280,
+                    556
+                  ],
+                  "type": "text",
+                  "content": "W. Xentil. 2018. Dry hours."
+                }
+              ]
+            }
+          ],
+          "index": 7
+        },
+        {
+          "bbox": [
+            64,
+            620,
+            280,
+            636
+          ],
+          "type": "title",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                620,
+                280,
+                636
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    620,
+                    280,
+                    636
+                  ],
+                  "type": "text",
+                  "content": "A Appendix"
+                }
+              ]
+            }
+          ],
+          "index": 8,
+          "level": 1
+        },
+        {
+          "bbox": [
+            64,
+            656,
+            280,
+            672
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                64,
+                656,
+                280,
+                672
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    64,
+                    656,
+                    280,
+                    672
+                  ],
+                  "type": "text",
+                  "content": "Each chime marks one dry hour."
+                }
+              ]
+            }
+          ],
+          "index": 9
+        },
+        {
+          "bbox": [
+            316,
+            64,
+            532,
+            80
+          ],
+          "type": "text",
+          "lines": [
+            {
+              "bbox": [
+                316,
+                64,
+                532,
+                80
+              ],
+              "spans": [
+                {
+                  "bbox": [
+                    316,
+                    64,
+                    532,
+                    80
+                  ],
+                  "type": "text",
+                  "content": "The clock resets after rainfall."
+                }
+              ]
+            }
+          ],
+          "index": 10
+        }
+      ],
+      "discarded_blocks": [],
+      "page_size": [
+        595,
+        841
+      ],
+      "page_idx": 6
+    }
+  ],
+  "_backend": "vlm",
+  "_version_name": "2.0.6"
+}

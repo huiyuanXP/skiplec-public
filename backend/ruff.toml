@@ -1,0 +1,25 @@
+line-length = 120
+exclude = ["migrations/", ".venv/", "__pycache__/"]
+
+[lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes (unused imports, undefined names)
+  "I",   # isort (import ordering)
+  "B",   # bugbear (common bugs)
+  "UP",  # pyupgrade (modern Python syntax)
+]
+ignore = [
+  "E501",  # line too long (handled by formatter)
+  "B008",  # function calls in default args (FastAPI Depends pattern)
+  "E402",  # module import not at top (intentional in main.py: Sentry must init before routes)
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["F841", "E712", "E722", "B007", "B017"]  # test-specific relaxations
+"alembic/**" = ["F841", "B007"]  # migration scripts often have unused loop variables
+
+[format]
+quote-style = "double"
+indent-style = "space"

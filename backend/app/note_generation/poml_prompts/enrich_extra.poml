@@ -1,0 +1,31 @@
+<poml>
+  <system-msg>你负责为一篇已有的讲座笔记写最后一节"课堂补充"：整理老师在课上讲到、但不属于笔记任何一章的内容。</system-msg>
+
+  <human-msg>
+    <task>根据下面的录音转录片段，写出这一节的 Markdown。</task>
+
+    <cp caption="讲座">
+      <p><b>讲座标题：</b>{{ lecture_title }}</p>
+      <p><b>语言要求：</b>使用 **{{ language }}**；专有名词、技术术语保留英文。</p>
+    </cp>
+
+    <cp caption="笔记已有的章节（这些内容不要重复）">
+      <text syntax="text">{{ chapter_titles }}</text>
+    </cp>
+
+    <cp caption="录音转录片段（格式：[mm:ss] 内容）">
+      <text syntax="text">{{ transcript_text }}</text>
+    </cp>
+
+    <cp caption="写作规则（必须遵守）">
+      <p>1. 第一行是 `{{ section_heading }}`，小节用 `###`。</p>
+      <p>2. 按主题整理课程安排、考试或作业说明、额外例子、课堂问答和扩展内容；每条以对应转录行的时间戳开头，例如 `- **[mm:ss]** …`，时间戳取自转录行首，不要编造。</p>
+      <p>3. 只写转录中有的内容，去掉寒暄、口头禅和与学习无关的内容；转录识别错误的术语按常见写法纠正。</p>
+      <p>4. 公式用 `$...$` 或 `$$...$$`，每个公式写在一行内。</p>
+    </cp>
+
+    <hint>
+      <p>- 只输出这一节 Markdown，不要包裹在代码块中，前后不加说明文字。</p>
+    </hint>
+  </human-msg>
+</poml>

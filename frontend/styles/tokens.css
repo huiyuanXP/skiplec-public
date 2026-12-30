@@ -1,0 +1,87 @@
+@layer base {
+  :root {
+    /* OKLCH channel triplets (L C H) — wrapped in tailwind.config.js as oklch(var(--xxx)) */
+    --note-find-all: 0.83 0.15 84;
+    --note-find-current: 0.81 0.16 72;
+    --note-find-ink: 0.26 0.03 61;
+
+    --background: 0.9779 0.0042 56.38; /* warm cream */
+    --foreground: 0.3421 0.0379 61.15; /* dark warm brown */
+
+    --muted: 0.963 0.004 61; /* ≈ foreground/5% over white */
+    --muted-foreground: 0.4563 0.0061 48.59; /* medium warm gray */
+
+    --popover: 1 0 0; /* white */
+    --popover-foreground: 0.3421 0.0379 61.15;
+
+    --border: 0.9137 0.0058 56.38; /* ≈ foreground/7.5% */
+    --input: 0.878 0.01 56.38; /* ≈ foreground/20% */
+
+    --card: 1 0 0; /* white */
+    --card-foreground: 0.3421 0.0379 61.15;
+
+    --primary: 0.5967 0.0558 61.59; /* medium warm brown (Veil Kit primary) */
+    --primary-foreground: 0.1448 0 0; /* near black */
+
+    --secondary: 0.948 0.008 61; /* ≈ primary/15% over white */
+    --secondary-foreground: 0.3421 0.0379 61.15;
+
+    --accent: 0.9068 0.0112 89.73; /* warm yellow */
+    --accent-foreground: 0.3467 0.0231 86.12;
+
+    --destructive: 0.5768 0.2168 27.35; /* red-600 */
+    --destructive-text: 0.5 0.19 27.35; /* red text keeps 4.5:1 on destructive/10 and selected rows */
+    --destructive-foreground: 1 0 0; /* white */
+
+    --ring: 0.5967 0.0558 61.59; /* same as primary */
+
+    --radius-sm: 3px;
+    --radius: 6px;
+    --radius-lg: 8px;
+
+    --shadow-float: 0 8px 24px oklch(var(--foreground) / 0.14), 0 2px 6px oklch(var(--foreground) / 0.06);
+
+    --space-tight: 0.25rem;
+    --space-row: 0.75rem;
+    --space-block: 1.5rem;
+    --space-section: 3rem;
+  }
+
+  .dark {
+    --note-find-all: 0.72 0.14 82;
+    --note-find-current: 0.87 0.14 88;
+    --note-find-ink: 0.2 0.02 61;
+
+    --background: 0.1448 0 0; /* near black */
+    --foreground: 0.9027 0.0137 60.56; /* warm white */
+
+    --muted: 0.1448 0 0; /* same as background */
+    --muted-foreground: 0.7262 0.0037 67.77;
+
+    --popover: 0.22 0.006 50; /* dark warm gray — elevated surface */
+    --popover-foreground: 0.9027 0.0137 60.56; /* warm white — matches foreground */
+
+    --border: 0.265 0.006 50; /* dark warm border */
+    --input: 0.32 0.008 50;
+
+    --card: 0.1924 0.0016 17.3; /* very dark card */
+    --card-foreground: 0.9027 0.0137 60.56;
+
+    --primary: 0.5967 0.0558 61.59; /* same as light — medium warm brown */
+    --primary-foreground: 1 0 0; /* white */
+
+    --secondary: 0.22 0.005 61; /* ≈ primary/10% over dark */
+    --secondary-foreground: 0.9027 0.0137 60.56;
+
+    --accent: 0.3729 0.0106 264.37; /* zinc-700 */
+    --accent-foreground: 1 0 0; /* white */
+
+    --destructive: 0.44 0.168 21; /* dark red */
+    --destructive-text: 0.66 0.18 22; /* red text keeps 4.5:1 on every dark surface */
+    --destructive-foreground: 0.9027 0.0137 60.56;
+
+    --ring: 0.5967 0.0558 61.59; /* same as primary */
+
+    --shadow-float: 0 8px 24px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  }
+}

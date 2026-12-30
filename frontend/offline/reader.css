@@ -1,0 +1,379 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: oklch(var(--background));
+  color: oklch(var(--foreground));
+}
+.offline-reader {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0 24px 24px;
+}
+.offline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+  flex-shrink: 0;
+  border-bottom: 1px solid oklch(var(--border));
+}
+.offline-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 500 30px var(--font-brand);
+  text-decoration: none;
+  color: inherit;
+}
+.offline-brand span {
+  font: 500 14px var(--font-sans);
+}
+.offline-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 20px 4px;
+}
+.offline-title h1 {
+  font-family: var(--font-serif);
+  font-size: 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.offline-title > span {
+  font-size: 11px;
+  color: oklch(var(--muted-foreground));
+  flex-shrink: 0;
+}
+.offline-columns {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.offline-pdf,
+.offline-notes {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid oklch(var(--border));
+  border-radius: 16px;
+  background: oklch(var(--card));
+  box-shadow: 0 1px 2px oklch(var(--foreground) / 0.06);
+}
+.offline-notes {
+  flex: 1;
+}
+.offline-pane-heading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 18px;
+  border-bottom: 1px solid oklch(var(--border));
+  font-size: 12px;
+  flex-shrink: 0;
+  color: oklch(var(--muted-foreground));
+}
+.offline-pdf-body {
+  flex: 1;
+  min-height: 0;
+}
+.offline-note-scroll {
+  overflow: auto;
+  flex: 1;
+  padding: 20px 30px 60px;
+}
+.offline-divider {
+  width: 18px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+}
+.offline-divider::after {
+  content: '';
+  position: absolute;
+  top: 44%;
+  left: 8px;
+  height: 44px;
+  width: 2px;
+  background: oklch(var(--input));
+  border-radius: 4px;
+}
+.offline-divider:hover::after,
+.offline-divider:focus-visible::after {
+  background: oklch(var(--foreground));
+}
+@media (max-width: 700px) {
+  .offline-reader {
+    padding: 0 8px 8px;
+    height: auto;
+    min-height: 100%;
+  }
+  .offline-note-scroll {
+    padding: 12px;
+  }
+  .offline-title {
+    padding: 12px 4px;
+  }
+  .offline-title h1 {
+    font-size: 18px;
+  }
+  .offline-title > span {
+    display: none;
+  }
+  .offline-columns {
+    flex-direction: column;
+    flex: none;
+    gap: 12px;
+  }
+  .offline-pdf {
+    width: 100% !important;
+    height: clamp(340px, 44vh, 460px);
+    flex-shrink: 0;
+  }
+  .offline-divider {
+    display: none;
+  }
+  .offline-notes {
+    height: clamp(420px, 60vh, 650px);
+  }
+}
+.offline-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.offline-index-link {
+  color: oklch(var(--primary-foreground));
+  background: oklch(var(--primary));
+  border: 1px solid oklch(var(--primary));
+  border-radius: 9px;
+  padding: 9px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.offline-index-link:hover {
+  opacity: 0.85;
+}
+.offline-index-link:focus-visible,
+.offline-search-bar button:focus-visible,
+.offline-pdf-upload button:focus-visible {
+  outline: 2px solid oklch(var(--foreground) / 0.4);
+  outline-offset: 1px;
+}
+.offline-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid oklch(var(--border));
+}
+.offline-search-bar input {
+  flex: 1;
+  min-width: 0;
+  background: oklch(var(--card));
+  color: oklch(var(--foreground));
+  border: 1px solid oklch(var(--input));
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.offline-search-bar input:hover,
+.offline-search-bar select:hover {
+  border-color: oklch(var(--foreground) / 0.35);
+}
+.offline-search-bar input:focus-visible,
+.offline-search-bar select:focus-visible {
+  outline: 2px solid oklch(var(--foreground) / 0.4);
+  outline-offset: 0;
+}
+.offline-search-bar [role='status'] {
+  font-size: 11px;
+  color: oklch(var(--muted-foreground));
+}
+mark.offline-search-hit {
+  background: #ffe49c;
+  color: #2e2615;
+  border-radius: 2px;
+}
+.offline-pdf-upload {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  margin: 8px 10px;
+  border: 2px dashed oklch(var(--foreground) / 0.25);
+  border-radius: 12px;
+  background: oklch(var(--card));
+  font-size: 11px;
+}
+.offline-pdf-upload:hover {
+  border-color: oklch(var(--foreground) / 0.4);
+}
+.offline-pdf-upload > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.offline-pdf-upload button {
+  padding: 5px 9px;
+  border: 1px solid oklch(var(--foreground) / 0.25);
+  border-radius: 6px;
+  background: oklch(var(--card));
+  color: oklch(var(--foreground));
+  box-shadow: 0 1px 2px oklch(var(--foreground) / 0.08);
+  cursor: pointer;
+}
+.offline-pdf-upload button:hover:not(:disabled),
+.offline-search-bar button:hover:not(:disabled) {
+  background: oklch(var(--foreground) / 0.06);
+  border-color: oklch(var(--foreground) / 0.4);
+}
+.offline-pdf-upload p {
+  width: 100%;
+  color: oklch(var(--muted-foreground));
+}
+.offline-pdf-empty {
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+  height: 100%;
+  text-align: center;
+  padding: 24px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: oklch(var(--muted-foreground));
+}
+.offline-search-bar select {
+  background: oklch(var(--card));
+  color: oklch(var(--foreground));
+  border: 1px solid oklch(var(--input));
+  border-radius: 8px;
+  padding: 7px 8px;
+  max-width: 160px;
+  font-size: 12px;
+}
+.offline-global-results {
+  max-height: 180px;
+  flex-shrink: 0;
+  overflow: auto;
+  padding: 8px 18px;
+  border-bottom: 1px solid oklch(var(--border));
+  background: oklch(var(--muted) / 0.3);
+}
+.offline-global-results a {
+  display: block;
+  padding: 10px 4px;
+  border-bottom: 1px solid oklch(var(--border));
+  text-decoration: none;
+  color: inherit;
+  font-size: 12px;
+}
+.offline-global-results a:hover {
+  color: oklch(var(--primary));
+}
+.offline-global-results a > span {
+  margin-left: 10px;
+  font-size: 11px;
+  color: oklch(var(--muted-foreground));
+}
+.offline-global-results p {
+  margin-top: 4px;
+  font-size: 11px;
+  color: oklch(var(--muted-foreground));
+  line-height: 1.6;
+}
+@media (max-width: 700px) {
+  .offline-search-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .offline-search-bar [role='status'] {
+    flex-basis: 100%;
+  }
+}
+
+.offline-pdf-upload .offline-pdf-success {
+  color: #18763e;
+  background: #eaf7ed;
+  border: 1px solid #8bc49c;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-weight: 650;
+}
+.offline-pdf-upload .offline-pdf-pending {
+  color: #886326;
+}
+
+mark.offline-search-current {
+  background: #ffad59;
+}
+.offline-global-results a {
+  background: #ffe49c;
+  border-radius: 6px;
+  margin: 4px 0;
+  padding: 10px;
+}
+.offline-global-results a[aria-current='true'] {
+  background: #ffad59;
+}
+.offline-search-bar {
+  flex-wrap: wrap;
+}
+.offline-search-bar button {
+  padding: 6px 8px;
+  border: 1px solid oklch(var(--foreground) / 0.25);
+  border-radius: 6px;
+  background: oklch(var(--card));
+  color: oklch(var(--foreground));
+  box-shadow: 0 1px 2px oklch(var(--foreground) / 0.08);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.offline-search-bar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.offline-search-bar {
+  border: 1px solid oklch(var(--border));
+  border-radius: 12px;
+  background: oklch(var(--card));
+  box-shadow: 0 1px 2px oklch(var(--foreground) / 0.06);
+  margin-bottom: 14px;
+  flex-shrink: 0;
+}
+.offline-search-bar label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.offline-search-bar input {
+  min-width: 160px;
+}
+.offline-global-results {
+  margin-bottom: 14px;
+  border-radius: 10px;
+}
+
+mark.offline-pdf-hit {
+  background: #ffe49c;
+  color: transparent;
+}
+mark.offline-pdf-hit.offline-search-current {
+  background: #ffad59;
+}

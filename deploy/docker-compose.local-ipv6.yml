@@ -1,0 +1,9 @@
+# Optional overlay: also open the single-user app at http://[::1]:<port>.
+#   docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-ipv6.yml up -d --build
+#
+# A separate file because Docker refuses to start a container whose published
+# address the host lacks, so this one needs a host with IPv6 enabled.
+services:
+  web:
+    ports:
+      - "[::1]:${SKIPLEC_PORT:-8088}:80"

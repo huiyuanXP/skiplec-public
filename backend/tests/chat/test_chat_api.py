@@ -1,0 +1,610 @@
+"""Chat turns and persisted conversation trees."""
+
+from datetime import UTC, datetime
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+from app.agent_sessions import runtime, store
+from app.agent_sessions.kinds import TurnOutcome
+from app.chat.service import NewMessage, conversation_service
+from app.chat.turns import ChatTurnKind
+
+
+def ask(
+    account,
+    stub,
+    *,
+    message,
+    model="gpt-4o-mini",
+    conversation_id=None,
+    history=None,
+    attachments=None,
+    quoted_text=None,
+    create=None,
+    **options,
+):
+    """Run the real dispatch target inline with a deterministic Node event stream."""
+    parent = None
+    if history:
+        messages = [
+            NewMessage(
+                id=uuid4().hex,
+                role=item["role"],
+                content=item["content"],
+                created_at=datetime.now(UTC).replace(tzinfo=None),
+                extra_metadata={"attachments": item.get("attachments", [])},
+            )
+            for item in history
+        ]
+        conversation_id = conversation_service.create_conversation(account.clerk_id, messages=messages).id
+        parent = messages[-1].id
+    elif conversation_id:
+        tree = account.client.get(f"/api/conversations/{conversation_id}").json()["messages"]
+        parent = tree[-1]["id"] if tree else None
+    cid = conversation_id or str(uuid4())
+    turn_id = uuid4().hex
+    body = {
+        "turn_id": turn_id,
+        "model": model,
+        "user_message": {
+            "id": uuid4().hex,
+            "content": message,
+            "parent_id": parent,
+            "attachments": attachments,
+            "quoted_text": quoted_text,
+        },
+        "create": create if conversation_id else create or {},
+        **options,
+    }
+    node = stub.service
+    node.events.return_value = [{"event": "text", "delta": "Answer"}, {"event": "result", "stop_reason": "stop"}]
+    with (
+        patch.object(runtime, "dispatch_turn", lambda turn: runtime.run_turn(turn.id, turn.owner)),
+        patch.object(runtime.node_process, "acquire", return_value=node),
+        patch.object(runtime.node_process, "prewarm"),
+    ):
+        response = account.client.post(f"/api/conversations/{cid}/turns", json=body)
+    assert response.status_code == 201, response.text
+    turn = store.get(turn_id, account.clerk_id)
+    assert turn and not turn.active
+    return turn
+
+
+class TestConversationsAPI:
+    def test_create_conversation(self, authenticated_client):
+        """Test creating a new conversation."""
+        response = authenticated_client.post("/api/conversations/")
+        assert response.status_code == 200
+        data = response.json()
+        assert "id" in data
+        assert "title" in data
+        assert data["title"] == "New Chat"
+        assert data["messages"] == []
+
+    def test_list_conversations(self, authenticated_client):
+        """Test listing user conversations."""
+        # Create a conversation first
+        authenticated_client.post("/api/conversations/")
+
+        response = authenticated_client.get("/api/conversations/")
+        assert response.status_code == 200
+        data = response.json()
+        assert isinstance(data, list)
+        assert len(data) >= 1
+
+    def test_get_conversation(self, authenticated_client):
+        """Test getting a specific conversation."""
+        # Create conversation
+        create_response = authenticated_client.post("/api/conversations/")
+        conv_id = create_response.json()["id"]
+
+        response = authenticated_client.get(f"/api/conversations/{conv_id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["id"] == conv_id
+
+    def test_get_nonexistent_conversation(self, authenticated_client):
+        """Test getting a conversation that doesn't exist."""
+        response = authenticated_client.get("/api/conversations/nonexistent-id")
+        assert response.status_code == 404
+
+    def test_delete_conversation(self, authenticated_client):
+        """Test deleting a conversation."""
+        # Create conversation
+        create_response = authenticated_client.post("/api/conversations/")
+        conv_id = create_response.json()["id"]
+
+        response = authenticated_client.delete(f"/api/conversations/{conv_id}")
+        assert response.status_code == 200
+        assert response.json()["success"] == True
+
+        # Verify it's deleted
+        get_response = authenticated_client.get(f"/api/conversations/{conv_id}")
+        assert get_response.status_code == 404
+
+    def test_update_conversation_title(self, authenticated_client):
+        """Test updating a conversation's title."""
+        # Create conversation
+        create_response = authenticated_client.post("/api/conversations/")
+        conv_id = create_response.json()["id"]
+
+        response = authenticated_client.patch(f"/api/conversations/{conv_id}", json={"title": "My Custom Title"})
+        assert response.status_code == 200
+        assert response.json()["title"] == "My Custom Title"
+
+        # Verify the update persisted
+        get_response = authenticated_client.get(f"/api/conversations/{conv_id}")
+        assert get_response.json()["title"] == "My Custom Title"
+
+    def test_list_conversations_empty(self, authenticated_client_with_user):
+        """Test listing conversations when none exist for new user."""
+        client, username = authenticated_client_with_user
+        # For a fresh user, should return empty list or just created ones
+        response = client.get("/api/conversations/")
+        assert response.status_code == 200
+        assert isinstance(response.json(), list)
+
+    def test_unauthenticated_conversation_access(self, client, monkeypatch):
+        """The hosted edition rejects unauthenticated requests."""
+        from app.core.config import settings as app_settings
+
+        monkeypatch.setattr(app_settings, "APP_MODE", "clerk")
+        # List
+        response = client.get("/api/conversations/")
+        assert response.status_code == 401
+
+        # Create
+        response = client.post("/api/conversations/")
+        assert response.status_code == 401
+
+        # Get specific
+        response = client.get("/api/conversations/some-id")
+        assert response.status_code == 401
+
+        # Delete
+        response = client.delete("/api/conversations/some-id")
+        assert response.status_code == 401
+
+
+def test_unauthenticated_conversation_access(client, monkeypatch):
+    """The hosted edition rejects unauthenticated requests."""
+    from app.core.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "APP_MODE", "clerk")
+    # List
+    response = client.get("/api/conversations/")
+    assert response.status_code == 401
+
+    # Create
+    response = client.post("/api/conversations/")
+    assert response.status_code == 401
+
+    # Get specific
+    response = client.get("/api/conversations/some-id")
+    assert response.status_code == 401
+
+    # Delete
+    response = client.delete("/api/conversations/some-id")
+    assert response.status_code == 401
+
+
+@pytest.fixture
+def queued(monkeypatch):
+    dispatch = MagicMock()
+    monkeypatch.setattr(runtime, "dispatch_turn", dispatch)
+    return dispatch
+
+
+def _body(**extra):
+    return {
+        "turn_id": uuid4().hex,
+        "model": "gpt-4o-mini",
+        "provider": "builtin",
+        "user_message": {"id": uuid4().hex, "content": "Explain", "parent_id": None},
+        "create": {"title": "First"},
+        **extra,
+    }
+
+
+def test_turn_replay_conflicts_and_active_turn(chat_accounts, queued):
+    owner, other = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    body = _body(rewrite_of="Paragraph")
+    first = owner.client.post(url + "/turns", json=body)
+    assert first.status_code == 201, first.text
+    assert first.json()["conversation"]["message_count"] == 1
+    turn = first.json()["turn"]
+    assert turn == {
+        "id": body["turn_id"],
+        "conversation_id": first.json()["conversation"]["id"],
+        "status": "queued",
+        "model": body["model"],
+        "provider": "builtin",
+        "parent_id": body["user_message"]["id"],
+        "rewrite_of": "Paragraph",
+    }
+    assert owner.client.get(url).json()["active_turn"] == turn
+    replay = owner.client.post(url + "/turns", json=body)
+    assert replay.status_code == 200 and replay.json() == first.json()
+    conflict = owner.client.post(url + "/turns", json=_body())
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == {"code": "TURN_ACTIVE", "turn": turn}
+    assert other.client.post(url + "/turns", json=body).status_code == 409
+    assert other.client.post(url + "/turns", json=_body(create=None)).status_code == 404
+    for data in [body, _body(user_message=body["user_message"]), _body(turn_id=body["user_message"]["id"])]:
+        foreign = f"/api/conversations/{uuid4()}"
+        assert owner.client.post(foreign + "/turns", json=data).status_code == 409
+        assert owner.client.get(foreign).status_code == 404
+    assert {call.args[0].id for call in queued.call_args_list} == {turn["id"]}
+    assert owner.client.delete(url).status_code == 200
+    assert store.get(turn["id"]).status == "stopped"
+    assert owner.client.post(url + "/turns", json=_body(create=None)).status_code == 404
+    messages = conversation_service.get_messages(turn["conversation_id"], owner.clerk_id)
+    assert messages == []
+    with store.transaction() as tx:
+        assert tx.query("SELECT id FROM chat_messages WHERE id = :id", {"id": turn["id"]})
+
+
+def test_deleting_a_conversation_stops_its_turn_and_restore_keeps_the_reply(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    body = _body()
+    assert owner.client.post(url + "/turns", json=body).status_code == 201
+    turn = queued.call_args.args[0]
+    assert store.append_events(turn.id, turn.owner, [(1, {"type": "text", "delta": "partial answer"})])
+
+    assert owner.client.delete(url).status_code == 200
+    assert store.get(turn.id).status == "stopped"
+    assert owner.client.get(url).status_code == 404
+    restored = owner.client.post(f"/api/html_notes/trash/conversation/{turn.conversation_id}/restore")
+
+    assert restored.status_code == 200, restored.text
+    messages = owner.client.get(url).json()["messages"]
+    assert [(message["id"], message["status"], message["content"]) for message in messages] == [
+        (body["user_message"]["id"], None, "Explain"),
+        (turn.id, "stopped", "partial answer"),
+    ]
+
+
+def test_turn_validation_and_rollback(chat_accounts, queued, monkeypatch):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    assert owner.client.post(url + "/turns", json=_body(create=None)).status_code == 404
+    for body in [
+        _body(user_message=None),
+        _body(parent_id="both"),
+        _body(user_message=None, parent_id="missing"),
+        _body(user_message={"id": "bad", "parent_id": "missing", "content": "Question"}),
+    ]:
+        assert owner.client.post(url + "/turns", json=body).status_code == 422
+        assert store.get(body["turn_id"]) is None
+        assert owner.client.get(url).status_code == 404
+    monkeypatch.setattr(runtime, "draining", lambda: True)
+    assert owner.client.post(url + "/turns", json=_body()).status_code == 503
+    queued.assert_not_called()
+
+
+def test_stop_retry_regenerate_and_edit(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    question = _body()
+    qid = question["user_message"]["id"]
+
+    def send(body):
+        started = owner.client.post(url + "/turns", json=body)
+        assert started.status_code == 201, started.text
+        turn = store.get(body["turn_id"])
+        assert store.append_events(turn.id, turn.owner, [(1, {"type": "text", "delta": "partial"})])
+        runtime.stop_turn(turn.id, owner.clerk_id)
+        return turn.id
+
+    old = send(question)
+    stopped = owner.client.get(url).json()
+    assert stopped["active_turn"] is None
+    assert stopped["messages"][1]["status"] == "stopped"
+    assert stopped["messages"][1]["content"] == "partial"
+    sibling = send(_body(user_message=None, parent_id=qid))
+    invalid = _body(user_message=None, parent_id=qid, replace_from=qid)
+    assert owner.client.post(url + "/turns", json=invalid).status_code == 422
+    retry = send(_body(user_message=None, parent_id=qid, replace_from=old))
+    edited = _body()
+    edit_reply = send(edited)
+    tree = owner.client.get(url).json()["messages"]
+    assert [(m["id"], m["parent_id"]) for m in tree] == [
+        (qid, None),
+        (sibling, qid),
+        (retry, qid),
+        (edited["user_message"]["id"], None),
+        (edit_reply, edited["user_message"]["id"]),
+    ]
+    assert owner.client.get(url).json()["title"] == "First"
+    assert not store.get(edit_reply).request.get("first_question")
+
+
+def _turn_count(conversation_id: str) -> int:
+    with store.transaction() as tx:
+        rows = tx.query(
+            "SELECT count(*) AS count FROM agent_turns WHERE conversation_id = CAST(:id AS text)",
+            {"id": conversation_id},
+        )
+    return int(rows[0]["count"])
+
+
+def test_retry_rejects_stopped_reply_with_children(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    question = _body()
+    qid = question["user_message"]["id"]
+    assert owner.client.post(url + "/turns", json=question).status_code == 201
+    stopped = queued.call_args.args[0]
+    runtime.stop_turn(stopped.id, owner.clerk_id)
+    follow_up = _body(user_message={"id": uuid4().hex, "content": "Follow-up", "parent_id": stopped.id})
+    assert owner.client.post(url + "/turns", json=follow_up).status_code == 201
+    answer = queued.call_args.args[0]
+    runtime.stop_turn(answer.id, owner.clerk_id)
+    sibling = _body(user_message=None, parent_id=qid)
+    assert owner.client.post(url + "/turns", json=sibling).status_code == 201
+    sibling_reply = queued.call_args.args[0]
+    runtime.stop_turn(sibling_reply.id, owner.clerk_id)
+
+    before = owner.client.get(url).json()
+    before_turns = _turn_count(before["id"])
+    retry = _body(user_message=None, parent_id=qid, replace_from=stopped.id)
+    response = owner.client.post(url + "/turns", json=retry)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "REPLY_NOT_REPLACEABLE"}
+    after = owner.client.get(url).json()
+    assert after == before
+    assert [m["id"] for m in after["messages"]] == [
+        qid,
+        stopped.id,
+        follow_up["user_message"]["id"],
+        answer.id,
+        sibling_reply.id,
+    ]
+    assert _turn_count(before["id"]) == before_turns
+    assert store.get(retry["turn_id"], owner.clerk_id) is None
+
+
+def test_retry_rejects_completed_reply(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    question = _body()
+    qid = question["user_message"]["id"]
+    assert owner.client.post(url + "/turns", json=question).status_code == 201
+    completed = queued.call_args.args[0]
+    outcome = TurnOutcome("completed", "Answer", [], {})
+    assert store.settle(
+        completed.id,
+        "completed",
+        {},
+        owner=completed.owner,
+        by="owner",
+        write=lambda tx, t: ChatTurnKind().save(tx, t, outcome),
+    )
+
+    before = owner.client.get(url).json()
+    assert before["messages"][1]["status"] is None
+    before_turns = _turn_count(before["id"])
+    retry = _body(user_message=None, parent_id=qid, replace_from=completed.id)
+    response = owner.client.post(url + "/turns", json=retry)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "REPLY_NOT_REPLACEABLE"}
+    assert owner.client.get(url).json() == before
+    assert _turn_count(before["id"]) == before_turns
+    assert store.get(retry["turn_id"], owner.clerk_id) is None
+
+
+def test_retry_rejects_reply_already_replaced(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    question = _body()
+    qid = question["user_message"]["id"]
+    assert owner.client.post(url + "/turns", json=question).status_code == 201
+    stopped = queued.call_args.args[0]
+    runtime.stop_turn(stopped.id, owner.clerk_id)
+    first_retry = _body(user_message=None, parent_id=qid, replace_from=stopped.id)
+    assert owner.client.post(url + "/turns", json=first_retry).status_code == 201
+    replacement = queued.call_args.args[0]
+    runtime.stop_turn(replacement.id, owner.clerk_id)
+
+    before = owner.client.get(url).json()
+    before_turns = _turn_count(before["id"])
+    stale_retry = _body(user_message=None, parent_id=qid, replace_from=stopped.id)
+    response = owner.client.post(url + "/turns", json=stale_retry)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "REPLY_NOT_REPLACEABLE"}
+    after = owner.client.get(url).json()
+    assert after == before
+    assert [m["id"] for m in after["messages"]] == [qid, replacement.id]
+    assert _turn_count(before["id"]) == before_turns
+    assert store.get(stale_retry["turn_id"], owner.clerk_id) is None
+
+
+def test_retry_replaces_stopped_and_failed_leaves(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    question = _body()
+    qid = question["user_message"]["id"]
+    assert owner.client.post(url + "/turns", json=question).status_code == 201
+    stopped = queued.call_args.args[0]
+    runtime.stop_turn(stopped.id, owner.clerk_id)
+    retry = _body(user_message=None, parent_id=qid, replace_from=stopped.id)
+    assert owner.client.post(url + "/turns", json=retry).status_code == 201
+    stopped_replacement = queued.call_args.args[0]
+    runtime.stop_turn(stopped_replacement.id, owner.clerk_id)
+    assert [m["id"] for m in owner.client.get(url).json()["messages"]] == [qid, stopped_replacement.id]
+
+    second_question = _body(user_message={"id": uuid4().hex, "content": "Second", "parent_id": None})
+    second_qid = second_question["user_message"]["id"]
+    assert owner.client.post(url + "/turns", json=second_question).status_code == 201
+    failed = queued.call_args.args[0]
+    outcome = TurnOutcome("failed", "", [], {})
+    assert store.settle(
+        failed.id, "failed", {}, owner=failed.owner, by="owner", write=lambda tx, t: ChatTurnKind().save(tx, t, outcome)
+    )
+    failed_retry = _body(user_message=None, parent_id=second_qid, replace_from=failed.id)
+    assert owner.client.post(url + "/turns", json=failed_retry).status_code == 201
+    failed_replacement = queued.call_args.args[0]
+    runtime.stop_turn(failed_replacement.id, owner.clerk_id)
+
+    messages = owner.client.get(url).json()["messages"]
+    assert [(m["id"], m["parent_id"], m["status"]) for m in messages] == [
+        (qid, None, None),
+        (stopped_replacement.id, qid, "stopped"),
+        (second_qid, None, None),
+        (failed_replacement.id, second_qid, "stopped"),
+    ]
+
+
+def test_recover_lost_reply_preserves_feedback(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    body = _body(rewrite_of="rewrite")
+    assert owner.client.post(url + "/turns", json=body).status_code == 201
+    turn = queued.call_args.args[0]
+    with store.transaction() as tx:
+        tx.execute(
+            "UPDATE agent_turns SET created_at = CURRENT_TIMESTAMP - INTERVAL '1 hour' WHERE id = :id", {"id": turn.id}
+        )
+    runtime.settle_expired(turn)
+    assert owner.client.get(url).json()["messages"][1]["status"] == "failed"
+    assert owner.client.put(f"{url}/messages/{turn.id}/feedback", json={"rating": "up"}).status_code == 200
+    outcome = TurnOutcome(
+        "completed",
+        "recovered",
+        [{"id": "tool"}],
+        {"title": "Recovered", "truncated": True},
+        usage={"prompt_tokens": 10, "completion_tokens": 8, "cost": 0.5},
+        output_truncated=True,
+    )
+    assert store.settle(
+        turn.id, "completed", {}, owner=turn.owner, by="owner", write=lambda tx, t: ChatTurnKind().save(tx, t, outcome)
+    )
+    data = owner.client.get(url).json()
+    assert data["title"] == "Recovered"
+    question, reply = data["messages"]
+    assert reply["id"] == turn.id and reply["parent_id"] == question["id"]
+    assert reply["status"] is None and reply["error"] is None and reply["content"] == "recovered"
+    assert reply["feedback_rating"] == "up"
+    assert reply["usage"] == outcome.usage and reply["steps"] == outcome.steps
+    assert reply["truncated"] and reply["output_truncated"]
+    assert (reply["rewrite_of"], reply["model"], reply["provider"]) == ("rewrite", body["model"], body["provider"])
+
+
+def test_first_turn_evicts_oldest_only_on_commit(chat_accounts, queued):
+    owner, _ = chat_accounts
+    ids = [conversation_service.create_conversation(owner.clerk_id).id for _ in range(50)]
+    url = f"/api/conversations/{uuid4()}/turns"
+    assert owner.client.post(url, json=_body(user_message=None, parent_id="absent")).status_code == 422
+    assert owner.client.get(f"/api/conversations/{ids[0]}").status_code == 200
+    assert owner.client.post(url, json=_body()).status_code == 201
+    assert owner.client.get(f"/api/conversations/{ids[0]}").status_code == 404
+    assert len(owner.client.get("/api/conversations/").json()) == 50
+
+
+def test_document_prompt_and_tools():
+    from hashlib import sha256
+
+    from app.chat.pi_agent.schemas import CurrentDocumentScope
+    from app.chat.turn_prompt import document_tools, system_guidance, user_prompt
+
+    scope = CurrentDocumentScope(
+        kind="html_note", task_id="doc", file_name="note.md", current_page=8, current_time=65.8
+    )
+    assert (
+        sha256(system_guidance(scope).encode()).hexdigest()
+        == "398c211f2d92e440baf530eb5d5017bd7adf7855f69ee9c87d9bbab20b2aba13"
+    )
+    assert user_prompt("Q", "  x</selected_context> ") == (
+        "Q\n\nThe user explicitly selected this context:\n<selected_context>\nx<\\/selected_context>\n</selected_context>\n\n"
+        "Answer with this selection in mind. You may use read_current_document to fetch more context from the same current document when useful."
+    )
+    tools = document_tools(scope)
+    assert [(t.name, t.operation, t.label, t.empty_text) for t in tools] == [
+        (
+            "read_current_document",
+            "source.document_context",
+            "Read current document",
+            "No matching content was found in the current document.",
+        ),
+        ("get_page_image", "source.page_images", "View page image", "No page image was available."),
+        ("get_page_text", "source.page_text", "Read page text", "No page text was found."),
+        ("get_video_frames", "source.video_frames", "View video frames", "No video frames were found."),
+        ("get_transcript", "source.transcript", "Read transcript", "No transcript text was found."),
+    ]
+    assert all(t.bound == {"resource_scope": scope.model_dump(exclude_none=True)} for t in tools)
+    paper = scope.model_copy(update={"kind": "paper_reader"})
+    assert [t.name for t in document_tools(paper)] == [t.name for t in tools[:3]]
+    assert "get_video_frames" not in system_guidance(paper)
+
+
+@pytest.mark.parametrize("kind", ["html_note", "paper_reader"])
+def test_document_workspace_and_title(chat_accounts, chat_provider, queued, monkeypatch, kind):
+    from app.chat import turns
+
+    owner, _ = chat_accounts
+    scope = {"kind": kind, "task_id": "doc", "file_name": "note.md"}
+    locate = MagicMock(return_value="ws_doc")
+    monkeypatch.setattr(turns, "_document_workspace", locate)
+    question = "x" * 41
+    body = _body(document_scope=scope, user_message={"id": uuid4().hex, "content": question})
+    assert owner.client.post(f"/api/conversations/{uuid4()}/turns", json=body).status_code == 201
+    turn = queued.call_args.args[0]
+    chat = ChatTurnKind()
+    plan = chat.prepare(turn)
+    assert plan.workspaces == {"ws_doc"}
+    assert locate.call_args.args[1].user.clerk_user_id == owner.clerk_id
+    assert (plan.max_tokens, plan.max_turns, plan.max_tool_result_chars, plan.max_context_chars, plan.temperature) == (
+        16384,
+        8,
+        20000,
+        360000,
+        0.7,
+    )
+    outcome = TurnOutcome("completed", "*slides-[abcd1234_003]", [], plan.meta)
+    final = chat.finish(turn, plan, outcome, lambda: True)
+    assert final.meta["title"] == question[:40] + "..."
+    assert final.content == outcome.content
+    chat_provider.get_service_for_config.assert_not_called()
+    locate.return_value = None
+    with pytest.raises(turns.TurnRejected, match="Current document not found"):
+        chat.prepare(turn)
+
+
+def test_branch_history_quote_and_citations(chat_accounts, chat_provider, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    body = _body()
+    assert owner.client.post(url + "/turns", json=body).status_code == 201
+    chat = ChatTurnKind()
+    first = queued.call_args.args[0]
+    plan = chat.prepare(first)
+    assert not plan.tools and not plan.workspaces
+    final = chat.finish(first, plan, TurnOutcome("completed", "*slides-[abcd1234_003]", [], plan.meta), lambda: False)
+    assert 'data-page="3"' in final.content
+    assert "title" not in final.meta
+    chat_provider.get_service_for_config.assert_not_called()
+    runtime.stop_turn(first.id, owner.clerk_id)
+    messages = [{"role": "assistant", "content": str(i), "id": uuid4().hex} for i in range(51)]
+    messages.extend(
+        [
+            {"id": uuid4().hex, "role": "user", "content": "previous", "quoted_text": "context"},
+            {"id": uuid4().hex, "role": "assistant", "content": "discard", "status": "failed"},
+            {"id": uuid4().hex, "role": "assistant", "content": ""},
+            {"id": uuid4().hex, "role": "assistant", "content": "sibling", "parent_id": None},
+        ]
+    )
+    assert owner.client.post(url + "/messages", json={"messages": messages}).status_code == 200
+    next_body = _body(user_message={"id": uuid4().hex, "parent_id": messages[-2]["id"], "content": "next"})
+    assert owner.client.post(url + "/turns", json=next_body).status_code == 201
+    plan = chat.prepare(queued.call_args.args[0])
+    assert len(plan.messages) == 51
+    assert plan.messages[0]["content"] == "2"
+    assert plan.messages[-2]["content"] == "previous\n\n[Referenced context from note]:\ncontext"
+    assert plan.messages[-1]["content"] == "next"

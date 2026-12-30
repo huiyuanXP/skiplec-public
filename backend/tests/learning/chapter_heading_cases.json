@@ -1,0 +1,163 @@
+[
+  {
+    "name": "ATX headings indented by up to three spaces",
+    "markdown": "  # Lecture\n\n  ## Two\n\na\n\n   ## Three\n\nb",
+    "chapters": [
+      "Two",
+      "Three"
+    ]
+  },
+  {
+    "name": "four spaces make indented code",
+    "markdown": "## Real\n\n    ## code\n\n    Code\n    ---\n\ntext",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "underlined headings",
+    "markdown": "Lecture\n=======\n\n**First** idea\n---\n\na\n\nSecond idea\nover two lines\n   ---   \n\nb\n\n  Third\n-\n\nc",
+    "chapters": [
+      "First idea",
+      "Second idea over two lines",
+      "Third"
+    ]
+  },
+  {
+    "name": "an underlined heading right after a list, a fence and a quote",
+    "markdown": "- item\n\nAfter list\n---\n\n```\nx\n```\nAfter fence\n---\n\n> quote\n\nAfter quote\n---",
+    "chapters": [
+      "After list",
+      "After fence",
+      "After quote"
+    ]
+  },
+  {
+    "name": "front matter written as two dashed lines",
+    "markdown": "---\ntitle: x\n---\n\ntext",
+    "chapters": [
+      "title: x"
+    ]
+  },
+  {
+    "name": "thematic breaks",
+    "markdown": "## Real\n\ntext\n\n---\n\nmore\n\n***\n- - -\ntail\n* * *\n___",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "dashes around list items",
+    "markdown": "## Real\n\n- item\n---\n\n- item\nlazy line\n---\n\n- item\n\n  Inside\n  ---\n\n  ## inside\n\n1. one\n\n   ## inside too",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "a heading starts a bullet item",
+    "markdown": "## Before\n\n- ## Listed\n\n## After",
+    "chapters": ["Before", "After"]
+  },
+  {
+    "name": "a heading starts a numbered item",
+    "markdown": "## Before\n\n1. ## Numbered\n\n## After",
+    "chapters": ["Before", "After"]
+  },
+  {
+    "name": "a heading starts a nested item",
+    "markdown": "## Before\n\n- outer\n  1. ## Nested\n\n## After",
+    "chapters": ["Before", "After"]
+  },
+  {
+    "name": "a heading right after a list",
+    "markdown": "- item\n## After item\n\n1. one\n\n## After gap",
+    "chapters": [
+      "After item",
+      "After gap"
+    ]
+  },
+  {
+    "name": "dashes around block quotes",
+    "markdown": "## Real\n\n> ## quoted\n\n> Quoted\n---\n\n> quote\nlazy line\n---",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "dashes around tables",
+    "markdown": "## Real\n\n| a | b |\n| - | - |\n| 1 | 2 |\n---\n\na | b\n--- | ---\nrow\n---",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "an HTML heading inside a table cell",
+    "markdown": "## Before\n\n<table><tr><td><h2>Cell</h2></td></tr></table>\n\n## After",
+    "chapters": [
+      "Before",
+      "After"
+    ]
+  },
+  {
+    "name": "a footnote with a generated heading in the reader",
+    "markdown": "## Real\n\nText[^1]\n\n[^1]: Note",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "only quoted and empty headings",
+    "markdown": "> ## Quoted\n\n##",
+    "chapters": []
+  },
+  {
+    "name": "fenced code",
+    "markdown": "## Real\n\n```\nTitle\n---\n## no\n```\n\n~~~\nnor this\n---\n~~~",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "display math",
+    "markdown": "## Real\n\n$$\nx\n=\ny\n$$\n\nThen\n\n$$\n\\begin{matrix} a \\end{matrix}\n-\n$$",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "raw HTML blocks",
+    "markdown": "## Real\n\n<div>\nInside\n---\n</div>\n\n<!--\n\n## hidden\n-->\n\nVisible\n---",
+    "chapters": [
+      "Real",
+      "Visible"
+    ]
+  },
+  {
+    "name": "a link definition above dashes",
+    "markdown": "## Real\n\n[ref]: http://example.com\n---",
+    "chapters": [
+      "Real"
+    ]
+  },
+  {
+    "name": "headings without text",
+    "markdown": "## Real\n\n##\n\n## ##\n\n## Next",
+    "chapters": [
+      "Real",
+      "Next"
+    ]
+  },
+  {
+    "name": "hashes that belong to the title",
+    "markdown": "## C#\n\n## F# ##",
+    "chapters": [
+      "C#",
+      "F#"
+    ]
+  },
+  {
+    "name": "no H2",
+    "markdown": "Lecture\n===\n\ntext\n\n---",
+    "chapters": []
+  }
+]

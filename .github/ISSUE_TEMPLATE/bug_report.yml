@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a reproducible problem with the single-user Docker edition.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove API keys, tokens and private data from all fields, logs and screenshots.
+        [Report security problems privately](https://github.com/huiyuanXP/skiplec-public/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Skiplec release or commit
+      description: Enter the release number or the output of `git rev-parse HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system, Docker and Docker Compose versions
+      description: Include the OS version and the output of `docker --version` and `docker compose version`.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from a known state and list the actions in order.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste only the relevant lines after removing API keys, tokens and personal data. If no logs are available, describe what you checked.
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,104 @@
+# Run with scripts/backend-test.sh to isolate the project and reclaim its resources.
+name: skiplec-test
+
+# The isolated store, bucket job and backend use the same test credentials.
+x-object-storage-credentials: &object-storage-credentials
+  AWS_ACCESS_KEY_ID: skiplec-dev
+  AWS_SECRET_ACCESS_KEY: skiplec-dev-object-secret
+
+x-test-bucket: &test-bucket
+  S3_BUCKET_NAME: ${S3_TEST_BUCKET_NAME:-my-app-storage-test}
+
+services:
+  backend-test:
+    working_dir: /app/backend
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    image: skiplec-ci:backend-test
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+      target: test
+    volumes:
+      - type: bind
+        source: ../backend
+        target: /app/backend
+        read_only: true
+      - ../sdk:/app/sdk:ro
+    environment:
+      <<: [*object-storage-credentials, *test-bucket]
+      ENV: test
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db-test:5432/${POSTGRES_TEST_DB:-app_test_db}
+      PYTHONPATH: /app/backend:/app/sdk/python
+      S3_ENDPOINT_URL: http://object-storage-test:9000
+      S3_PRESIGN_ENDPOINT_URL: http://localhost:9000
+      REDIS_URL: redis://redis-test:6379/0
+      MISTRAL_API_KEY: local-test-key
+      MISTRAL_BASE_URL: http://127.0.0.1:9
+      MINERU_API_TOKEN: local-test-key
+      SENTRY_DSN: ""
+      COVERAGE_FILE: /tmp/.coverage
+      PYTHONDONTWRITEBYTECODE: "1"
+    # Source is read-only; test data, logs, and tool caches stay disposable.
+    tmpfs:
+      - /app/backend/data
+      - /app/backend/logs
+      - /app/backend/.mypy_cache
+      - /app/backend/.pytest_cache
+      - /app/backend/.ruff_cache
+      - /app/backend/htmlcov
+    depends_on:
+      db-test:
+        condition: service_healthy
+      createbuckets-test:
+        condition: service_completed_successfully
+      redis-test:
+        condition: service_started
+    command: python -m pytest -v
+
+  db-test:
+    image: postgres:15-alpine@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f
+    restart: "no"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - POSTGRES_DB=${POSTGRES_TEST_DB:-app_test_db}
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  object-storage-test:
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    command: >
+      mini -dir=/data -s3.port=9000 -s3.autoCreateBucket=false -admin.ui=false -webdav=false
+      -mq.broker=false -vector=false -s3.port.iceberg=0 -s3.port.lance=0 -master.telemetry=false
+    environment: *object-storage-credentials
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:9000/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    tmpfs:
+      - /data
+
+  createbuckets-test:
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    volumes:
+      - ./create-bucket.sh:/create-bucket.sh:ro
+    entrypoint: ["/bin/sh", "/create-bucket.sh"]
+    environment:
+      <<: [*object-storage-credentials, *test-bucket]
+      S3_ENDPOINT_URL: http://object-storage-test:9000
+    depends_on:
+      object-storage-test:
+        condition: service_healthy
+
+  redis-test:
+    image: redis:alpine@sha256:9d317178eceac8454a2284a9e6df2466b93c745529947f0cd42a0fa9609d7005
+    restart: "no"
+    tmpfs:
+      - /data

@@ -1,0 +1,55 @@
+/*
+ * The one font list of the project. HTML exports inline this file as it stands (`?raw`), so it stays plain
+ * CSS: no Tailwind directives, no @font-face, no @import.
+ *
+ * A composed var() is resolved on the element that declares it, so the stacks are declared on every
+ * element that can change the CJK part: the root and each element with its own `lang`.
+ */
+:root,
+[lang] {
+  --font-cjk-sans:
+    'Noto Sans SC Variable', 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    'Source Han Sans SC', 'WenQuanYi Micro Hei';
+  --font-cjk-serif:
+    'Noto Serif SC Variable', 'Noto Serif SC', 'Songti SC', SimSun, 'Noto Serif CJK SC', 'Source Han Serif SC';
+
+  /* Exported files carry no Inter: the Latin-only system fonts keep their English out of the CJK font. */
+  --font-sans:
+    'Inter Variable', Inter, 'Segoe UI', 'Helvetica Neue', Arial, var(--font-cjk-sans), system-ui, sans-serif;
+  /* System serifs precede the CJK serif on purpose: Crimson Pro has no Greek, and Greek that reaches
+     Noto Serif SC downloads its 6.5 MB "extra" slice. */
+  --font-serif:
+    'Crimson Pro Variable', 'Crimson Pro', Georgia, 'Times New Roman', 'Liberation Serif', 'DejaVu Serif',
+    var(--font-cjk-serif), serif;
+  /* The CJK sans follows the generic family so Latin stays monospaced while Chinese in code is Simplified. */
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace,
+    var(--font-cjk-sans);
+  /* The Latin "sl" mark only. */
+  --font-brand: Georgia, 'Crimson Pro Variable', serif;
+}
+
+:lang(ja) {
+  --font-cjk-sans:
+    'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', Meiryo, 'Noto Sans CJK JP', 'Noto Sans JP',
+    'Source Han Sans JP';
+  --font-cjk-serif: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif CJK JP', 'Noto Serif JP', 'Source Han Serif JP';
+}
+
+:lang(ko) {
+  --font-cjk-sans: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans CJK KR', 'Noto Sans KR';
+  --font-cjk-serif: AppleMyungjo, Batang, 'Noto Serif CJK KR', 'Noto Serif KR';
+}
+
+:lang(zh-Hant),
+:lang(zh-TW),
+:lang(zh-HK) {
+  --font-cjk-sans: 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans CJK TC', 'Noto Sans TC';
+  --font-cjk-serif: 'Songti TC', PMingLiU, 'Noto Serif CJK TC', 'Noto Serif TC';
+}
+
+/* font-family inherits as an already resolved list, so a change of language declares it again. Zero
+   specificity leaves every class and element rule in charge. */
+:where([lang]) {
+  font-family: var(--font-sans);
+}
