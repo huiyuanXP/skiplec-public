@@ -60,10 +60,10 @@ def get_task_status(task_id: str, current_user: CurrentUser = Depends(get_curren
     caller = OperationCaller.session(current_user)
     payload = {"job_id": task_id}
     job: JobView = execute_operation("job.get", payload, caller)
-    cacheable = job.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED)
+    # Stage and image retries reuse the task ID, so even terminal results can change.
     return JSONResponse(
         content=jsonable_encoder(job.model_dump()),
-        headers={"Cache-Control": "public, max-age=300" if cacheable else "no-cache"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 
