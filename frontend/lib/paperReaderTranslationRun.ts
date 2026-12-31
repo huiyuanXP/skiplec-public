@@ -13,6 +13,7 @@ export interface PaperReaderTranslationRunLock {
 }
 
 const RUN_STORAGE_KEY_PREFIX = 'paper-reader-translation-run:'
+const BLOCK_QUEUE_KEY_PREFIX = 'paper-reader-translation-queue:'
 const LOCK_NAME_PREFIX = 'paper-reader-translation-run:'
 const LEGACY_RUNNING_DOCUMENT_KEY = 'paper-reader-local-running-translation-document'
 
@@ -40,7 +41,7 @@ function removeLegacyRunningMarker(): void {
 
 removeLegacyRunningMarker()
 
-function newRunId(): string {
+export function newRunId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
@@ -145,6 +146,66 @@ export function subscribePaperReaderTranslationRun(
   const handleStorage = (event: StorageEvent) => {
     if (event.key !== key && event.key !== null) return
     listener(readPaperReaderTranslationRun(documentId))
+  }
+  window.addEventListener('storage', handleStorage)
+  return () => window.removeEventListener('storage', handleStorage)
+}
+
+// Requested blocks queue in one page's memory; a key per page lets every page see and stop them.
+function blockQueueKey(documentId: string, pageId: string): string {
+  return `${BLOCK_QUEUE_KEY_PREFIX}${pageId}:${documentId}`
+}
+
+export function markPaperReaderBlockQueue(documentId: string, pageId: string): boolean {
+  if (!isLocalAuthMode() || typeof window === 'undefined') return false
+  try {
+    window.localStorage.setItem(blockQueueKey(documentId, pageId), '1')
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function hasPaperReaderBlockQueue(documentId: string, pageId: string): boolean {
+  if (!isLocalAuthMode() || typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(blockQueueKey(documentId, pageId)) !== null
+  } catch {
+    return false
+  }
+}
+
+export function endPaperReaderBlockQueue(documentId: string, pageId: string): void {
+  if (!isLocalAuthMode() || typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(blockQueueKey(documentId, pageId))
+  } catch {
+    // A page can still stop its own queue when storage is unavailable.
+  }
+}
+
+export function listPaperReaderBlockQueuePages(documentId: string): string[] {
+  if (!isLocalAuthMode() || typeof window === 'undefined') return []
+  try {
+    const pages: string[] = []
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index)
+      if (!key?.startsWith(BLOCK_QUEUE_KEY_PREFIX)) continue
+      const separator = key.indexOf(':', BLOCK_QUEUE_KEY_PREFIX.length)
+      if (separator <= BLOCK_QUEUE_KEY_PREFIX.length || key.slice(separator + 1) !== documentId) continue
+      pages.push(key.slice(BLOCK_QUEUE_KEY_PREFIX.length, separator))
+    }
+    return pages
+  } catch {
+    return []
+  }
+}
+
+export function subscribePaperReaderBlockQueues(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  const handleStorage = (event: StorageEvent) => {
+    if (!isLocalAuthMode()) return
+    if (event.key === null || event.key.startsWith(BLOCK_QUEUE_KEY_PREFIX)) listener()
   }
   window.addEventListener('storage', handleStorage)
   return () => window.removeEventListener('storage', handleStorage)

@@ -6,9 +6,10 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
+from app.kernel.artifacts import FileArtifactError
 from app.main import app
 from app.shared.s3_service import S3Service
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts
+from app.vibe_study.artifacts import VibeArtifacts
 
 PREFIX = "/api/vibe-study/points"
 NOTE_URL = "/api/vibe-study/notes/lecture/tree"
@@ -137,7 +138,7 @@ def test_a_stale_update_or_failed_write_never_loses_saved_note_branches(learner,
     assert client.put(NOTE_URL, json=tree()).status_code == 409
 
     def fail(*args, **kwargs):
-        raise ArtifactError("Store unavailable")
+        raise FileArtifactError("Store unavailable")
 
     monkeypatch.setattr(VibeArtifacts, "_write", fail)
     updated = node("aaaaaa", None, "Read", follow_ups=[follow_up()])
@@ -229,7 +230,7 @@ def test_failed_branch_writes_leave_a_consistent_tree_and_trash(learner, monkeyp
     path = f"{NOTE_URL}/aaaaaa?base_version=1"
 
     def fail(*args, **kwargs):
-        raise ArtifactError("Storage failed")
+        raise FileArtifactError("Storage failed")
 
     with monkeypatch.context() as failed:
         failed.setattr(VibeArtifacts, "write_tree", fail)

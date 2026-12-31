@@ -6,6 +6,7 @@ from app.kernel.trash_registry import TrashKindSpec, register_trash_kind
 
 BUILTIN_TRASH_KINDS: tuple[TrashKindSpec, ...] = (
     TrashKindSpec("note", "note_trash", "task_id"),
+    TrashKindSpec("plugin_document", "plugin_documents", "id", "name"),
     TrashKindSpec("folder", "note_folders", "id", "name", kind_value="note"),
     TrashKindSpec("paper_folder", "note_folders", "id", "name", kind_value="paper"),
     TrashKindSpec("course", "courses", "id", "name"),

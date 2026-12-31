@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Literal
 
+from app.kernel.artifacts import FileArtifactError
 from app.notes.note_helpers import _get_task_lock
 from app.persistence.locking import named_lock
 from app.shared.logger import get_logger
@@ -32,21 +33,17 @@ TreeScope = Literal["point", "note"]
 _DELETE_EVENT = {"event_domain": "vibe_study", "event_action": "delete_tree", "event_outcome": "failure"}
 
 
-class ArtifactError(RuntimeError):
-    """A Vibe Study file could not be read, saved or removed."""
-
-
 def new_deleted_explanation_id(task_id: str) -> str:
     """A fresh deletion id for the note's deleted explanation snapshot."""
     if not TASK_ID.fullmatch(task_id):
-        raise ArtifactError("Invalid note id")
+        raise FileArtifactError("Invalid note id")
     return f"{task_id}.{secrets.token_hex(6)}"
 
 
 def deleted_explanation_task_id(delete_id: str) -> str:
-    """The note's task id carried by a deleted explanation id; raises `ArtifactError` for an invalid id."""
+    """The note's task id carried by a deleted explanation id; raises `FileArtifactError` for an invalid id."""
     if not DELETED_EXPLANATION_ID.fullmatch(delete_id):
-        raise ArtifactError("Invalid deleted explanation id")
+        raise FileArtifactError("Invalid deleted explanation id")
     return delete_id.rsplit(".", 1)[0]
 
 
@@ -89,11 +86,11 @@ class VibeArtifacts:
                 "Unreadable Vibe Study file",
                 extra={"event_domain": "vibe_study", "event_action": "read", "event_outcome": "failure"},
             )
-            raise ArtifactError("Failed to read the Vibe Study file") from exc
+            raise FileArtifactError("Failed to read the Vibe Study file") from exc
 
     def _write(self, path: str, document: dict[str, Any]) -> None:
         if not UniversalFileHandler.write_file(path, json.dumps(document, ensure_ascii=False), require_s3_sync=True):
-            raise ArtifactError("Failed to store the Vibe Study file")
+            raise FileArtifactError("Failed to store the Vibe Study file")
 
     def read_explanation(self, task_id: str) -> dict[str, Any] | None:
         if not TASK_ID.fullmatch(task_id):
@@ -107,14 +104,14 @@ class VibeArtifacts:
         try:
             removed = UniversalFileHandler.remove(path, strict=True)
         except Exception as exc:
-            raise ArtifactError(message) from exc
+            raise FileArtifactError(message) from exc
         if not removed:
-            raise ArtifactError(message)
+            raise FileArtifactError(message)
 
     def delete_explanation(self, task_id: str) -> None:
         """Remove the stored explanation of a note (trash purge)."""
         if not TASK_ID.fullmatch(task_id):
-            raise ArtifactError("Invalid note id")
+            raise FileArtifactError("Invalid note id")
         self._delete_file(self._path("explanations", task_id, TASK_ID), "Failed to delete the Vibe Study explanation")
 
     def read_deleted_explanation(self, delete_id: str) -> dict[str, Any] | None:
@@ -128,7 +125,7 @@ class VibeArtifacts:
     def delete_deleted_explanation(self, delete_id: str) -> None:
         """Remove one deleted explanation snapshot."""
         if not DELETED_EXPLANATION_ID.fullmatch(delete_id):
-            raise ArtifactError("Invalid deleted explanation id")
+            raise FileArtifactError("Invalid deleted explanation id")
         self._delete_file(
             self._path("deleted_explanations", delete_id, DELETED_EXPLANATION_ID),
             "Failed to delete the deleted Vibe Study explanation",
@@ -145,13 +142,13 @@ class VibeArtifacts:
     def delete_retells(self, task_id: str) -> None:
         """Remove the stored retellings of a note (trash purge)."""
         if not TASK_ID.fullmatch(task_id):
-            raise ArtifactError("Invalid note id")
+            raise FileArtifactError("Invalid note id")
         self._delete_file(self._path("retells", task_id, TASK_ID), "Failed to delete the Vibe Study retellings")
 
     def delete_note_tree(self, task_id: str) -> None:
         """Remove the study tree of a note (trash purge)."""
         if not TASK_ID.fullmatch(task_id):
-            raise ArtifactError("Invalid note id")
+            raise FileArtifactError("Invalid note id")
         self._delete_file(self._tree_path(task_id, "note"), "Failed to delete the Vibe Study note tree")
 
     def _tree_path(self, key: str, scope: TreeScope) -> str:

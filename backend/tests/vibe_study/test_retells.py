@@ -7,8 +7,9 @@ import time
 
 from fastapi.testclient import TestClient
 
+from app.kernel.artifacts import FileArtifactError
 from app.main import app
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts
+from app.vibe_study.artifacts import VibeArtifacts
 from tests.vibe_study.conftest import (
     CARD_ANSWER,
     REFERENCE,
@@ -149,7 +150,7 @@ def test_a_failed_write_returns_503_and_records_nothing(learner, chat, teacher, 
     client.post(PATH, json=retell({"kind": "note_branch", "reply_id": "turnaaaa"}, retelling="keeps recent translations"))
 
     def fail(self, task_id, document):
-        raise ArtifactError("storage down")
+        raise FileArtifactError("storage down")
 
     monkeypatch.setattr(VibeArtifacts, "write_retells", fail)
     failed = client.post(PATH, json=retell(NOTE_CARD))

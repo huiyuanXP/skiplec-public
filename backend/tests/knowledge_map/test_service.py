@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.cheatsheet.sources import NoteText, title_of
+from app.kernel.note_source import NoteText, title_of
 from app.knowledge_map import service as map_service
 from app.knowledge_map.service import KnowledgeMapService
 from app.knowledge_map.source import NoteRef
@@ -250,15 +250,31 @@ def test_note_map_lists_points_in_document_order_with_their_sections(service, no
     assert [(s.id, s.level, s.parent_id) for s in result.sections] == [("vectors", 2, None), ("matrices", 2, None)]
 
 
-def test_sections_without_points_are_left_out_but_their_ancestors_stay(service, notes, knowledge):
-    knowledge.add("p-vector", "vector")
+@pytest.mark.parametrize("term", ["vector", None], ids=["with-a-point", "without-points"])
+def test_note_map_lists_every_heading_with_or_without_points(service, notes, knowledge, term):
+    if term is not None:
+        knowledge.add("p-vector", term)
     notes.add(
         "t1", "# Title\n\n## Part\n\n### Empty\n\nNothing.\n\n### Deep\n\nA vector here.\n\n## Other\n\nNothing.\n"
     )
 
     result = service.note_map("t1")
 
-    assert [(s.id, s.parent_id) for s in result.sections] == [("part", None), ("deep", "part")]
+    assert [(s.id, s.parent_id) for s in result.sections] == [
+        ("part", None),
+        ("empty", "part"),
+        ("deep", "part"),
+        ("other", None),
+    ]
+    assert [point.id for point in result.points] == (["p-vector"] if term is not None else [])
+
+
+def test_note_map_without_headings_or_points_is_empty(service, notes):
+    notes.add("t1", "Plain prose only.\n")
+
+    result = service.note_map("t1")
+
+    assert (result.sections, result.points) == ([], [])
 
 
 def test_a_note_that_is_not_the_users_or_has_no_markdown_has_no_map(service, notes):

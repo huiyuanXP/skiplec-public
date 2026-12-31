@@ -122,6 +122,9 @@ jobs:
         run: npx playwright install --only-shell chromium
 
       - name: Run ${{ matrix.name }} checks
+        # Contributors may update one language and maintainers complete the other, so PRs only warn.
+        env:
+          DOCS_LANGUAGE_MISMATCH: ${{ github.event_name == 'pull_request' && 'warn' || 'fail' }}
         run: |
           set -o pipefail
           # Use ci.sh's uncached Docker builds on read-only runners, including forks.

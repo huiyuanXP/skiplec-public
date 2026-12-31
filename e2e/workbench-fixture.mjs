@@ -259,8 +259,22 @@ export function workbenchResponse(note, { method, path, request }) {
             chunk_seconds: null,
             parallel: null,
             timestamps: 'segment',
+            updated_at: '2026-12-30T10:00:00Z',
           },
           issue: null,
+        },
+      }
+    case '/api/paper_reader/settings/mineru':
+      return { json: { api_token_configured: false, editable: true } }
+    case '/api/account/deletion':
+      return { json: { scheduled: false, requested_at: null, purge_after: null, days_left: null } }
+    case '/api/paper_reader/settings/translation-options':
+      return {
+        json: {
+          translate_tables: true,
+          translate_mineru_non_translatable_text: true,
+          table_skip_word_threshold: 3,
+          force_translate_table_header_edges: true,
         },
       }
     case '/api/settings/model-defaults':

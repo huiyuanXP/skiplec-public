@@ -1,5 +1,7 @@
 # Roadmap
 
+English · [简体中文](ROADMAP.zh-CN.md)
+
 This page shows where Skiplec is heading, not a schedule or a promise. If you want to take part, read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## What we are working on

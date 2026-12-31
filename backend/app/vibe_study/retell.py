@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.auth.dependencies import CurrentUser
-from app.kernel.artifacts import OpContext, write_context
+from app.kernel.artifacts import FileArtifactError, OpContext, write_context
 from app.learning.grading import Verdict
 from app.learning.model_call import ModelChoice, ModelReplyError, call_model
 from app.learning.models import ErrorCause, QuestionType
@@ -26,7 +26,7 @@ from app.notes.share_helpers import find_note_file_metadata
 from app.notes.trash import ensure_live_note
 from app.shared.logger import get_logger
 from app.vibe_study import retell_judge
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts, locked_retells
+from app.vibe_study.artifacts import VibeArtifacts, locked_retells
 from app.vibe_study.branches import note_text, open_tree, owned_point
 from app.vibe_study.schemas import (
     MAX_RETELL_ENTRIES,
@@ -116,17 +116,17 @@ def stored_entries(artifacts: VibeArtifacts, task_id: str) -> list[RetellEntry]:
         return []
     raw = stored.get("entries", [])
     if not isinstance(raw, list):
-        raise ArtifactError("Invalid stored retellings")
+        raise FileArtifactError("Invalid stored retellings")
     try:
         return [RetellEntry.model_validate(entry) for entry in raw]
     except ValidationError as exc:
-        raise ArtifactError("Invalid stored retellings") from exc
+        raise FileArtifactError("Invalid stored retellings") from exc
 
 
 def _read_history(artifacts: VibeArtifacts, task_id: str) -> list[RetellEntry]:
     try:
         return stored_entries(artifacts, task_id)
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
@@ -176,7 +176,7 @@ def resolve_subject(
     if isinstance(target, ExplanationTarget):
         try:
             document = artifacts.read_explanation(task_id)
-        except ArtifactError as exc:
+        except FileArtifactError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         version = _explanation_version(document, target.created_at)
         if version is None:
@@ -252,7 +252,7 @@ def _save(user: CurrentUser, artifacts: VibeArtifacts, task_id: str, entry: Rete
         entries = [entry, *_read_history(artifacts, task_id)][:MAX_RETELL_ENTRIES]
         try:
             artifacts.write_retells(task_id, {"version": 1, "entries": [item.model_dump() for item in entries]})
-        except ArtifactError as exc:
+        except FileArtifactError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

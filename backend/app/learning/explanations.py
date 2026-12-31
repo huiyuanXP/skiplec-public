@@ -24,7 +24,7 @@ from app.shared.path_helper import StorageWriteError, UniversalFileHandler
 from app.shared.user_paths import get_user_app_path, validate_username
 
 if TYPE_CHECKING:
-    from app.cheatsheet.sources import NoteText
+    from app.kernel.note_source import NoteText
 
 logger = get_logger(__name__)
 

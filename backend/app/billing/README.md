@@ -1,40 +1,42 @@
 # Billing
 
-[网关](../gateway/README.md)为本地调用记录用量，金额为 0。本模块写入 `usage_events`，按当前账户汇总调用次数和 token。支付与账本代码供共用的服务接口使用。
+English · [简体中文](README.zh-CN.md)
 
-## 文件
+[Gateway](../gateway/README.md) records usage for local calls with a cost of 0. This module writes `usage_events` and summarizes call counts and tokens per current account. The payment and ledger code serves the shared service interface.
 
-| 文件 | 职责 |
+## Files
+
+| File | Responsibility |
 | --- | --- |
-| `token_routes.py` | `/api/tokens` 路由，读取本人流水与用量汇总 |
-| `token_service.py` | `TokenService`：记账/预留/释放/入账/余额/流水/用量分组门面；Data API 运行时走 `app.persistence.token_ledger` |
-| `usage_record.py` | 两种持久化后端共用的 `UsageRecord`、`Reservation` 与 `LedgerAccountMissing` |
+| `token_routes.py` | `/api/tokens` routes; reads your own transactions and usage summary |
+| `token_service.py` | `TokenService`: facade for recording, reserving, releasing, crediting, balances, transactions and usage grouping; the Data API runtime uses `app.persistence.token_ledger` |
+| `usage_record.py` | `UsageRecord`, `Reservation` and `LedgerAccountMissing`, shared by both persistence backends |
 
-## 接入
+## Integration
 
-路由：
+Routes:
 
-- `/api/tokens`：`GET /balance`、`GET /transactions`、`GET /usage-summary`（依赖 `get_current_user_id`）。
-- `GET /usage-summary?days=30`（1–365）：读 `usage_events`，返回 `total_cost`（积分）、`total_tokens`、`total_count` 与六组 `{key, cost, tokens, count}`（`by_day` 按 UTC 日期补零到 `days` 天、升序；`by_model`、`by_purpose`、`by_plugin`、`by_provider`、`by_capability` 按积分、token 降序；核心功能的插件键为 `""`，外部客户端与回填记录的 Provider 键为 `""`）。`usage_events` 的 token 列可空：分组中只要一条记录报告过 token 就汇总已报告值，全部未报告时该组 `tokens` 与总计为 `null`，页面显示 `—`，调用次数与金额 0 的调用仍计入；外部 Agent 调用 `provider` 为 Agent id、`endpoint` 为 `agent:<provider_id>`。
+- `/api/tokens`: `GET /balance`, `GET /transactions`, `GET /usage-summary` (depend on `get_current_user_id`).
+- `GET /usage-summary?days=30` (1–365): reads `usage_events` and returns `total_cost` (credits), `total_tokens`, `total_count` and six groups of `{key, cost, tokens, count}`. `by_day` zero-fills UTC dates up to `days` days in ascending order. `by_model`, `by_purpose`, `by_plugin`, `by_provider` and `by_capability` sort by cost and tokens descending. Core features use the plugin key `""`; external clients and backfilled records use the provider key `""`. The token columns of `usage_events` are nullable: a group sums reported values as long as one record reported tokens, and when no record did, the group's `tokens` and the total are `null`, shown as `—` on the page. Calls with 0 tokens and 0 cost are still counted. External agent calls set `provider` to the agent id and `endpoint` to `agent:<provider_id>`.
 
-调用约定：
+Calling conventions:
 
-- `TokenService.record_usage(record, ledger_key, action_type)` 按 `call_id` 幂等写入 `usage_events`。本地积分为 0，只写用量事件。外部 Agent 未报告的 token 存 NULL。
-- `token_ledger.record_usage`、`reserve_usage`、`release_reservation`、`credit_tokens`、`list_transactions`、`list_expired_reservations`、`aggregate_usage` 是同一组语义的 Data API 实现；入账与网关调用通过唯一 ledger key 保持幂等。`token_transactions` 的 metadata 在 SQLAlchemy 模型、Alembic `e0a1b2c3d4e5` 与 Data API `0040_gateway_billing_caps.sql` 同步，`gateway_compat_reserve` 行有按 `created_at` 的部分索引。
-- 读取本人流水走 `TokenService.list_transactions`（分页 + 过滤，返回 `LedgerPage`）与 `TokenService.get_usage_summary`（返回 `UsageSummary`）；两者把 SQLAlchemy 行与 `TokenTransactionRecord` 映射成同一组 `LedgerEntry` / `UsageBucket`，数据面读取失败抛 `TokenHistoryError`，路由转成 503。租户范围只由路由传入的身份（`get_current_user_id`）决定，SQLAlchemy 查询按 `clerk_user_id` 过滤，Data API 查询按 `users.clerk_issuer` + `clerk_subject` 关联。
-- Data API 的统计 SQL 显式使用 `AT TIME ZONE 'UTC'`（会话时区不影响日期桶与窗口起点），过滤参数用 `CAST(:name AS text)` 避免 UUID 形状的值被编码成 UUID 类型；`tests/persistence/test_token_ledger_postgres.py` 在测试 Postgres 上用 与 Data API 同结构的临时表实跑这些 SQL（临时表里同时有两个账号，用于验证租户过滤），并与 `TokenService` 的 SQLAlchemy 路径逐项比对。
-- 个性化速查表的一次模型调用经网关记账，用途 `cheatsheet_generation`，插件 `cheatsheet`，带任务 ID（见 [cheatsheet](../cheatsheet/README.md)）。
-- 知识点详细解释的生成与重新生成经网关按 `knowledge_explanation` 记账，指定笔记时带上该笔记的任务 ID。展开已保存的解释、换回上一版和重发命中已有结果时复用已存内容（见 [learning](../learning/README.md#接入)）。
-- 知识点关系抽取的每次模型调用经网关记账，用途 `relation_extraction`，带任务 ID（见 [knowledge_map](../knowledge_map/README.md)）。
-- 从笔记建议知识点的抽取与条目核对经网关记账，用途 `knowledge_suggestion`，带任务 ID（见 [learning](../learning/README.md#建议知识点)）。
-- 新增模型或算力调用经网关接入即被记账；余额响应按当前用户身份过滤。
+- `TokenService.record_usage(record, ledger_key, action_type)` writes `usage_events` idempotently by `call_id`. Local credits are 0, so it only writes usage events. Tokens an external agent does not report are stored as NULL.
+- `token_ledger.record_usage`, `reserve_usage`, `release_reservation`, `credit_tokens`, `list_transactions`, `list_expired_reservations` and `aggregate_usage` are the Data API implementations of the same semantics. Credits and gateway calls stay idempotent through a unique ledger key. The `token_transactions` metadata is synchronized across the SQLAlchemy model, Alembic `e0a1b2c3d4e5` and Data API `0040_gateway_billing_caps.sql`, and `gateway_compat_reserve` rows have a partial index on `created_at`.
+- Reading your own transactions goes through `TokenService.list_transactions` (pagination plus filters, returning `LedgerPage`) and `TokenService.get_usage_summary` (returning `UsageSummary`). Both map SQLAlchemy rows and `TokenTransactionRecord` to the same set of `LedgerEntry` / `UsageBucket`, and a data-plane read failure raises `TokenHistoryError`, which the route turns into 503. Tenant scope comes only from the identity passed by the route (`get_current_user_id`): SQLAlchemy queries filter by `clerk_user_id`, and Data API queries join on `users.clerk_issuer` + `clerk_subject`.
+- The Data API statistics SQL explicitly uses `AT TIME ZONE 'UTC'`, so the session time zone does not affect date buckets or the window start. Filter parameters use `CAST(:name AS text)`, so values shaped like UUIDs are not encoded as the UUID type. `tests/persistence/test_token_ledger_postgres.py` runs these SQL statements for real against temporary tables with the same structure as the Data API in the test Postgres (the temporary tables hold two accounts at once to verify tenant filtering), and compares the results item by item with the SQLAlchemy path of `TokenService`.
+- Each model call of a personalized cheat sheet is recorded through the gateway with purpose `cheatsheet_generation`, plugin `cheatsheet`, and the task id (see [cheatsheet](../cheatsheet/README.md)).
+- Generation and regeneration of detailed knowledge point explanations are recorded through the gateway as `knowledge_explanation`, carrying the note's task id when a note is specified. Expanding a saved explanation, switching back to a previous version, and resending to hit an existing result reuse the stored content (see [learning](../learning/README.md#integration)).
+- Each model call for knowledge point relation extraction is recorded through the gateway with purpose `relation_extraction` and the task id (see [knowledge_map](../knowledge_map/README.md)).
+- Extracting knowledge-point suggestions from a note and checking entries are recorded through the gateway with purpose `knowledge_suggestion` and the task id (see [learning](../learning/README.md#knowledge-suggestions)).
+- New model or compute calls are recorded as soon as they are connected through the gateway; balance responses are filtered by the current user's identity.
 
-## 验证
+## Verification
 
-在 `backend-test` 容器内运行，命令前缀见[测试地图](../../../docs/testing.md)：
+Run inside the `backend-test` container; the command prefix is in the [test map](../../../docs/testing.md):
 
 ```bash
 pytest tests/billing tests/gateway/test_metering.py tests/persistence/test_token_ledger.py tests/persistence/test_token_ledger_postgres.py tests/persistence/test_usage_events_migration.py
 ```
 
-`tests/billing/test_token_history_api.py` 覆盖本人可见与他人不可见、分页边界、过滤（含空模型）、空账本、422 参数、描述只在充值行返回、六种用量分组、未知 token 汇总为 NULL 与页面 `—` 语义、Data API 运行时经同一路由读取与账本不可用时的 503。`tests/billing/test_token_service.py` 覆盖入账、余额、积分 0 只写事件与账户缺失；`tests/gateway/test_metering.py` 与 `test_gateway_billing.py` 覆盖幂等、失败记账、预留结算与回收；`tests/gateway/test_agent_usage.py` 覆盖外部 Agent 的未知 token、金额 0 与无 ledger，`tests/persistence/test_unknown_usage_tokens_migration.py` 与 `test_agent_sources_migration.py` 覆盖新迁移；`tests/persistence/test_token_ledger_postgres.py` 与 `test_usage_events_migration.py` 需要 Postgres，实跑 Data API SQL 与回填，在 SQLite 下自动跳过。
+`tests/billing/test_token_history_api.py` covers your own transactions being visible and other users' not, pagination boundaries, filters (including an empty model), an empty ledger, 422 parameters, descriptions returned only on top-up rows, six usage groupings, unknown tokens summarized as NULL with the `—` page semantics, reads through the same route in the Data API runtime, and 503 when the ledger is unavailable. `tests/billing/test_token_service.py` covers crediting, balances, 0 credits writing only events, and a missing account; `tests/gateway/test_metering.py` and `test_gateway_billing.py` cover idempotency, failed billing, reservation settlement and reclaiming; `tests/gateway/test_agent_usage.py` covers unknown tokens, 0 amounts and no ledger for external agents, and `tests/persistence/test_unknown_usage_tokens_migration.py` and `test_agent_sources_migration.py` cover new migrations; `tests/persistence/test_token_ledger_postgres.py` and `test_usage_events_migration.py` need Postgres, run the Data API SQL and backfill for real, and skip automatically under SQLite.

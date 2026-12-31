@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SectionCollapseContext, type SectionCollapse } from '../../components/ui/sectionCollapse'
+import { ApiError } from '../../services/api/client'
 import type {
   EndpointConfig,
   TranscriptionIssue,
@@ -71,6 +72,7 @@ function settings(overrides: Partial<TranscriptionConfig> = {}): TranscriptionCo
     chunk_seconds: null,
     parallel: null,
     timestamps: null,
+    updated_at: '2026-12-30T10:00:00Z',
     ...overrides,
   }
 }
@@ -170,6 +172,7 @@ describe('Transcription settings', () => {
       language: 'zh',
       chunk_seconds: 120,
       parallel: 2,
+      base_updated_at: '2026-12-30T10:00:00Z',
     })
     expect(api.testTranscription).toHaveBeenCalledWith({
       endpoint_id: 'openai',
@@ -193,6 +196,250 @@ describe('Transcription settings', () => {
       model: 'whisper-1',
       language: '',
     })
+  })
+
+  it('sends the loaded updated_at with a save and null before the first save', async () => {
+    const user = userEvent.setup()
+    api.getTranscriptionSettings
+      .mockResolvedValueOnce(settingsResponse())
+      .mockResolvedValue(settingsResponse({ model: 'whisper-1-custom' }))
+    api.saveTranscriptionSettings.mockImplementation(async (request) =>
+      settingsResponse({
+        endpoint_id: request.endpoint_id,
+        model: request.model,
+        language: request.language,
+        chunk_seconds: request.chunk_seconds,
+        parallel: request.parallel,
+      }),
+    )
+    api.testTranscription.mockResolvedValue(testResponse())
+    const view = renderPage()
+    const model = await screen.findByLabelText('Model')
+    await user.type(model, '-custom')
+    await user.click(screen.getByRole('button', { name: 'Save and test' }))
+
+    await waitFor(() =>
+      expect(api.saveTranscriptionSettings).toHaveBeenCalledWith({
+        endpoint_id: 'openai',
+        model: 'whisper-1-custom',
+        language: '',
+        chunk_seconds: null,
+        parallel: null,
+        base_updated_at: '2026-12-30T10:00:00Z',
+      }),
+    )
+    await screen.findByRole('status')
+    view.unmount()
+
+    api.saveTranscriptionSettings.mockClear()
+    api.testTranscription.mockClear()
+    api.getTranscriptionSettings.mockReset()
+    api.getTranscriptionSettings.mockResolvedValue({ settings: null, issue: null })
+    renderPage()
+    const firstModel = await screen.findByLabelText('Model')
+    await waitFor(() => expect(firstModel).toHaveValue('whisper-1'))
+    await user.click(screen.getByRole('button', { name: 'Save and test' }))
+
+    await waitFor(() =>
+      expect(api.saveTranscriptionSettings).toHaveBeenCalledWith({
+        endpoint_id: 'openai',
+        model: 'whisper-1',
+        language: '',
+        chunk_seconds: null,
+        parallel: null,
+        base_updated_at: null,
+      }),
+    )
+    await screen.findByRole('status')
+  })
+
+  it('reloads the latest settings on 409, reapplies my changes on request and saves against the new version', async () => {
+    const latest = settingsResponse({
+      language: 'en',
+      updated_at: '2026-12-30T11:00:00Z',
+    })
+    const saved = settingsResponse({
+      language: 'en',
+      parallel: 3,
+      updated_at: '2026-12-30T12:00:00Z',
+    })
+    api.getTranscriptionSettings
+      .mockResolvedValueOnce(settingsResponse())
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce(saved)
+    api.saveTranscriptionSettings
+      .mockRejectedValueOnce(new ApiError('Conflict', 409, 'Conflict'))
+      .mockResolvedValueOnce(saved)
+    api.testTranscription.mockResolvedValue(testResponse())
+    const user = userEvent.setup()
+    await renderLoaded()
+    await user.click(screen.getByText('Advanced'))
+    await user.type(screen.getByLabelText('Parallel chunks'), '3')
+
+    await user.click(screen.getByRole('button', { name: 'Save and test' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'These settings were changed in another tab. The latest version is shown.',
+    )
+    expect(screen.getByLabelText('Language')).toHaveValue('en')
+    expect(screen.getByLabelText('Parallel chunks')).toHaveValue(null)
+    expect(api.testTranscription).not.toHaveBeenCalled()
+
+    await user.click(within(alert).getByRole('button', { name: 'Reapply my changes' }))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Language')).toHaveValue('en')
+    expect(screen.getByLabelText('Parallel chunks')).toHaveValue(3)
+
+    const save = screen.getByRole('button', { name: 'Save and test' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(api.saveTranscriptionSettings).toHaveBeenLastCalledWith({
+        endpoint_id: 'openai',
+        model: 'whisper-1',
+        language: 'en',
+        chunk_seconds: null,
+        parallel: 3,
+        base_updated_at: '2026-12-30T11:00:00Z',
+      }),
+    )
+    expect(api.saveTranscriptionSettings).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(api.testTranscription).toHaveBeenCalledTimes(1))
+  })
+
+  it('treats the auto-selected connection and model as the starting point before the first save', async () => {
+    const latest = settingsResponse({
+      model: 'gpt-4o-transcribe',
+      updated_at: '2026-12-30T11:00:00Z',
+    })
+    const saved = settingsResponse({
+      model: 'gpt-4o-transcribe',
+      parallel: 3,
+      updated_at: '2026-12-30T12:00:00Z',
+    })
+    api.getTranscriptionSettings
+      .mockResolvedValueOnce({ settings: null, issue: null })
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce(saved)
+    api.saveTranscriptionSettings
+      .mockRejectedValueOnce(new ApiError('Conflict', 409, 'Conflict'))
+      .mockResolvedValueOnce(saved)
+    api.testTranscription.mockResolvedValue(testResponse())
+    const user = userEvent.setup()
+    const connection = await renderLoaded()
+    expect(connection).toHaveValue('openai')
+    const model = screen.getByLabelText('Model')
+    await waitFor(() => expect(model).toHaveValue('whisper-1'))
+    await user.click(screen.getByText('Advanced'))
+    await user.type(screen.getByLabelText('Parallel chunks'), '3')
+
+    await user.click(screen.getByRole('button', { name: 'Save and test' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'These settings were changed in another tab. The latest version is shown.',
+    )
+    expect(screen.getByLabelText('Model')).toHaveValue('gpt-4o-transcribe')
+    expect(screen.getByLabelText('Parallel chunks')).toHaveValue(null)
+    expect(api.saveTranscriptionSettings).toHaveBeenLastCalledWith({
+      endpoint_id: 'openai',
+      model: 'whisper-1',
+      language: '',
+      chunk_seconds: null,
+      parallel: 3,
+      base_updated_at: null,
+    })
+
+    await user.click(within(alert).getByRole('button', { name: 'Reapply my changes' }))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Model')).toHaveValue('gpt-4o-transcribe')
+    expect(screen.getByLabelText('Parallel chunks')).toHaveValue(3)
+
+    const save = screen.getByRole('button', { name: 'Save and test' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(api.saveTranscriptionSettings).toHaveBeenLastCalledWith({
+        endpoint_id: 'openai',
+        model: 'gpt-4o-transcribe',
+        language: '',
+        chunk_seconds: null,
+        parallel: 3,
+        base_updated_at: '2026-12-30T11:00:00Z',
+      }),
+    )
+    expect(api.saveTranscriptionSettings).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(api.testTranscription).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps Reapply my changes available after editing another field during a conflict', async () => {
+    api.getTranscriptionSettings
+      .mockResolvedValueOnce(settingsResponse())
+      .mockResolvedValueOnce(settingsResponse({ language: 'en', updated_at: '2026-12-30T11:00:00Z' }))
+    api.saveTranscriptionSettings.mockRejectedValueOnce(new ApiError('Conflict', 409, 'Conflict'))
+    const user = userEvent.setup()
+    const connection = await renderLoaded()
+    await user.click(screen.getByText('Advanced'))
+    await user.type(screen.getByLabelText('Parallel chunks'), '3')
+    await user.click(screen.getByRole('button', { name: 'Save and test' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'These settings were changed in another tab. The latest version is shown.',
+    )
+    await user.clear(screen.getByLabelText('Language'))
+    await user.type(screen.getByLabelText('Language'), 'zh')
+
+    expect(connection).toHaveValue('openai')
+    expect(screen.getByLabelText('Language')).toHaveValue('zh')
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('These settings were changed in another tab. The latest version is shown.')
+    expect(within(alert).getByRole('button', { name: 'Reapply my changes' })).toBeInTheDocument()
+  })
+
+  it('keeps the draft and explains when a conflict reload fails, then saves again', async () => {
+    const saved = settingsResponse({ parallel: 3, updated_at: '2026-12-30T12:00:00Z' })
+    api.getTranscriptionSettings
+      .mockResolvedValueOnce(settingsResponse())
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(saved)
+    api.saveTranscriptionSettings
+      .mockRejectedValueOnce(new ApiError('Conflict', 409, 'Conflict'))
+      .mockResolvedValueOnce(saved)
+    api.testTranscription.mockResolvedValue(testResponse())
+    const user = userEvent.setup()
+    await renderLoaded()
+    await user.click(screen.getByText('Advanced'))
+    await user.type(screen.getByLabelText('Parallel chunks'), '3')
+
+    await user.click(screen.getByRole('button', { name: 'Save and test' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'These settings were changed in another tab. The latest version could not be loaded. Try again.',
+    )
+    expect(screen.getByLabelText('Language')).toHaveValue('')
+    expect(screen.getByLabelText('Parallel chunks')).toHaveValue(3)
+    expect(screen.queryByRole('button', { name: 'Reapply my changes' })).not.toBeInTheDocument()
+
+    const save = screen.getByRole('button', { name: 'Save and test' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() => expect(api.saveTranscriptionSettings).toHaveBeenCalledTimes(2))
+    expect(api.saveTranscriptionSettings).toHaveBeenLastCalledWith({
+      endpoint_id: 'openai',
+      model: 'whisper-1',
+      language: '',
+      chunk_seconds: null,
+      parallel: 3,
+      base_updated_at: '2026-12-30T10:00:00Z',
+    })
+    await waitFor(() => expect(api.testTranscription).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('keeps the saved settings and says so when the test fails', async () => {
@@ -442,6 +689,52 @@ describe('Transcription settings', () => {
     expect(await screen.findByRole('combobox', { name: 'Connection' })).toHaveValue('openai')
   })
 
+  it('shows the latest settings and offers to reapply when a tab switch reloads a field I edited', async () => {
+    const latest = settingsResponse({ language: 'zh', updated_at: '2026-12-30T11:00:00Z' })
+    const saved = settingsResponse({ language: 'en', updated_at: '2026-12-30T12:00:00Z' })
+    api.getTranscriptionSettings
+      .mockResolvedValueOnce(settingsResponse())
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce(saved)
+    api.saveTranscriptionSettings.mockResolvedValueOnce(saved)
+    api.testTranscription.mockResolvedValue(testResponse())
+    const user = userEvent.setup()
+    const view = render(pageTree(true))
+    await screen.findByRole('combobox', { name: 'Connection' })
+    await user.click(screen.getByText('Advanced'))
+    await user.type(screen.getByLabelText('Language'), 'en')
+
+    view.rerender(pageTree(false))
+    view.rerender(pageTree(true))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'These settings were changed in another tab. The latest version is shown.',
+    )
+    expect(screen.getByLabelText('Language')).toHaveValue('zh')
+    expect(api.saveTranscriptionSettings).not.toHaveBeenCalled()
+
+    await user.click(within(alert).getByRole('button', { name: 'Reapply my changes' }))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Language')).toHaveValue('en')
+
+    const save = screen.getByRole('button', { name: 'Save and test' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(api.saveTranscriptionSettings).toHaveBeenCalledWith({
+        endpoint_id: 'openai',
+        model: 'whisper-1',
+        language: 'en',
+        chunk_seconds: null,
+        parallel: null,
+        base_updated_at: '2026-12-30T11:00:00Z',
+      }),
+    )
+  })
+
   it('merges a reload with unsaved edits and keeps untouched fields from the new response', async () => {
     const collapse: SectionCollapse = {
       collapsible: true,
@@ -458,7 +751,6 @@ describe('Transcription settings', () => {
 
     api.getTranscriptionSettings.mockResolvedValue(
       settingsResponse({
-        model: 'server-model',
         language: 'en',
         chunk_seconds: 120,
         parallel: 2,
@@ -472,6 +764,9 @@ describe('Transcription settings', () => {
     expect(screen.getByLabelText('Model')).toHaveValue('whisper-custom')
     expect(screen.getByLabelText('Chunk length (seconds)')).toHaveValue(120)
     expect(screen.getByLabelText('Parallel chunks')).toHaveValue(2)
+    expect(
+      screen.queryByText('These settings were changed in another tab. The latest version is shown.'),
+    ).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save and test' })).toBeInTheDocument()
 
     view.rerender(pageTree(true, { ...collapse, collapsed: true }))
@@ -510,7 +805,7 @@ describe('Transcription settings', () => {
         settings: settings(),
         issue: { code: 'not_configured', message: 'Transcription is not set up. Choose a connection and model in Settings → Models → Transcription.' },
       })
-      .mockResolvedValueOnce(settingsResponse({ chunk_seconds: 120 }))
+      .mockResolvedValueOnce(settingsResponse({ parallel: 2 }))
     const test = Promise.withResolvers<TranscriptionTestResponse>()
     api.testTranscription.mockReturnValue(test.promise)
     const user = userEvent.setup()
@@ -533,6 +828,10 @@ describe('Transcription settings', () => {
       screen.queryByText('Transcription is not set up. Choose a connection and model in Settings → Models → Transcription.'),
     ).not.toBeInTheDocument()
     expect(screen.getByLabelText('Chunk length (seconds)')).toHaveValue(30)
+    expect(screen.getByLabelText('Parallel chunks')).toHaveValue(2)
+    expect(
+      screen.queryByText('These settings were changed in another tab. The latest version is shown.'),
+    ).not.toBeInTheDocument()
     expect(api.saveTranscriptionSettings).not.toHaveBeenCalled()
   })
 

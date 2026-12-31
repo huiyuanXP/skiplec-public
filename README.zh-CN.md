@@ -54,7 +54,7 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 
 Skiplec 默认监听 `127.0.0.1`。**单人版没有登录。** 能打开应用的人都能读写和删除全部数据，还能使用已保存的模型 Key 消耗额度。请先在代理上设置登录，或只在可信网络内开放访问。
 
-使用反向代理、隧道或局域网域名时，把请求转发到本机 Web 端口。在 `deploy/.env` 中填入[浏览器访问地址](docs/local-mode.md#从其他地址访问)，多个地址用空格分隔，保存后重新执行启动命令。
+使用反向代理、隧道或局域网域名时，把请求转发到本机 Web 端口。在 `deploy/.env` 中填入[浏览器访问地址](docs/local-mode.zh-CN.md#从其他地址访问)，多个地址用空格分隔，保存后重新执行启动命令。
 
 ```dotenv
 SKIPLEC_ALLOWED_ORIGINS=https://notes.example.com http://nas.local:8088
@@ -75,7 +75,7 @@ docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local
 | 必需 · 读图模型 | 读课件、写笔记 | [OpenRouter API Key](https://openrouter.ai/settings/keys)、其他兼容 OpenAI 的服务商提供的 Key，或本机 [Ollama](https://ollama.com/) 模型 | 「设置 → 模型 → Endpoint」 |
 | 可选 · MinerU Token | 解析论文 | [MinerU 令牌页](https://mineru.net/apiManage/token) | 在「设置 → 模型 → PDF 解析（MinerU）」粘贴令牌，点「保存 MinerU Token」 |
 | 可选 · 录音转写 | 把没有字幕的录音转成文字 | 复用 OpenRouter 的 Key，或向转写服务商申请 | 在「设置 → 模型 → 录音转写」选择连接和模型，点「保存并测试」 |
-| 可选 · 外部 Agent | 把写大纲等任务交给本机 CLI | 在宿主机登录 Claude Code 或 Codex | 用 Node.js 22.18 或更高版本[启动 daemon](docs/local-mode.md#外部-agent-provider宿主机-daemon)，在「设置 → 模型 → Agent Provider」启用对应服务 |
+| 可选 · 外部 Agent | 把写大纲等任务交给本机 CLI | 在宿主机登录 Claude Code 或 Codex | 用 Node.js 22.18 或更高版本[启动 daemon](docs/local-mode.zh-CN.md#外部-agent-provider宿主机-daemon)，在「设置 → 模型 → Agent Provider」启用对应服务 |
 
 在「Endpoint」选 OpenRouter，填入「API Key」。其他服务点「新建」，填写「显示名称」、「Base URL」和「API Key」。本机 Ollama 若无需认证，地址填 `http://host.docker.internal:11434/v1`，密钥填 `ollama` 占位。
 
@@ -142,7 +142,7 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 
 ## 开发与贡献
 
-本地开发、检查和提交 PR 见[贡献指南](CONTRIBUTING.md)。[代码导览](docs/code-tour.md)说明代码在哪里、各部分如何配合。[路线图](ROADMAP.md)列出接下来的方向和哪里需要帮忙。[文档导航](docs/README.md)及其链接的模块 README 为中文。
+本地开发、检查和提交 PR 见[贡献指南](CONTRIBUTING.zh-CN.md)。[代码导览](docs/code-tour.zh-CN.md)说明代码在哪里、各部分如何配合。[路线图](ROADMAP.zh-CN.md)列出接下来的方向和哪里需要帮忙。各模块的说明从[文档导航](docs/README.zh-CN.md)进入。
 
 ## 许可证
 

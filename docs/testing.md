@@ -1,5 +1,7 @@
 # Skiplec testing map
 
+English · [简体中文](testing.zh-CN.md)
+
 Run commands from the repository root in Bash. Install Python 3, Node.js 24, npm, pnpm and Docker with Compose and Buildx. For frontend checks, run `npm ci` followed by `npx playwright install --only-shell chromium`. On Linux the browser checks also need Chinese, Japanese and Korean system fonts, for example the `fonts-noto-cjk` and `fonts-dejavu-core` packages. Set `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=false` to leave the local app untouched after backend CI.
 
 ## CI ladder
@@ -7,14 +9,14 @@ Run commands from the repository root in Bash. Install Python 3, Node.js 24, npm
 | Change | Targeted test | Required local gate |
 | --- | --- | --- |
 | React page, component, hook, context, service | `scripts/heavy.sh npx vitest run frontend/contexts/AuthContext.local.test.tsx` | `./scripts/ci.sh frontend` |
-| Browser contract (`e2e/`) | `pnpm run test:chat-model-smoke`, `pnpm run test:pdf-smoke`, `pnpm run test:offline-note-smoke`, [`pnpm run test:workbench-smoke`](../e2e/README.md#工作台冒烟测试), `pnpm run test:toolbar-account-smoke` | `./scripts/ci.sh frontend` |
+| Browser contract (`e2e/`) | `pnpm run test:chat-model-smoke`, `pnpm run test:pdf-smoke`, `pnpm run test:offline-note-smoke`, [`pnpm run test:workbench-smoke`](../e2e/README.md#workbench-smoke-tests), `pnpm run test:toolbar-account-smoke` | `./scripts/ci.sh frontend` |
 | FastAPI route, backend service, persistence rule | `scripts/backend-test.sh -q tests/test_runtime_config.py` | `./scripts/ci.sh backend` |
 | Operation declarations, SDK generators or clients | `scripts/backend-test.sh -q tests/sdk` and `scripts/heavy.sh npx vitest run scripts/sdk` | `./scripts/ci.sh backend` and `./scripts/ci.sh frontend` |
 | Backend or frontend image | `./scripts/ci.sh container-backend` or `./scripts/ci.sh container-frontend` | `./scripts/ci.sh containers` |
 | Vite build configuration | `npm run build` | `./scripts/ci.sh build` |
 | CI workflow, packaging, security contract | Run the exact file under `scripts/tests/` | `./scripts/ci.sh contracts` |
 | Daemon (`agent-connector/` protocol, Providers, sandbox) | `npm --prefix agent-connector ci && npm --prefix agent-connector test` | `./scripts/ci.sh contracts` |
-| Markdown knowledge base (module READMEs, `docs/`) | `python3 scripts/check_docs.py` | `./scripts/ci.sh contracts` |
+| Public documents in English and Chinese (`X.md`, `X.zh-CN.md`), module READMEs, `docs/` | `python3 scripts/check_docs.py` | `./scripts/ci.sh contracts` |
 | Alembic revision or numbered SQL file | `python3 scripts/check_migrations.py` plus related migration tests | `./scripts/ci.sh contracts` and `./scripts/ci.sh backend` |
 | Cross-boundary feature | Run every affected targeted test | Run affected stages; use `all` when risk spans the full pipeline |
 
@@ -28,13 +30,15 @@ The full local release gate (not required for every isolated edit) is:
 
 
 
-To check for **SDK drift**, the `backend` stage runs [test_generated.py](../backend/tests/sdk/test_generated.py) to regenerate `sdk/operations.json` and `operations_gen.py` from the registry. The `frontend` stage runs [generateTs.test.ts](../scripts/sdk/generateTs.test.ts) to regenerate `operations.gen.ts` and `definitions.gen.ts` from the committed contract. Both compare the results byte for byte. If they differ, run `pnpm sdk:generate`, review the [generated files](../sdk/README.md#重新生成), rerun both SDK tests and commit the changes with the declarations.
+To check for **SDK drift**, the `backend` stage runs [test_generated.py](../backend/tests/sdk/test_generated.py) to regenerate `sdk/operations.json` and `operations_gen.py` from the registry. The `frontend` stage runs [generateTs.test.ts](../scripts/sdk/generateTs.test.ts) to regenerate `operations.gen.ts` and `definitions.gen.ts` from the committed contract. Both compare the results byte for byte. If they differ, run `pnpm sdk:generate`, review the [generated files](../sdk/README.md#regeneration), rerun both SDK tests and commit the changes with the declarations.
+
+The `backend` stage also runs `lint-imports` with [backend/.importlinter](../backend/.importlinter): `app.kernel` may not directly import `app.vibe_study` or `app.cheatsheet`, `app` may not import the `plugins` package, and both first-party plugin packages are protected, with the remaining reverse dependencies listed one by one and an exception that no longer matches any import failing the contract.
 
 ## Hosted frontend jobs
 
 GitHub CI runs the frontend as two independent jobs, `frontend / unit` and `frontend / browser`, so each fits its time limit and can be rerun alone. Both use Node 24; only the browser job installs Playwright Chromium.
 
-- `frontend-unit` (`./scripts/ci.sh frontend-unit`): takes a frontend slot, runs ESLint and TypeScript in parallel, then runs Vitest with coverage and two reporters: the default one and [vitestProgress.ts](../scripts/vitestProgress.ts). Vitest writes straight to the job log while it runs, and it still runs when lint or typecheck fails; the stage fails if any of the three fails.
+- `frontend-unit` (`./scripts/ci.sh frontend-unit`): takes a frontend slot, runs ESLint and TypeScript in parallel, then runs Vitest with coverage and two reporters: the default one and [vitestProgress.ts](../scripts/vitestProgress.ts). ESLint loads the `plugin-boundary` rule from `scripts/eslint-rules` and fails on cross-boundary plugin imports; the current exceptions are listed in `scripts/eslint-rules/plugin-boundary.json`. Vitest writes straight to the job log while it runs, and it still runs when lint or typecheck fails; the stage fails if any of the three fails.
 - `frontend-browser` (`./scripts/ci.sh frontend-browser`): takes a frontend slot and runs the five browser smokes in order — chat model, PDF, offline note, workbench and toolbar account. Only the workbench smoke uses the production build (`pnpm run test:workbench-smoke --built`); the other four run against the Vite dev server. Workbench scenarios run in up to three parallel groups chosen by free memory. A failing workbench scenario reruns once with trace and video recording so the failure is captured in the diagnostics artifact.
 
 On the 2-core hosted runner, the unit job gives Vitest two threads: `VITEST_MAX_THREADS` defaults to the core count from `getconf _NPROCESSORS_ONLN` and `VITEST_MIN_THREADS` defaults to 1, with values already set in the environment taking precedence. Vitest leaves one core free by default, which would leave a single worker on two cores.
@@ -58,13 +62,13 @@ To rerun one job, use **Re-run jobs** on the GitHub run for that job. Locally ru
 
 Several checkouts test on one machine, so memory is shared out by two scripts. Backend stacks have three slots; frontend commands and the `frontend`, `scenarios` and `containers` stages of `ci.sh` share two, each opened only while free memory covers the command; the second frontend command also needs 6 GB free. The scripts wait when needed, keep memory free for a command that has waited two minutes, free the slot when the command ends, and count commands that still hold `/tmp/skiplec-test-stack.lock` or `/tmp/skiplec-heavy.lock` through plain `flock`.
 
-- **Backend**: `scripts/backend-test.sh [pytest args]`. Without a path, or with a directory, pytest runs in parallel workers (`BACKEND_TEST_WORKERS`, default 6 or the core count if lower); test files alone run in one process. Each run has its own Compose project, so several run side by side, and its containers, network and volumes go away on exit or interruption. Checkouts with the same dependency hash share an image tag. The script builds the image whenever that tag is missing locally.
+- **Backend**: `scripts/backend-test.sh [pytest args]`. Without a path, or with a directory, pytest runs in parallel workers (`BACKEND_TEST_WORKERS`, default 6 or the core count if lower); test files alone run in one process. Each run has its own Compose project, so several run side by side, and its containers, network and volumes go away on exit or interruption. Checkouts with the same dependency hash share an image tag. The script builds the image whenever that tag is missing locally. `scripts/backend-test.sh --types` runs the backend type check in that image without the database and also takes a backend slot.
 - **Frontend**: `scripts/heavy.sh <command>` for vitest, eslint, typecheck, build and browser smokes. `vitest run` with one to three existing test files starts at once, whatever memory is free; everything else takes one of the two slots, in order of arrival. `ci.sh frontend` runs the workbench smoke as up to three groups side by side: `slot_parts` in `heavy.sh` turns the free memory into the number of groups, down to one, and counts them as the slot's new peak.
 
 
 With `pytest -n`, each worker gets its own copy of the migrated database, its own Redis database, bucket, data directory and temporary directory (`backend/tests/worker_isolation.py`). A test that creates a database with a fixed name passes the name through `worker_name()`. `--dist loadfile` keeps the tests of one file in one worker, in order. Files reach the workers in any order, so each file starts with an empty database, and a file that leaves a mock in an `app` module or in `settings` fails at its end (`app_left_unpatched` in `conftest.py`). When a fixture and its tests patch the same attribute, patch it through `monkeypatch` in both, so the original comes back last.
 
-Browser smokes start with `import './isolated-network.mjs'`, which reruns them in a container with only a loopback interface; see [e2e](../e2e/README.md#网络隔离).
+Browser smokes start with `import './isolated-network.mjs'`, which reruns them in a container with only a loopback interface; see [e2e](../e2e/README.md#network-isolation).
 
 ## Existing test locations
 

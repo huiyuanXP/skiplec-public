@@ -72,16 +72,6 @@ function fixtureApi(api, state) {
       return { json: cardTask }
     }
     if (method === 'GET' && path === '/api/paper_reader/list') return { json: [] }
-    if (method === 'GET' && path === '/api/paper_reader/settings/translation-options') {
-      return {
-        json: {
-          translate_tables: true,
-          translate_mineru_non_translatable_text: true,
-          table_skip_word_threshold: 3,
-          force_translate_table_header_edges: true,
-        },
-      }
-    }
     if (method === 'GET' && path.startsWith('/api/knowledge-map/notes/')) {
       const taskId = decodeURIComponent(path.slice('/api/knowledge-map/notes/'.length))
       const entry = state.notes.find((candidate) => candidate.taskId === taskId)

@@ -1870,7 +1870,8 @@ def test_killed_process_leaves_paid_blocks_for_the_next_request(tmp_path):
     )
     # The child keeps this worker's database; with the worker name it would clone it again.
     environment = {name: value for name, value in os.environ.items() if name != "PYTEST_XDIST_WORKER"}
-    child = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=environment, timeout=30, check=False)
+    # The child imports the whole app, 15 s on a busy machine; the limit only stops a hang.
+    child = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=environment, timeout=120, check=False)
     assert child.returncode == -signal.SIGKILL
     task_id = "task-interrupt-translation"
     with (

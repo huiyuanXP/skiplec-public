@@ -1,40 +1,42 @@
-# 服务端 Agent 回合
+# Server-side agent turns
 
-一个回合对应一次回答。浏览器提交后由服务端继续运行，订阅者断开时保留执行和事件。业务负责准备输入、加工结果和在结算事务内保存回答。
+English · [简体中文](README.zh-CN.md)
 
-| 文件 | 职责与入口 |
+One turn produces one answer. After the browser submits, the server keeps the turn running and preserves execution and events when subscribers disconnect. Business code prepares the input, processes the result and saves the answer in the settlement transaction.
+
+| File | Responsibility and entry points |
 | --- | --- |
-| `store.py` | PostgreSQL 状态机、租约、按序号回放、保留期。SQLAlchemy 和 Data API 共用事务接口。 |
-| `kinds.py` | 用 `register_kind` 登记 `TurnKind`。业务通过 `prepare`、`failure`、`finish`、`save` 接入。`replay` 拼接增量、按 id 覆盖步骤，遇到 note 将草稿移出正文。 |
-| `runtime.py` | `dispatch_turn` 派发，`run_turn` 认领并执行，`stop_turn` 停止，`settle_expired` 处理失联。进程生命周期管理实例锁和关闭信号。 |
-| `node_process.py` | 预热一个空闲进程，空闲 10 分钟回收。每回合独占一个子进程，工具声明与凭据随一行 stdin JSON 传递，协议见 [Node 会话 CLI](../../../agents/README.md#会话-cli)。 |
-| `routes.py` | 当前用户的 SSE、停止和预热接口。 |
+| `store.py` | PostgreSQL state machine, leases, replay by sequence number and retention. SQLAlchemy and the Data API share the transaction interface. |
+| `kinds.py` | Registers `TurnKind` values with `register_kind`. Business code hooks in through `prepare`, `failure`, `finish` and `save`. `replay` concatenates text deltas, overwrites steps by id, and clears the body when it sees a note step. |
+| `runtime.py` | `dispatch_turn` dispatches a turn, `run_turn` claims and runs it, `stop_turn` stops it, and `settle_expired` handles lost turns. The process lifecycle manages the instance lock and shutdown signals. |
+| `node_process.py` | Warms up one idle process and recycles it after 10 minutes idle. Each turn exclusively owns one child process; tool declarations and credentials travel in one line of stdin JSON. See [Node session CLI](../../../agents/README.md#session-cli) for the protocol. |
+| `routes.py` | SSE, stop and warm-up routes for the current user. |
 
-## 状态与失败边界
+## States and failure boundaries
 
-1. 发起端先检查 `runtime.draining()`，关闭期间返回 503。调用 `store.start(..., owner=runtime.owner_id())`，与业务写入一起提交。提交后，回合处于 `queued` 就调用 `dispatch_turn(turn)`。同一 id 重发取回已有记录，仍在 `queued` 时再次派发，原子认领保证只执行一次，同一会话有活动回合时抛出 `SessionBusyError`。
-2. `queued` 按派发顺序等待名额。认领后进入 `running`，业务返回 `TurnPlan`。网关每次授权续约，按实际调用累计用量。`session_input` 按 `TurnPlan.tools` 从内核注册表读取各 Operation 的描述和输入 schema，遇到未登记的名称时回合结算为 `failed`。Node 执行工具时通过 MCP `tools/call` 提交参数，使用绑定该回合和工作区的只读令牌。
-3. 先写 meta，首段正文立即写，后续约 80 ms 合批，步骤触发写入。数据库短暂中断时独立线程继续读 Node，执行者保存内容并退避重试，最后一批及结算各重试至多 10 分钟。网关授权最多等待 45 秒。内存缓冲随进程退出释放。
-4. 终态为 `completed`、`stopped` 或 `failed`。结果与 `TurnKind.save` 同事务提交。用户停止保留已落库的步骤与正文，随即中止本进程的模型流和子进程。单次执行限时 30 分钟。SIGTERM / SIGINT 触发约 5 秒的关闭窗口，执行者写出已有内容并结算失败。
-5. 进程每 5 秒给排队和执行中的回合续约。超过 20 秒未续约时，订阅者再等至少 3 秒复查，小时清理任务也检查过期回合。失联失败带 `lost=true`，原执行者可以续约或提交完整回答，用户停止或发起新回合后以用户操作为准。启动时通过临时目录的进程文件锁识别已退出实例，直接结算其遗留回合。
-6. 终态事件保留 1 小时，回合记录保留 7 天。永久删除所属会话或账户时级联清理。
+1. The caller first checks `runtime.draining()` and returns 503 during shutdown. It calls `store.start(..., owner=runtime.owner_id())`, committed together with the business write. After the commit, it calls `dispatch_turn(turn)` when the turn is `queued`. A resend with the same id returns the existing record and dispatches again when it is still `queued`. Atomic claiming guarantees a single execution, and `SessionBusyError` is raised when the session already has an active turn.
+2. `queued` turns wait for a slot in dispatch order. After claiming, a turn enters `running` and the business code returns a `TurnPlan`. Each gateway authorization renews the lease and accumulates usage for the actual calls. `session_input` reads each operation's description and input schema from the kernel registry according to `TurnPlan.tools`; an unregistered name settles the turn as `failed`. When Node executes a tool, it submits arguments through MCP `tools/call` using a read-only access token bound to that turn and workspace.
+3. The writer writes meta first and the first text segment immediately; later segments are batched at about 80 ms, and steps trigger a write. During a brief database outage, a separate thread keeps reading Node while the executor saves content and retries with backoff; the final batch and the settlement each retry for up to 10 minutes. Gateway authorization waits at most 45 seconds. The in-memory buffer is released when the process exits.
+4. Terminal states are `completed`, `stopped` or `failed`. The result commits in the same transaction as `TurnKind.save`. A user stop keeps the steps and text already written to storage and immediately aborts the model stream and child process in this process. A single execution is limited to 30 minutes. SIGTERM / SIGINT starts a shutdown window of about 5 seconds, in which the executor writes out existing content and settles the turn as failed.
+5. A process renews leases for queued and running turns every 5 seconds. When a lease goes 20 seconds without renewal, a subscriber waits at least 3 more seconds and checks again, and the hourly cleanup task also checks expired turns. A lost failure carries `lost=true`. The original executor can renew or submit a complete answer; when the user stops the turn or starts a new turn, the user's action takes precedence. At startup, a process file lock in the temporary directory identifies exited instances and directly settles their leftover turns.
+6. Terminal events are kept for 1 hour and turn records for 7 days. Permanently deleting the owning session or account cascades the cleanup.
 
-## HTTP 接口
+## HTTP endpoints
 
-- `GET /api/agent/turns/{id}/events?after=0` 用 SSE 依次推送活动状态、序号大于 after 的 `{seq,event}` 和终态 `{type:"settled",turn_id,status,lost,result}`。空闲 15 秒发送 ping。重连携带最后收到的序号。
-- `POST /api/agent/turns/{id}/stop` 返回 `{turn_id,status}`，重复调用取当前状态。查询和停止其他用户的回合均返回 404。
-- `POST /api/agent/turns/warm` 触发预热，返回 204。数据库恢复期间首次请求返回带 Retry-After 的 503，已连接的 SSE 等待恢复。
+- `GET /api/agent/turns/{id}/events?after=0` streams over SSE, in order: activity status, `{seq,event}` records with a sequence number greater than after, and the terminal `{type:"settled",turn_id,status,lost,result}`. It sends a ping after 15 seconds idle. Reconnecting clients pass the last sequence number received.
+- `POST /api/agent/turns/{id}/stop` returns `{turn_id,status}`; repeated calls return the current status. Looking up or stopping another user's turn returns 404.
+- `POST /api/agent/turns/warm` triggers warm-up and returns 204. During database recovery, the first request returns 503 with Retry-After, and connected SSE streams wait for recovery.
 
-## 设置与部署
+## Settings and deployment
 
-| 设置 | 默认值 | 用途 |
+| Setting | Default | Purpose |
 | --- | --- | --- |
-| `AGENT_TURN_BACKEND` | `inprocess` | API 后台线程派发。未知值报错。 |
-| `AGENT_MAX_PROCESSES` | `6` | 每个 API 进程的执行并发数，另有一个预热位。 |
-| `AGENT_RUNNER_NAME` | `api` | 同一临时目录内的 worker 共用稳定名称。各主机或独立容器使用各自的名称。 |
-| `AGENT_MCP_URL` | `http://127.0.0.1:8000/api/mcp` | 子进程可访问的 MCP 地址。 |
+| `AGENT_TURN_BACKEND` | `inprocess` | Dispatch from an API background thread. Unknown values raise an error. |
+| `AGENT_MAX_PROCESSES` | `6` | Execution concurrency per API process, plus one warm-up slot. |
+| `AGENT_RUNNER_NAME` | `api` | Workers in the same temporary directory share a stable name. Each host or standalone container uses its own name. |
+| `AGENT_MCP_URL` | `http://127.0.0.1:8000/api/mcp` | MCP URL reachable by child processes. |
 
 
-## 验证
+## Verification
 
-仓库根目录运行 `scripts/backend-test.sh -q tests/agent_sessions tests/gateway/test_agent_server.py` 和 `python3 scripts/check_docs.py`。测试覆盖 PostgreSQL、真实 Node CLI、回环网关、停止、恢复和 SSE 续读。
+From the repository root, run `scripts/backend-test.sh -q tests/agent_sessions tests/gateway/test_agent_server.py` and `python3 scripts/check_docs.py`. The tests cover PostgreSQL, the real Node CLI, the loopback gateway, stopping, recovery and resuming an SSE stream.

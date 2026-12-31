@@ -18,8 +18,8 @@ from typing import Protocol
 
 from fastapi import HTTPException
 
-from app.cheatsheet.sources import NoteText
 from app.gateway.errors import GatewayError
+from app.kernel.note_source import NoteText
 from app.learning import quiz_generation, quiz_judge
 from app.learning.chapters import Chapter, chapter_terms, note_chapters
 from app.learning.grading import Verdict, grade_closed

@@ -1,17 +1,17 @@
-name: Feature request
-description: Suggest an improvement to the single-user Docker edition.
+name: Feature request · 功能建议
+description: Suggest an improvement to the single-user Docker edition. 为单用户 Docker 版提出改进建议。
 body:
   - type: textarea
     id: problem
     attributes:
-      label: What are you trying to do?
-      description: Describe where you get stuck and any workaround you use.
+      label: What are you trying to do? · 你想完成什么？
+      description: Describe where you get stuck and any workaround you use. 写出卡在哪里，以及目前的替代做法。
     validations:
       required: true
   - type: textarea
     id: outcome
     attributes:
-      label: What would a successful outcome look like?
-      description: Give an example with fictional data.
+      label: What would a successful outcome look like? · 怎样算解决了？
+      description: Give an example with fictional data. 用虚构的数据举个例子。
     validations:
       required: true

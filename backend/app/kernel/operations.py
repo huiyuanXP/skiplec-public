@@ -75,6 +75,12 @@ class OperationCaller:
     staged_only: bool = False
     token_id: str | None = None
     writer_label: str | None = None
+    plugin_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.plugin_id:
+            object.__setattr__(self, "writer_type", "plugin")
+            object.__setattr__(self, "writer_id", self.plugin_id)
 
     @classmethod
     def session(cls, user: CurrentUser) -> OperationCaller:
@@ -141,6 +147,7 @@ class Operation:
     mode: str
     resolve: _Resolver
     handler: Callable[[Any, OperationCall], BaseModel]
+    plugin_only: bool = False
 
     def __post_init__(self) -> None:
         def require(valid: bool, message: str) -> None:
@@ -155,6 +162,7 @@ class Operation:
         require(isinstance(self.scope, str) and bool(re.fullmatch(r"[a-z_]+:[a-z]+", self.scope)), "invalid scope")
         require(self.side_effect in ("read", "write", "destructive"), "invalid side_effect")
         require(isinstance(self.idempotent, bool), "idempotent must be a bool")
+        require(isinstance(self.plugin_only, bool), "plugin_only must be a bool")
         require(self.undo in ("head", "trash", "void", "change", "none"), "invalid undo")
         require(self.side_effect != "read" or self.undo == "none", "read requires undo=none")
         require(self.mode in ("sync", "job"), "invalid mode")
@@ -184,9 +192,12 @@ def operation(
     undo: str,
     mode: str,
     resolve: _Resolver,
+    plugin_only: bool = False,
 ) -> Callable[[_Handler], _Handler]:
     def register(handler: _Handler) -> _Handler:
-        op = Operation(name, description, input, output, scope, side_effect, idempotent, undo, mode, resolve, handler)
+        op = Operation(
+            name, description, input, output, scope, side_effect, idempotent, undo, mode, resolve, handler, plugin_only
+        )
         if name in _registry:
             raise OperationDeclarationError(f"{name}: already registered")
         _registry[name] = op
@@ -211,6 +222,7 @@ def describe_operations() -> list[dict[str, Any]]:
             "scope": op.scope,
             "side_effect": op.side_effect,
             "idempotent": op.idempotent,
+            "plugin_only": op.plugin_only,
             "undo": op.undo,
             "mode": op.mode,
             "input_schema": op.input.model_json_schema(),
@@ -262,6 +274,8 @@ def _check(
         raise OperationError("job_required", 400, f"Use job.start to run {name}")
     if not caller.allows(op.scope):
         raise OperationError("forbidden", 403, f"Missing scope: {op.scope}")
+    if op.plugin_only and not caller.plugin_id:
+        raise OperationError("forbidden", 403, f"Only a plugin can call {name}")
     try:
         request = payload if isinstance(payload, op.input) else op.input.model_validate(dict(payload))
     except ValidationError as exc:

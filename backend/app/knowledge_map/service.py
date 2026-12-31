@@ -209,15 +209,8 @@ class KnowledgeMapService:
 
     @staticmethod
     def _sections(scan: _Scan) -> list[Section]:
-        """The headings that hold points, plus their ancestors, in document order."""
-        by_id = {heading.id: heading for heading in scan.headings}
+        """Return all headings except the note title in document order."""
         title_id = scan.title_heading.id if scan.title_heading else None
-        wanted: set[str] = set()
-        for counter in scan.counts.values():
-            for section_id in counter:
-                while section_id is not None and section_id != title_id and section_id not in wanted:
-                    wanted.add(section_id)
-                    section_id = by_id[section_id].parent_id
         return [
             Section(
                 id=heading.id,
@@ -226,7 +219,7 @@ class KnowledgeMapService:
                 parent_id=None if heading.parent_id == title_id else heading.parent_id,
             )
             for heading in scan.headings
-            if heading.id in wanted
+            if heading != scan.title_heading
         ]
 
     def _learned_earlier(

@@ -1,5 +1,7 @@
 # Release license checklist
 
+English · [简体中文](license-checklist.zh-CN.md)
+
 Review the exact release tree and both built outputs after each lock or asset change.
 **Met** means the stated evidence and notice cover the indicated use.
 **Action** means obtain evidence, replace the item or omit it from the release.

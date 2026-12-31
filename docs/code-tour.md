@@ -1,6 +1,8 @@
 # Code tour
 
-This tour shows where each part of Skiplec lives and how one request moves through the code. Module READMEs are written in Chinese, while code, identifiers and comments are in English, so browser translation is enough to read them. To run the app, start with [CONTRIBUTING.md](../CONTRIBUTING.md).
+English · [简体中文](code-tour.zh-CN.md)
+
+This tour shows where each part of Skiplec lives and how one request moves through the code. Every document has an English and a Chinese version; code, identifiers and comments are in English. To run the app, start with [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## The pieces
 
@@ -54,7 +56,7 @@ Both the API and the Celery workers send every model, speech and document-parse 
 ## From an uploaded slide deck to a note
 
 1. **Upload.** `frontend/components/NewNoteDialog.tsx` collects the PDF; `frontend/pages/HtmlNotes/noteCreationFlows.ts` uploads it through `frontend/services/api/documentParsingApi.ts` to `POST /api/file_parser/slides` in `backend/app/document_parsing/upload_routes.py`.
-2. **Queue parsing.** `upload_routes.py` stores the file, creates a task, and calls `dispatch_slides_task` in `backend/app/document_parsing/execution.py`, which sends the Celery job `process_slides` defined in `backend/app/document_parsing/celery_tasks.py`.
+2. **Queue parsing.** `upload_routes.py` creates a task, stores the file, and calls `dispatch_slides_task` in `backend/app/document_parsing/execution.py`, which sends the Celery job `process_slides` defined in `backend/app/document_parsing/celery_tasks.py`.
 3. **Render pages and describe them.** `process_slides_task` in `backend/app/document_parsing/slides_processor.py` calls `render_slide_pages` to turn each PDF page into `slides_img/page_NNN.png`, then `generate_picture_descriptions_for_folder` in `backend/app/document_parsing/sidenote_handler.py` describes the pages through `backend/app/note_generation/picture_agent.py` and the gateway.
 4. **Watch progress.** The browser polls task status in `frontend/pages/HtmlNotes/noteGenerationTaskPoller.ts`. When parsing completes, `noteCreationFlows.ts` starts the note stream through `frontend/pages/HtmlNotes/noteGenerationStreaming.ts`.
 5. **Outline.** `POST /api/file_parser/generate-note-stream` in `backend/app/document_parsing/note_routes.py` streams events from `generate_chaptered_note_stream_sse` in `backend/app/document_parsing/streaming.py`, which runs the `note.generate` recipe in `backend/app/note_generation/chaptered/recipe.py`. The outline step uses `backend/app/note_generation/chaptered/outline.py` with `backend/app/note_generation/poml_prompts/outline.poml` (or `backend/app/note_generation/poml_prompts/outline_agent.poml` for an external agent source) through the gateway. With outline review on, the stream ends with `outline_review`; the user edits in `frontend/pages/HtmlNotes/OutlineEditor.tsx`, and `submit_outline_review` in `note_routes.py` saves the edited outline.
@@ -66,7 +68,7 @@ Both the API and the Celery workers send every model, speech and document-parse 
 
 ### Change the interface
 
-Start in `frontend/pages/` for a screen and `frontend/components/` for a shared component. Colors, spacing and radii come from `frontend/styles/tokens.css`; layout and interaction rules are in [Design.md](../Design.md) (Chinese). Interface text lives in `frontend/public/locales/en/translation.json` and `frontend/public/locales/zh/translation.json`, so change both. Also update the tests next to the component (`*.test.tsx`).
+Start in `frontend/pages/` for a screen and `frontend/components/` for a shared component. Colors, spacing and radii come from `frontend/styles/tokens.css`; layout and interaction rules are in [Design.md](../Design.md). Interface text lives in `frontend/public/locales/en/translation.json` and `frontend/public/locales/zh/translation.json`, so change both. Also update the tests next to the component (`*.test.tsx`).
 
 Run `./scripts/ci.sh frontend`; for a quick loop, `scripts/heavy.sh npx vitest run frontend/<path>.test.tsx`, and `pnpm run test:workbench-smoke` for browser flows. Pick the exact command from [testing.md](testing.md).
 

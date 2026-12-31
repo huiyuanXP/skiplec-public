@@ -252,7 +252,8 @@ def test_killed_process_retry_resumes_from_saved_checkpoints(tmp_path):
         "from tests.note_generation.test_generation_recipe import _crash_on_second_chapter;"
         " import sys; _crash_on_second_chapter(sys.argv[1])"
     )
-    child = subprocess.run([sys.executable, "-c", code, folder], timeout=30, check=False)
+    # The child imports the whole app, 15 s on a busy machine; the limit only stops a hang.
+    child = subprocess.run([sys.executable, "-c", code, folder], timeout=120, check=False)
     assert child.returncode == -signal.SIGKILL
     assert (Path(folder) / "calls.log").read_text(encoding="utf-8").splitlines() == [
         "outline",

@@ -151,6 +151,7 @@ def test_descriptions_include_both_schemas_in_name_order():
                 key: fields[key]
                 for key in ("name", "description", "scope", "side_effect", "idempotent", "undo", "mode")
             },
+            "plugin_only": False,
             "input_schema": Request.model_json_schema(),
             "output_schema": Result.model_json_schema(),
         }
@@ -417,6 +418,32 @@ def test_writes_share_caller_and_undo_group_while_reads_leave_no_checkpoint(work
     undo_group(first.group_id)
     assert store.read_json(store.head(*key)) == old
     assert json.loads((Path(folder) / "slides_img" / "all_pages.json").read_text()) == old
+
+
+def test_plugin_only_operation_rejects_sessions_and_writes_as_the_plugin(workspace):
+    _, ws = workspace
+    caller = replace(CALLER, workspaces=frozenset({ws}))
+    plugin = replace(caller, plugin_id="ghost")
+    store = get_artifact_store()
+    key = (ws, "note.outline", "outline")
+    seen = {}
+
+    @operation(**dict(WRITE, name="sample.plugin", plugin_only=True, input=WorkspaceRequest))
+    def save(request, call):
+        seen["write"] = call.write
+        store.put_text(*key, "plugin content")
+        return Result(value=request.value)
+
+    with pytest.raises(OperationError) as denied:
+        execute_operation("sample.plugin", {"workspace": ws, "value": 1}, caller)
+    assert (denied.value.code, denied.value.status_code) == ("forbidden", 403)
+    assert denied.value.detail == "Only a plugin can call sample.plugin"
+    assert store.head(*key) is None
+
+    execute_operation("sample.plugin", {"workspace": ws, "value": 1}, plugin)
+    assert (seen["write"].writer_type, seen["write"].writer_id) == ("plugin", "ghost")
+    (checkpoint,) = store.list_workspace_checkpoints(ws)
+    assert (checkpoint.writer_type, checkpoint.writer_id) == ("plugin", "ghost")
 
 
 @pytest.mark.parametrize("job", [True, False])

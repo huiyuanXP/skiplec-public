@@ -42,6 +42,7 @@ from app.kernel.trash_registry import (
 from app.notes.trash_kinds import register_builtin_trash_kinds
 from app.persistence import task_jobs
 from app.persistence.locking import active_transaction
+from app.persistence.plugin_documents import release_links
 from app.persistence.sql_transaction import SqlTransaction
 from app.persistence.task_jobs import ACTIVE_STATUS_VALUES
 
@@ -509,9 +510,13 @@ class TrashStore:
         if kind in ("note", "study_branch"):
             raise ValueError(f"{kind} is purged through its own lifecycle")
         with _transaction() as transaction:
-            return bool(
+            deleted = bool(
                 transaction.query(_container_sql(kind, "delete"), {"id": item_id, "clerk_user_id": clerk_user_id})
             )
+            if deleted and kind in ("knowledge_point", "course"):
+                target_type = "point" if kind == "knowledge_point" else "course"
+                release_links(transaction, clerk_user_id, target_type, item_id)
+            return deleted
 
 
 def get_trash_store() -> TrashStore:

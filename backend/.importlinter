@@ -1,0 +1,52 @@
+[importlinter]
+root_package = app
+include_external_packages = True
+
+[importlinter:contract:kernel-no-plugin-packages]
+name = Kernel does not import the first-party plugin packages
+type = forbidden
+source_modules =
+    app.kernel
+forbidden_modules =
+    app.vibe_study
+    app.cheatsheet
+allow_indirect_imports = True
+
+[importlinter:contract:app-no-plugins-package]
+name = App does not import the plugins package
+type = forbidden
+source_modules =
+    app
+forbidden_modules =
+    plugins
+
+[importlinter:contract:cheatsheet-protected]
+name = Cheat sheet is used only by itself
+type = protected
+protected_modules =
+    app.cheatsheet
+allowed_importers =
+# Removed by #183
+ignored_imports =
+    app.document_parsing.celery_tasks -> app.cheatsheet.job
+    app.knowledge_map.relation_job -> app.cheatsheet.service
+    app.knowledge_map.relation_routes -> app.cheatsheet.service
+    app.knowledge_map.relation_tasks -> app.cheatsheet.service
+    app.main -> app.cheatsheet.routes
+    app.notes.trash -> app.cheatsheet.artifacts
+unmatched_ignored_imports_alerting = error
+
+[importlinter:contract:vibe-study-protected]
+name = Vibe Study is used only by itself
+type = protected
+protected_modules =
+    app.vibe_study
+allowed_importers =
+# Removed by #184
+ignored_imports =
+    app.notes.note_cleanup -> app.vibe_study.branches
+    app.notes.trash -> app.vibe_study.artifacts
+    app.notes.trash -> app.vibe_study.branches
+    app.notes.trash -> app.vibe_study.deleted_explanations
+    app.main -> app.vibe_study.routes
+unmatched_ignored_imports_alerting = error

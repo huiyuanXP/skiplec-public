@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 
+from app.kernel.artifacts import FileArtifactError
 from app.notes import trash
 from app.notes.trash_store import _transaction
 from app.vibe_study import migrate_deleted_explanations as migration
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts
+from app.vibe_study.artifacts import VibeArtifacts
 
 NOTE = "# Quantum\n\nThe needle sentence about entanglement.\n"
 SVG = "<svg viewBox='0 0 10 10'></svg>"
@@ -137,7 +138,7 @@ def test_migration_reports_a_failure_and_keeps_the_old_marker(learner, monkeypat
     _old_marker(learner.clerk_user_id, "task-one", "Quantum", days=2)
 
     def fail(self, delete_id, document):
-        raise ArtifactError("storage down")
+        raise FileArtifactError("storage down")
 
     monkeypatch.setattr(VibeArtifacts, "write_deleted_explanation", fail)
     assert migration.main(["--username", learner.username, "--apply"]) == 1

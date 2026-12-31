@@ -33,6 +33,7 @@ from app.learning.relations import (
 from app.learning.source_match import normalize_key
 from app.learning.store import EVIDENCE_LIMIT, Unset
 from app.learning.suggestion_store import Transaction
+from app.persistence.plugin_documents import follow_merge, undo_merge
 from app.shared.prerequisite_graph import PrerequisiteError, validate_prerequisites
 
 _RETAINED = f"deleted_at > CURRENT_TIMESTAMP - INTERVAL '{RETENTION_DAYS} days'"
@@ -261,6 +262,7 @@ def record_merge(
     )
     if not rows:
         raise LookupError("The knowledge points to merge were not found")
+    follow_merge(tx, user, source_id, target_id)
     return change_id
 
 
@@ -1004,6 +1006,7 @@ class PointChangeStore:
         self._restore_target_fields(tx, user, change_id, source_id, target_id)
         self._restore_scans(tx, user, change_id, source_id, target_id)
         self._restore_mastery(tx, user, change_id, source_id, target_id)
+        undo_merge(tx, user, source_id, target_id)
         tx.execute(_DELETE_CHANGE, {"owner": user, "change_id": change_id})
         return UndoResult("merge", None, [source_id, target_id], [], [])
 

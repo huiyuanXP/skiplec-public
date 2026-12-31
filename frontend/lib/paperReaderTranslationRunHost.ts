@@ -1,13 +1,20 @@
 import {
+  endPaperReaderBlockQueue,
   endPaperReaderTranslationRun,
+  hasPaperReaderBlockQueue,
+  isPaperReaderTranslationRunShared,
+  listPaperReaderBlockQueuePages,
+  markPaperReaderBlockQueue,
+  newRunId,
   readPaperReaderTranslationRun,
+  subscribePaperReaderBlockQueues,
   subscribePaperReaderTranslationRun,
   updatePaperReaderTranslationRunFailures,
   writePaperReaderTranslationRun,
   type PaperReaderTranslationRun,
   type PaperReaderTranslationRunLock,
 } from './paperReaderTranslationRun'
-import { paperReaderTranslationRunner } from './paperReaderTranslationRunner'
+import { paperReaderTranslationRunner, type PaperReaderTranslationRunnerSnapshot } from './paperReaderTranslationRunner'
 
 export interface HeldPaperReaderTranslationRun {
   readonly runId: string
@@ -31,12 +38,63 @@ type HostListener = (run: PaperReaderTranslationRun | null) => void
 
 const hosts = new Map<string, RunHost>()
 const listeners = new Map<string, Set<HostListener>>()
+const pageId = newRunId()
+const queuedDocuments = new Set<string>()
+const previousResults = new Map<string, Pick<PaperReaderTranslationRunnerSnapshot, 'blockFailures' | 'translations'>>()
 
 function failureSignature(failures: PaperReaderTranslationRun['failures']): string {
   return Object.entries(failures)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([blockId, failure]) => `${blockId}:${JSON.stringify(failure)}`)
     .join('|')
+}
+
+paperReaderTranslationRunner.subscribe(({ documentId, isTranslatingBlocks, blockFailures, translations }) => {
+  if (!documentId || !isPaperReaderTranslationRunShared()) return
+  if (isTranslatingBlocks && !queuedDocuments.has(documentId)) {
+    if (markPaperReaderBlockQueue(documentId, pageId)) queuedDocuments.add(documentId)
+  } else if (!isTranslatingBlocks && queuedDocuments.delete(documentId)) {
+    endPaperReaderBlockQueue(documentId, pageId)
+  }
+
+  const previous = previousResults.get(documentId)
+  previousResults.set(documentId, { blockFailures, translations })
+  if (hosts.get(documentId)?.started) return
+
+  // Starting a full-text run asks to retry earlier failures, so only fresh failures can block dispatch.
+  const newFailures = Object.entries(blockFailures).filter(
+    ([id, failure]) => failure !== previous?.blockFailures[id] && !translations[id]?.trim(),
+  )
+  if (newFailures.length === 0 && translations === previous?.translations) return
+  const run = readPaperReaderTranslationRun(documentId)
+  if (!run) return
+  const failures = Object.fromEntries([
+    ...Object.entries(run.failures).filter(([id]) => !translations[id]?.trim()),
+    ...newFailures,
+  ])
+  if (failureSignature(failures) !== failureSignature(run.failures)) {
+    updatePaperReaderTranslationRunFailures(documentId, run.runId, failures)
+  }
+})
+
+// A missing key of our own means another page pressed Stop.
+subscribePaperReaderBlockQueues(() => {
+  for (const documentId of queuedDocuments) {
+    if (hasPaperReaderBlockQueue(documentId, pageId)) continue
+    queuedDocuments.delete(documentId)
+    paperReaderTranslationRunner.stop(documentId)
+  }
+})
+
+function clearPageQueues(): void {
+  for (const documentId of queuedDocuments) endPaperReaderBlockQueue(documentId, pageId)
+  queuedDocuments.clear()
+}
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', clearPageQueues)
+
+export function isPaperReaderBlockQueueActiveElsewhere(documentId: string): boolean {
+  return listPaperReaderBlockQueuePages(documentId).some((id) => id !== pageId)
 }
 
 export function getHeldPaperReaderTranslationRun(documentId: string): PaperReaderTranslationRun | null {
@@ -121,6 +179,13 @@ export function stopPaperReaderTranslationRun(documentId: string, runId?: string
   endPaperReaderTranslationRun(documentId, runId)
 }
 
+/** Stops the full-text run and every page's requested blocks for this paper. */
+export function stopAllPaperReaderTranslation(documentId: string): void {
+  stopPaperReaderTranslationRun(documentId)
+  for (const id of listPaperReaderBlockQueuePages(documentId)) endPaperReaderBlockQueue(documentId, id)
+  paperReaderTranslationRunner.stop(documentId)
+}
+
 /** Keeps a run's record, dispatch lock and failure list in step with its runner after the page closes. */
 export function holdPaperReaderTranslationRun(
   documentId: string,
@@ -150,6 +215,7 @@ export function holdPaperReaderTranslationRun(
         host.source = { model: current.model, provider: current.provider }
         paperReaderTranslationRunner.updateExecutionConfig(documentId, host.source)
       }
+      if (host.started) paperReaderTranslationRunner.adoptFailures(documentId, current.failures)
       notifyHost(documentId)
       return
     }
@@ -186,4 +252,6 @@ export function holdPaperReaderTranslationRun(
 export function resetPaperReaderTranslationRunHostForTest(): void {
   for (const host of [...hosts.values()]) finishHost(host, false)
   listeners.clear()
+  clearPageQueues()
+  previousResults.clear()
 }

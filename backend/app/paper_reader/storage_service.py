@@ -24,7 +24,7 @@ from app.kernel.projection_locks import folder_projection_lock
 from app.notes.export_routes import _extract_mineru_layout
 from app.notes.note_helpers import _get_task_lock
 from app.notes.trash_store import get_trash_store
-from app.persistence.locking import named_lock, retry_on_named_lock_timeout
+from app.persistence.locking import dedicated_lock_engine, named_lock, retry_on_named_lock_timeout
 from app.shared import document_ownership as _document_ownership
 from app.shared.document_ownership import (
     PAPER_READER_DIR_NAME,
@@ -111,7 +111,11 @@ def placement_from_metadata(metadata: dict[str, Any]) -> PaperPlacement:
 @contextmanager
 def locked_paper_parse(username: str, document_id: str) -> Iterator[None]:
     """Serialize paper parse queueing, artifact saving and deletion for one paper."""
-    with _get_task_lock(username, f"parse:{document_id}"), named_lock(f"paper-parse:{username}:{document_id}"):
+    # Artifact and task writes inside the lock still need connections from the application pool.
+    with (
+        _get_task_lock(username, f"parse:{document_id}"),
+        named_lock(f"paper-parse:{username}:{document_id}", bind=dedicated_lock_engine()),
+    ):
         yield
 
 

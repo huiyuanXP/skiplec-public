@@ -1,13 +1,20 @@
 """Comprehensive tests for streaming note generation in file_parser API."""
 
 import json
+import threading
 from unittest.mock import ANY, Mock, patch
+from uuid import uuid4
 
 import pytest
+from sqlmodel import Session
 
+from app.core.db import engine
+from app.core.db_models import TaskJob
+from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.gateway.errors import InsufficientBalanceError
 from app.kernel import recipe_runner
 from app.notes.generated_notes import GeneratedSave
+from tests.conftest import UNIFIED_TEST_USER_CLERK_ID
 
 pytestmark = pytest.mark.usefixtures("configured_platform_provider")
 
@@ -920,55 +927,116 @@ class TestRegenerateChapterStreamSSE:
         ):
             yield {"regen": regen, "outline": outline, "chapter": chapter}
 
-    def _run(self, deps):
+    @pytest.fixture
+    def created(self):
+        ids: list[str] = []
+        yield ids
+        with Session(engine) as session:
+            for task_id in ids:
+                job = session.get(TaskJob, task_id)
+                if job:
+                    session.delete(job)
+            session.commit()
+
+    def _stream(self, deps, task_id):
         from app.document_parsing import streaming
 
-        messages = list(streaming.regenerate_chapter_stream_sse(
-            task_folder="/test/folder", outline=deps["outline"], chapter=deps["chapter"], model="claude-opus-5-5",
-            language="English", provider="custom", clerk_user_id="user-123",
-        ))
+        return streaming.regenerate_chapter_stream_sse(
+            task_folder="/test/folder",
+            outline=deps["outline"],
+            chapter=deps["chapter"],
+            model="claude-opus-5-5",
+            language="English",
+            provider="custom",
+            clerk_user_id=UNIFIED_TEST_USER_CLERK_ID,
+            task_id=task_id,
+        )
+
+    def _run(self, deps, created, task_id):
+        created.append(task_id)
+        messages = list(self._stream(deps, task_id))
         return [json.loads(m.removeprefix("data: ")) for m in messages if m.startswith("data: ")]
 
-    def test_relays_chapter_events_then_done_with_the_section(self, deps):
+    def test_relays_chapter_events_then_done_with_the_section(self, deps, created):
+        task_id = str(uuid4())
+        running: dict = {}
+
         def fake(task_folder, outline, chapter, model, **kwargs):
+            task = task_manager.get_task(kwargs["task_id"])
+            running.update(
+                status=task.status,
+                type=task.type,
+                short_id=task.short_id,
+                step=task.result["workflow"]["step"],
+            )
             for event in self.CHAPTER_EVENTS:
                 kwargs["on_event"](event)
             return Mock(markdown="## Graphs\n\nnew")
 
         deps["regen"].side_effect = fake
-        events = self._run(deps)
+        events = self._run(deps, created, task_id)
 
-        assert events[0] == {"type": "start", "chapter_id": 2, "title": "Graphs", "max_chars": 900}
+        assert events[0] == {
+            "type": "start",
+            "task_id": task_id,
+            "chapter_id": 2,
+            "title": "Graphs",
+            "max_chars": 900,
+        }
         assert events[1:-1] == self.CHAPTER_EVENTS
         assert events[-1] == {"type": "done", "chapter_id": 2, "title": "Graphs", "markdown": "## Graphs\n\nnew"}
         kwargs = deps["regen"].call_args.kwargs
-        assert (kwargs["provider"], kwargs["clerk_user_id"], kwargs["language"]) == ("openai", "user-123", "English")
+        assert kwargs["task_id"] == task_id
+        assert (kwargs["provider"], kwargs["clerk_user_id"], kwargs["language"]) == (
+            "openai",
+            UNIFIED_TEST_USER_CLERK_ID,
+            "English",
+        )
+        assert running == {
+            "status": TaskStatus.PROCESSING,
+            "type": TaskType.NOTE_STEP.value,
+            "short_id": "folder",
+            "step": "ch_02",
+        }
+        task = task_manager.get_task(task_id)
+        assert task.status == TaskStatus.COMPLETED
+        assert task.short_id == "folder"
+        assert task.result["workflow"]["step"] == "ch_02"
 
-    def test_failed_chapter_is_an_error_event_that_keeps_the_chapter(self, deps):
+    def test_failed_chapter_is_an_error_event_that_keeps_the_chapter(self, deps, created):
         from app.note_generation.chaptered.regenerate import ChapterRegenerationFailed
+
+        task_id = str(uuid4())
 
         def failing(task_folder, outline, chapter, model, **kwargs):
             kwargs["on_event"](self.CHAPTER_EVENTS[0])
             raise ChapterRegenerationFailed("401 Unauthorized")
 
         deps["regen"].side_effect = failing
-        events = self._run(deps)
+        events = self._run(deps, created, task_id)
 
         assert [e["type"] for e in events] == ["start", "chapter_text", "error"]
         assert "unchanged" in events[-1]["message"]
+        task = task_manager.get_task(task_id)
+        assert task.status == TaskStatus.FAILED
+        assert task.error_message == events[-1]["message"]
 
-    def test_a_refused_model_call_is_an_error_event_with_the_balance_reason(self, deps):
-        deps["regen"].side_effect = InsufficientBalanceError("Insufficient token balance for this request")
+    def test_a_refused_model_call_is_an_error_event_with_the_balance_reason(self, deps, created):
+        task_id = str(uuid4())
+        message = "Insufficient token balance for this request"
+        deps["regen"].side_effect = InsufficientBalanceError(message)
 
-        events = self._run(deps)
+        events = self._run(deps, created, task_id)
 
-        assert events[-1] == {"type": "error", "message": "Insufficient token balance for this request"}
+        assert events[-1] == {"type": "error", "message": message}
+        task = task_manager.get_task(task_id)
+        assert task.status == TaskStatus.FAILED and task.error_message == message
 
-    def test_closing_the_stream_cancels_the_chapter_agent(self, deps):
-        import threading
-
+    def test_closing_the_stream_cancels_the_chapter_agent(self, deps, created):
         from app.note_generation.chaptered.writer import GenerationCancelled
 
+        task_id = str(uuid4())
+        created.append(task_id)
         resumed, finished = threading.Event(), threading.Event()
         outcome: list = []
 
@@ -984,15 +1052,53 @@ class TestRegenerateChapterStreamSSE:
                 finished.set()
 
         deps["regen"].side_effect = slow
-        from app.document_parsing import streaming
-
-        stream = streaming.regenerate_chapter_stream_sse(
-            task_folder="/test/folder", outline=deps["outline"], chapter=deps["chapter"], model="m",
-            language="English", provider="custom", clerk_user_id="user-123",
-        )
+        stream = self._stream(deps, task_id)
         assert '"start"' in next(stream)
         assert '"chapter_text"' in next(stream)
         stream.close()
         resumed.set()
         assert finished.wait(5)
         assert len(outcome) == 1
+        assert task_manager.get_task(task_id).status == TaskStatus.CANCELLED
+
+    def test_closing_before_iteration_creates_no_task(self, deps, created):
+        task_id = str(uuid4())
+        created.append(task_id)
+
+        stream = self._stream(deps, task_id)
+        stream.close()
+
+        assert task_manager.get_task(task_id) is None
+
+    def test_cancelling_the_task_stops_the_chapter_rewrite(self, deps, created):
+        from app.note_generation.chaptered.writer import GenerationCancelled
+
+        task_id = str(uuid4())
+        created.append(task_id)
+        ready, release = threading.Event(), threading.Event()
+        observed: list[bool] = []
+
+        def slow(task_folder, outline, chapter, model, **kwargs):
+            should_cancel = kwargs["should_cancel"]
+            observed.append(should_cancel())
+            kwargs["on_event"](self.CHAPTER_EVENTS[0])
+            ready.set()
+            assert release.wait(5)
+            observed.append(should_cancel())
+            raise GenerationCancelled("chapter rewrite cancelled")
+
+        deps["regen"].side_effect = slow
+        stream = self._stream(deps, task_id)
+        assert '"start"' in next(stream)
+        assert '"chapter_text"' in next(stream)
+        assert ready.wait(5)
+        assert task_manager.update_task_status(task_id, TaskStatus.CANCELLED)
+        release.set()
+        rest = list(stream)
+
+        assert observed == [False, True]
+        assert json.loads(rest[-1].removeprefix("data: ")) == {
+            "type": "error",
+            "message": "Task was deleted or cancelled",
+        }
+        assert task_manager.get_task(task_id).status == TaskStatus.CANCELLED

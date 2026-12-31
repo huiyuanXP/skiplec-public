@@ -238,16 +238,6 @@ function artifactResponse({ path: pathname, method, request, url }) {
   if (pathname === '/api/settings/model-defaults' && method === 'GET') {
     return workbenchResponse(note, { path: pathname, method, request, url })
   }
-  if (pathname === '/api/paper_reader/settings/translation-options') {
-    if (method === 'GET' || method === 'PUT') {
-      return json({
-        translate_tables: true,
-        translate_mineru_non_translatable_text: true,
-        table_skip_word_threshold: 3,
-        force_translate_table_header_edges: true,
-      })
-    }
-  }
   if (pathname === `/api/paper_reader/task/${paperTaskId}/translations` && method === 'GET') {
     return json({
       task_id: paperTaskId,

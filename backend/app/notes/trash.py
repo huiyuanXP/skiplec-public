@@ -46,6 +46,7 @@ from app.auth.dependencies import CurrentUser, get_current_user
 from app.core.config import settings
 from app.core.errors import capture_error
 from app.document_parsing.task_service import TaskType
+from app.kernel.artifacts import FileArtifactError
 from app.kernel.history_usage import StoredFiles
 from app.kernel.retention import RETENTION_DAYS
 from app.kernel.trash_registry import (
@@ -55,7 +56,7 @@ from app.kernel.trash_registry import (
     trash_kind_names,
 )
 from app.learning.explanations import PointExplanations
-from app.notes import search_index
+from app.notes import search_index, trash_store
 from app.notes.note_cleanup import purge_note
 from app.notes.note_helpers import NoteItem, _find_note_md_file, _is_note_file
 from app.notes.trash_kinds import register_builtin_trash_kinds
@@ -65,6 +66,7 @@ from app.notes.trash_store import (
     TrashSnapshot,
     get_trash_store,
 )
+from app.persistence.plugin_documents import claimed_ids, release_links
 from app.shared.document_ownership import paper_document_ids
 from app.shared.logger import get_logger
 from app.shared.path_helper import UniversalFileHandler
@@ -73,7 +75,6 @@ from app.vibe_study import deleted_explanations
 from app.vibe_study.artifacts import (
     DELETED_EXPLANATION_ID,
     TASK_ID,
-    ArtifactError,
     TreeScope,
     VibeArtifacts,
 )
@@ -210,7 +211,7 @@ def restore(current_user: CurrentUser, kind: Kind, item_id: str, name: str | Non
     if kind == "explanation":
         try:
             return deleted_explanations.restore(current_user.username, current_user.clerk_user_id, item_id)
-        except ArtifactError as exc:
+        except FileArtifactError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
     if kind == "translation":
         from app.llm.translation_errors import TranslationError
@@ -220,7 +221,15 @@ def restore(current_user: CurrentUser, kind: Kind, item_id: str, name: str | Non
             return restore_translations(current_user.clerk_user_id, current_user.username, item_id)
         except TranslationError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if not get_trash_store().restore(current_user.clerk_user_id, kind, item_id):
+    store = get_trash_store()
+    if kind == "plugin_document":
+        from app.kernel.plugin_documents import restorable
+
+        if not store.is_trashed(current_user.clerk_user_id, kind, item_id):
+            return False
+        if not restorable(current_user.clerk_user_id, item_id):
+            raise HTTPException(status_code=409, detail="Restore a linked note, knowledge point or course first")
+    if not store.restore(current_user.clerk_user_id, kind, item_id):
         return False
     if kind == "note":
         # The tombstone written at deletion would keep the note out of search; mark it for re-indexing.
@@ -309,7 +318,7 @@ def _delete_artifact_files(owner: str, clerk_user_id: str, kind: Kind, item_id: 
     """Remove the files of one claimed artifact; False when a concurrent save cleared its marker.
 
     The marker is rechecked under the artifact lock so a save that replaced the trashed content
-    keeps its new file. Raises `ArtifactError` so the purge retries failed deletions.
+    keeps its new file. Raises `FileArtifactError` so the purge retries failed deletions.
     """
     store = get_trash_store()
     if kind == "cheatsheet":
@@ -318,7 +327,7 @@ def _delete_artifact_files(owner: str, clerk_user_id: str, kind: Kind, item_id: 
         if not store.is_trashed(clerk_user_id, kind, item_id):
             return False
         if not SheetArtifacts(owner).remove(item_id):
-            raise ArtifactError("Failed to delete the cheat sheet")
+            raise FileArtifactError("Failed to delete the cheat sheet")
         return True
     raise ValueError(f"Unsupported artifact kind: {kind}")
 
@@ -354,6 +363,38 @@ def _purge_note(username: str | None, clerk_user_id: str, item_id: str) -> bool:
     return store.forget_note(clerk_user_id, item_id)
 
 
+def _purge_plugin_document(username: str | None, clerk_user_id: str, item_id: str) -> bool:
+    from app.kernel.plugin_documents import purge
+
+    store = get_trash_store()
+    if not store.claim_item(clerk_user_id, "plugin_document", item_id):
+        return False
+    if not purge(_resolve_owner(username, clerk_user_id), clerk_user_id, item_id):
+        return False
+    return store.delete_container(clerk_user_id, "plugin_document", item_id)
+
+
+def _purge_released_documents(username: str | None, clerk_user_id: str) -> int:
+    with trash_store._transaction() as tx:
+        document_ids = claimed_ids(tx, clerk_user_id)
+    purged = 0
+    for document_id in document_ids:
+        try:
+            if _purge_plugin_document(username, clerk_user_id, document_id):
+                purged += 1
+        except Exception:
+            logger.exception(
+                "Released plugin document stays claimed for the next purge",
+                extra={
+                    "event_domain": "trash",
+                    "event_action": "purge",
+                    "event_outcome": "failure",
+                    "fields": {"kind": "plugin_document", "item_id": document_id},
+                },
+            )
+    return purged
+
+
 def _purge_conversation(username: str | None, clerk_user_id: str, item_id: str) -> bool:
     store = get_trash_store()
     owner = _resolve_owner(username, clerk_user_id)
@@ -383,7 +424,10 @@ def _purge_paper_folder(username: str | None, clerk_user_id: str, item_id: str) 
 
 
 def _purge_course(username: str | None, clerk_user_id: str, item_id: str) -> bool:
-    return _purge_container_row(username, clerk_user_id, "course", item_id)
+    if not _purge_container_row(username, clerk_user_id, "course", item_id):
+        return False
+    _purge_released_documents(username, clerk_user_id)
+    return True
 
 
 def _purge_knowledge_relation(username: str | None, clerk_user_id: str, item_id: str) -> bool:
@@ -405,6 +449,9 @@ def _purge_knowledge_merge(username: str | None, clerk_user_id: str, item_id: st
     source_id, key, _ = source
     keys = get_knowledge_store().list_explanation_keys(clerk_user_id)
     if source_id not in keys:
+        with trash_store._transaction() as tx:
+            release_links(tx, clerk_user_id, "point", source_id)
+        _purge_released_documents(owner, clerk_user_id)
         VibeArtifacts(owner).delete_trees([source_id])
     if key and key not in keys.values():
         try:
@@ -466,6 +513,7 @@ def _purge_knowledge_point(username: str | None, clerk_user_id: str, item_id: st
     # revived is no longer the claimed item and keeps its study tree.
     if not store.delete_container(clerk_user_id, "knowledge_point", item_id):
         return False
+    _purge_released_documents(owner, clerk_user_id)
     VibeArtifacts(owner).delete_trees([item_id])
     try:
         if key is not None:
@@ -493,7 +541,7 @@ def _purge_material(username: str | None, clerk_user_id: str, item_id: str) -> b
     from app.notes import source_materials
 
     if not source_materials.purge_material(owner, item_id):
-        raise ArtifactError("Failed to delete the source material")
+        raise FileArtifactError("Failed to delete the source material")
     return store.delete_container(clerk_user_id, "material", item_id)
 
 
@@ -511,6 +559,7 @@ def register_builtin_trash_purges() -> None:
     register_builtin_trash_kinds()
     register_trash_purge("study_branch", _purge_study_branch)
     register_trash_purge("note", _purge_note)
+    register_trash_purge("plugin_document", _purge_plugin_document)
     register_trash_purge("conversation", _purge_conversation)
     register_trash_purge("folder", _purge_folder)
     register_trash_purge("paper_folder", _purge_paper_folder)
@@ -540,9 +589,7 @@ def _safe_segment(value: str) -> bool:
 
 
 def _study_branch_files(stored: StoredFiles, owner: str, clerk_user_id: str, item_id: str) -> dict[str, int]:
-    from app.notes.trash_store import _transaction
-
-    with _transaction() as transaction:
+    with trash_store._transaction() as transaction:
         rows = transaction.query(
             """SELECT task_id, CAST(point_id AS text) AS point_id, node_id
             FROM study_branch_trash
@@ -625,8 +672,26 @@ def item_files(
     """Files and portions of files attributable to one trash entry."""
     if not _safe_segment(item_id):
         raise ValueError(f"Invalid trash item id: {item_id!r}")
-    if kind in ("folder", "paper_folder", "course", "knowledge_relation", "endpoint"):
+    if kind in ("folder", "paper_folder", "knowledge_relation", "endpoint"):
         return {}
+    if kind in ("note", "knowledge_point", "course", "plugin_document"):
+        from app.kernel.plugin_documents import trash_files
+
+        files = trash_files(stored, username, clerk_user_id, kind, item_id)
+        if kind == "knowledge_point":
+            files.update(stored.file(VibeArtifacts(username)._tree_path(item_id, "point")))
+            key = _explanation_key(clerk_user_id, item_id)
+            if key:
+                files.update(stored.file(PointExplanations(username).path(key)))
+        if kind == "note":
+            files.update(stored.tree(resolve_user_task_folder(username, item_id)))
+            if TASK_ID.fullmatch(item_id):
+                artifacts = VibeArtifacts(username)
+                files.update(stored.file(artifacts._path("explanations", item_id, TASK_ID)))
+                files.update(stored.file(artifacts._path("retells", item_id, TASK_ID)))
+                files.update(stored.file(artifacts._tree_path(item_id, "note")))
+            files.update(_attachment_files(stored, clerk_user_id, username, kind, item_id))
+        return files
     if kind == "cheatsheet":
         from app.cheatsheet.artifacts import SheetArtifacts
 
@@ -640,12 +705,6 @@ def item_files(
         from app.notes.source_materials import _trash_item_dir
 
         return stored.tree(_trash_item_dir(username, item_id))
-    if kind == "knowledge_point":
-        files = stored.file(VibeArtifacts(username)._tree_path(item_id, "point"))
-        key = _explanation_key(clerk_user_id, item_id)
-        if key:
-            files.update(stored.file(PointExplanations(username).path(key)))
-        return files
     if kind == "knowledge_merge":
         from app.learning.knowledge_backend import get_change_store, get_knowledge_store
 
@@ -659,15 +718,6 @@ def item_files(
             files.update(stored.file(VibeArtifacts(username)._tree_path(source_id, "point")))
         if key and key not in keys.values():
             files.update(stored.file(PointExplanations(username).path(key)))
-        return files
-    if kind == "note":
-        files = stored.tree(resolve_user_task_folder(username, item_id))
-        if TASK_ID.fullmatch(item_id):
-            artifacts = VibeArtifacts(username)
-            files.update(stored.file(artifacts._path("explanations", item_id, TASK_ID)))
-            files.update(stored.file(artifacts._path("retells", item_id, TASK_ID)))
-            files.update(stored.file(artifacts._tree_path(item_id, "note")))
-        files.update(_attachment_files(stored, clerk_user_id, username, kind, item_id))
         return files
     if kind == "paper":
         from app.paper_reader.trash_service import paper_trash_files

@@ -11,8 +11,8 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
-from app.cheatsheet.sources import NoteText, UserNoteSource
 from app.kernel import operations as ops
+from app.kernel.note_source import NoteText, UserNoteSource
 from app.learning import knowledge_backend
 from app.learning.explanations import (
     ExplanationResponse,

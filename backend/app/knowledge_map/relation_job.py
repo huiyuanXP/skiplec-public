@@ -18,7 +18,6 @@ from typing import Any
 
 from app.auth.dependencies import CurrentUser
 from app.cheatsheet.service import Scope, ScopeNotFoundError, ScopeType
-from app.cheatsheet.sources import NoteText
 from app.core.errors import capture_error
 from app.document_parsing.helpers import get_username_by_clerk_id
 from app.document_parsing.task_service import TERMINAL_STATUSES, TaskStatus, TaskType, task_manager
@@ -26,6 +25,7 @@ from app.gateway.billing import CallAttribution
 from app.gateway.capabilities import Capability
 from app.gateway.errors import AgentProviderError, GatewayError, GatewayNotFoundError, UpstreamTimeoutError
 from app.gateway.service import get_chat_service
+from app.kernel.note_source import NoteText
 from app.knowledge_map.relation_search import (
     REPLY_SCHEMA,
     ReplyFormatError,

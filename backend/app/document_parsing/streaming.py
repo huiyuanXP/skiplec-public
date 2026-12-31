@@ -25,7 +25,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from app.core.errors import capture_error
-from app.document_parsing.task_service import TERMINAL_STATUSES, TaskStatus, task_manager
+from app.document_parsing.task_service import TERMINAL_STATUSES, TaskStatus, TaskType, task_manager
 from app.gateway.capabilities import Capability
 from app.gateway.errors import (
     AgentProviderError,
@@ -1305,21 +1305,43 @@ def regenerate_chapter_stream_sse(
     model: str,
     language: str,
     provider: str,
-    clerk_user_id: str | None = None,
+    clerk_user_id: str,
     cancelled: threading.Event | None = None,
+    *,
+    task_id: str,
 ) -> Generator[str, None, None]:
-    """SSE generator for one chapter (``chaptered.regenerate.regenerate_chapter``); ``note.md`` is left to the editor.
+    """Create a note step on first iteration and attribute the chapter rewrite to it.
 
-    Events, in order: ``start`` (``chapter_id``, ``title``, ``max_chars``); ``chapter_text`` snapshots; ``chapter_done``; ``done`` with
-    ``chapter_id``, ``title`` and the section ``markdown``. ``error`` ends the stream at any point. Heartbeat
-    comments (``: ping``) keep idle connections open; closing the stream or setting ``cancelled`` stops
-    the run and keeps the previous chapter.
+    ``start`` identifies the task and chapter. Heartbeats keep the stream open between
+    ``chapter_text`` snapshots, ``chapter_done`` and the final ``done`` with the section Markdown.
+    Failures end with ``error``. Closing the stream or cancelling the task stops the rewrite.
+    The editor owns the replacement in ``note.md``.
     """
     cancelled = cancelled or threading.Event()
 
     try:
+        short_id = os.path.basename(task_folder)
+        step = f"ch_{chapter.id:02d}"
+        params = {"chapter_id": chapter.id, "model": model, "provider": provider, "language": language}
+        task_manager.create_task(
+            task_type=TaskType.NOTE_STEP,
+            model=model,
+            original_filename=f"Chapter rewrite {step} for {short_id}",
+            clerk_user_id=clerk_user_id,
+            short_id=short_id,
+            task_id=task_id,
+            result={"workflow": {"task_folder": short_id, "step": step, "input": params}},
+        )
+        if not task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=5, current_step="chapters"):
+            raise GenerationCancelled("Chapter rewrite task closed")
         provider = _resolve_stream_provider(provider, clerk_user_id, model)
-        start = {"type": "start", "chapter_id": chapter.id, "title": chapter.title, "max_chars": chapter.max_chars}
+        start = {
+            "type": "start",
+            "task_id": task_id,
+            "chapter_id": chapter.id,
+            "title": chapter.title,
+            "max_chars": chapter.max_chars,
+        }
         yield f"data: {json.dumps(start)}\n\n"
 
         outcome = None
@@ -1331,10 +1353,11 @@ def regenerate_chapter_stream_sse(
                     chapter,
                     model,
                     language=language,
-                    clerk_user_id=clerk_user_id or "",
+                    clerk_user_id=clerk_user_id,
+                    task_id=task_id,
                     provider=provider,
                     on_event=relay,
-                    should_cancel=cancelled.is_set,
+                    should_cancel=partial(_stream_should_stop, task_id, cancelled),
                 ),
                 cancelled,
                 "chapter-regenerate",
@@ -1350,23 +1373,33 @@ def regenerate_chapter_stream_sse(
             else:
                 outcome = value
         regenerated = cast(RegeneratedChapter, outcome)
-        done = {"type": "done", "chapter_id": chapter.id, "title": chapter.title, "markdown": regenerated.markdown}
-        yield f"data: {json.dumps(done)}\n\n"
-
-    except GeneratorExit:
-        cancelled.set()
-        logger.warning("Client disconnected during chapter %s regeneration of %s", chapter.id, task_folder)
-    except GenerationCancelled:
-        logger.warning("Chapter %s regeneration of %s cancelled", chapter.id, task_folder)
+        settle(
+            partial(
+                task_manager.update_task_status, task_id, TaskStatus.COMPLETED, progress=100, current_step="completed"
+            ),
+            f"complete chapter rewrite {task_id}",
+        )
+    except (GeneratorExit, GenerationCancelled) as exc:
+        if isinstance(exc, GeneratorExit):
+            cancelled.set()
+        try:
+            settle(
+                partial(task_manager.update_task_status, task_id, TaskStatus.CANCELLED),
+                f"cancel chapter rewrite {task_id}",
+            )
+        except Exception:
+            logger.error("Could not cancel chapter rewrite task %s", task_id, exc_info=True)
+        if not cancelled.is_set():
+            yield _TASK_CANCELLED_EVENT
+        return
     except ChapterRegenerationFailed as e:
         logger.warning("Chapter %s regeneration failed: %s", chapter.id, str(e)[:300])
         message = _public_error_message(e) or (
             "Chapter regeneration failed; the chapter was left unchanged. Please try again."
         )
-        yield f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
     except BillingBlockedError as e:
         logger.warning("Chapter %s regeneration refused: %s", chapter.id, e.message)
-        yield f"data: {json.dumps({'type': 'error', 'message': e.message})}\n\n"
+        message = e.message
     except Exception as e:
         public_error = _public_error_message(e)
         if not public_error:
@@ -1380,7 +1413,14 @@ def regenerate_chapter_stream_sse(
                 "event_outcome": "failure",
             },
         )
-        yield f"data: {json.dumps({'type': 'error', 'message': public_error or 'An internal error occurred while regenerating the chapter'})}\n\n"
+        message = public_error or "An internal error occurred while regenerating the chapter"
+    else:
+        done = {"type": "done", "chapter_id": chapter.id, "title": chapter.title, "markdown": regenerated.markdown}
+        yield f"data: {json.dumps(done)}\n\n"
+        return
+
+    message = _fail_task(task_id, message)
+    yield f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
 
 
 def _context_with_task_transcription(

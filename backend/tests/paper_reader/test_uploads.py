@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from io import BytesIO
@@ -955,3 +956,178 @@ def test_two_concurrent_permanent_deletes_serialize_and_one_succeeds(learner, pa
     assert S3Service().list_files_strict(prefix=prefix) == []
     assert not document_dir.exists()
     assert S3Service().list_files_strict(prefix=prefix) == []
+
+
+CONCURRENT_UPLOADS = 14
+
+
+def test_fourteen_concurrent_uploads_finish_with_complete_documents(
+    authenticated_client, test_data_dir, monkeypatch
+):
+    from app.core.db import engine
+    from app.paper_reader import storage_service
+
+    monkeypatch.setattr(engine.pool, "_timeout", 3.0)
+    monkeypatch.setattr(storage_service, "get_paper_reader_root_dir", lambda username: str(test_data_dir))
+    monkeypatch.setattr(storage_service, "use_object_storage", lambda: False)
+
+    original_store = storage_service.store_document_files
+    rendezvous = threading.Barrier(8, timeout=3.0)
+
+    def synchronized_store(*args, **kwargs):
+        try:
+            rendezvous.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return original_store(*args, **kwargs)
+
+    monkeypatch.setattr(storage_service, "store_document_files", synchronized_store)
+    start = threading.Barrier(CONCURRENT_UPLOADS)
+    responses: list = [None] * CONCURRENT_UPLOADS
+    errors: list[BaseException] = []
+
+    def upload(index: int) -> None:
+        try:
+            start.wait(timeout=10)
+            responses[index] = authenticated_client.post(
+                "/api/paper_reader/upload",
+                data={"display_name": f"Concurrent Paper {index}"},
+                files={
+                    "pdf_file": (f"concurrent-{index}.pdf", BytesIO(b"%PDF-1.4 fake"), "application/pdf"),
+                    "json_file": (
+                        f"concurrent-{index}.json",
+                        BytesIO(json.dumps(_mineru_payload(f"Concurrent block {index}.")).encode("utf-8")),
+                        "application/json",
+                    ),
+                },
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=upload, args=(index,)) for index in range(CONCURRENT_UPLOADS)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert not any(thread.is_alive() for thread in threads), "uploads did not finish"
+    assert errors == []
+    for response in responses:
+        assert response.status_code == 200, response.text
+
+    document_ids = [response.json()["document_id"] for response in responses]
+    assert len(set(document_ids)) == CONCURRENT_UPLOADS
+    store = get_artifact_store()
+    for index, document_id in enumerate(document_ids):
+        document_dir = test_data_dir / document_id
+        metadata = json.loads((document_dir / "paper_reader_metadata.json").read_text(encoding="utf-8"))
+        assert metadata["document_id"] == document_id
+        assert metadata["pdf_file_name"] == f"concurrent-{index}.pdf"
+        markdown = (document_dir / "note.md").read_text(encoding="utf-8")
+        assert f"Concurrent block {index}." in markdown
+        workspace = workspace_for_task_folder(str(document_dir))
+        assert store.head(workspace, "source.paper", f"concurrent-{index}.pdf") is not None
+        assert store.head(workspace, "paper.layout", f"concurrent-{index}.json") is not None
+
+
+def test_four_concurrent_uploads_of_one_paper_share_its_document_folder(
+    authenticated_client, test_data_dir, monkeypatch
+):
+    from app.paper_reader import storage_service
+
+    monkeypatch.setattr(storage_service, "get_paper_reader_root_dir", lambda username: str(test_data_dir))
+    monkeypatch.setattr(storage_service, "use_object_storage", lambda: False)
+
+    start = threading.Barrier(4)
+    responses: list = [None] * 4
+    errors: list[BaseException] = []
+
+    def upload(index: int) -> None:
+        try:
+            start.wait(timeout=10)
+            responses[index] = authenticated_client.post(
+                "/api/paper_reader/upload",
+                data={"display_name": "Repeated Paper"},
+                files={
+                    "pdf_file": ("repeated-paper.pdf", BytesIO(b"%PDF-1.4 fake"), "application/pdf"),
+                    "json_file": (
+                        "repeated-paper.json",
+                        BytesIO(json.dumps(_mineru_payload("Shared block.")).encode("utf-8")),
+                        "application/json",
+                    ),
+                },
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=upload, args=(index,)) for index in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert not any(thread.is_alive() for thread in threads), "uploads did not finish"
+    assert errors == []
+    for response in responses:
+        assert response.status_code == 200, response.text
+    document_ids = {response.json()["document_id"] for response in responses}
+    assert len(document_ids) == 1
+    assert sorted(path.name for path in test_data_dir.iterdir()) == [next(iter(document_ids))]
+
+
+def _assert_storage_unavailable(response) -> None:
+    assert response.status_code == 503, response.text
+    assert response.headers["retry-after"] == "2"
+    assert response.json()["detail"] == "Paper storage is temporarily unavailable"
+
+
+def test_upload_reports_503_when_the_connection_pool_times_out(authenticated_client, test_data_dir, monkeypatch):
+    from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+
+    from app.paper_reader import storage_service, upload_routes
+
+    monkeypatch.setattr(storage_service, "get_paper_reader_root_dir", lambda username: str(test_data_dir))
+    monkeypatch.setattr(storage_service, "use_object_storage", lambda: False)
+
+    def exhausted(*args, **kwargs):
+        raise PoolTimeoutError("connection pool timed out")
+
+    monkeypatch.setattr(upload_routes, "upload_slot", exhausted)
+    response = authenticated_client.post(
+        "/api/paper_reader/upload",
+        data={"display_name": "Busy Pool"},
+        files={
+            "pdf_file": ("busy-pool.pdf", BytesIO(b"%PDF-1.4 fake"), "application/pdf"),
+            "json_file": (
+                "busy-pool.json",
+                BytesIO(json.dumps(_mineru_payload()).encode("utf-8")),
+                "application/json",
+            ),
+        },
+    )
+
+    _assert_storage_unavailable(response)
+    assert list(test_data_dir.iterdir()) == []
+
+
+def test_pdf_only_upload_reports_503_when_the_connection_pool_times_out(
+    authenticated_client, test_data_dir, monkeypatch
+):
+    from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+
+    from app.paper_reader import storage_service, upload_routes
+
+    monkeypatch.setattr(storage_service, "get_paper_reader_root_dir", lambda username: str(test_data_dir))
+    monkeypatch.setattr(storage_service, "use_object_storage", lambda: False)
+
+    def exhausted(*args, **kwargs):
+        raise PoolTimeoutError("connection pool timed out")
+
+    monkeypatch.setattr(upload_routes, "start_paper_parse_upload", exhausted)
+    response = authenticated_client.post(
+        "/api/paper_reader/upload",
+        files={"pdf_file": ("busy-pool.pdf", BytesIO(b"%PDF-1.4 fake"), "application/pdf")},
+    )
+
+    _assert_storage_unavailable(response)
+    assert list(test_data_dir.iterdir()) == []

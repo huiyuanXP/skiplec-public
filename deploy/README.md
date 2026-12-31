@@ -1,52 +1,54 @@
-# Docker 镜像与 Compose
+# Docker images and Compose
 
-本目录保存应用栈的 Docker 镜像、Compose 与 Nginx 配置。所有命令从仓库根目录执行。单用户机制见[本地模式](../docs/local-mode.md)。
+English · [简体中文](README.zh-CN.md)
 
-## 文件
+This directory holds the Docker images, Compose files and Nginx configuration for the application stack. Run all commands from the repository root. See [local mode](../docs/local-mode.md) for the single-user setup.
 
-| 文件 | 职责 |
+## Files
+
+| File | Responsibility |
 | --- | --- |
-| `docker-compose.local.yml` | 项目 `skiplec-local`：web、API、两个 Celery worker、PostgreSQL、对象存储（SeaweedFS）、Redis，以及一次性 `migrate` 与 `createbuckets`；入口 `http://localhost:<SKIPLEC_PORT，默认 8088>` |
-| `docker-compose.local-dev.yml` | 与 local 叠加的开发配置：挂载 `backend/` 源码，backend 以 `--reload` 运行，`backend/data` 用检出目录，由 web 发布 API 和对象存储端口，见[端口表](#选择-compose-栈) |
-| `docker-compose.local-ipv6.yml` | 与 local 叠加的可选配置：Web 端口另绑定 `[::1]`，需要主机启用 IPv6 |
-| `docker-compose.test.yml` | `scripts/backend-test.sh` 使用的隔离测试栈，含 `backend-test`、`db-test`、`object-storage-test`、`createbuckets-test` 和 `redis-test` |
-| `backup.sh` | local 栈 `backup`、`restore` 与 `restore-check` 服务的入口：栈停止时备份或恢复三个数据卷，首次升级前的备份还带上检出的 `backend/data`，归档写到仓库根 `backups/`；启动前确认上一次恢复已完成 |
-| `.env.example` | 单人版可选样板，复制为 `deploy/.env`，取消需要的配置项前的注释。连接、模型和录音转写在设置 → 模型里管理 |
-| `Dockerfile.backend` | Python 3.12 + FFmpeg + Node（`agents` 阶段按 `agents/package-lock.json` 安装 Node 运行时依赖，`dependencies` 复制 `node` 与 `/app/agents` 并设 `AGENTS_CLI_PATH`），`dependencies` → `runtime` → `production`；`test` 从 `dependencies` 派生并添加开发工具 |
-| `Dockerfile.frontend` | `build-app` 构建 Vite 应用，默认目标 `app` 用 Nginx 提供应用静态文件 |
-| `Dockerfile.frontend.dockerignore` | 前端构建上下文白名单，放行前端、agents、sdk、plugins 与离线阅读器构建文件，排除 node_modules/coverage，过滤凭据/环境文件 |
-| `nginx.conf` | 单人版的[来源检查](../docs/local-mode.md#从其他地址访问)、`/api/` 代理；`/my-app-storage/` 转给对象存储（浏览器经 Web 端口读写对象）；SPA fallback；PDF.js `.mjs` MIME；上传限额 2 GiB；访问日志经 `share_safe` 格式将请求路径、`token` / `share_id` 查询参数和 Referer 中的分享令牌替换为 `[token]`，保留常规访问日志字段 |
-| `create-bucket.sh` | 各栈的 `createbuckets*` 服务的入口：经 S3 签名请求建桶并确认匿名读取返回 403，任一步不符即非零退出 |
+| `docker-compose.local.yml` | Project `skiplec-local`: web, API, two Celery workers, PostgreSQL, object storage (SeaweedFS), Redis, plus the one-shot `migrate` and `createbuckets`; entry point `http://localhost:<SKIPLEC_PORT, default 8088>` |
+| `docker-compose.local-dev.yml` | Development overlay for local: mounts the `backend/` source, runs the backend with `--reload`, uses the checkout directory for `backend/data`, and publishes the API and object storage ports through web; see [port table](#choose-a-compose-stack) |
+| `docker-compose.local-ipv6.yml` | Optional overlay for local: also binds the web port to `[::1]`; requires IPv6 on the host |
+| `docker-compose.test.yml` | Isolated test stack used by `scripts/backend-test.sh`, with `backend-test`, `db-test`, `object-storage-test`, `createbuckets-test` and `redis-test` |
+| `backup.sh` | Entry point for the `backup`, `restore` and `restore-check` services of the local stack: backs up or restores the three data volumes while the stack is stopped; the backup before the first upgrade also includes the checkout's `backend/data`; archives go to `backups/` in the repository root; confirms before startup that the last restore has finished |
+| `.env.example` | Optional sample for the single-user edition: copy it to `deploy/.env` and uncomment the entries you need. Connections, models and transcription are managed in Settings → Models |
+| `Dockerfile.backend` | Python 3.12 + FFmpeg + Node (the `agents` stage installs the Node runtime dependencies from `agents/package-lock.json`; `dependencies` copies `node` and `/app/agents` and sets `AGENTS_CLI_PATH`), `dependencies` → `runtime` → `production`; `test` derives from `dependencies` and adds development tools |
+| `Dockerfile.frontend` | `build-app` builds the Vite app; the default target `app` serves the app's static files with Nginx |
+| `Dockerfile.frontend.dockerignore` | Allowlist for the frontend build context: admits the frontend, agents, sdk, plugins and offline reader build files, excludes node_modules/coverage, and filters credential and environment files |
+| `nginx.conf` | The [origin check](../docs/local-mode.md#accessing-from-other-addresses) for the single-user edition and the `/api/` proxy; forwards `/my-app-storage/` to object storage (browsers read and write objects through the web port); SPA fallback; PDF.js `.mjs` MIME; 2 GiB upload limit; the access log uses the `share_safe` format to replace share tokens in the request path, the `token` / `share_id` query parameters and the Referer with `[token]`, while keeping the regular access log fields |
+| `create-bucket.sh` | Entry point for the `createbuckets*` service of each stack: creates the bucket through a signed S3 request and confirms anonymous reads return 403; exits non-zero if either step does not match |
 
 
-镜像基底与 Compose 依赖使用 digest 固定版本。更新依赖时同步相应 Dockerfile、Compose 与构建合同。
+Pin image bases and Compose dependencies to digests. When you update a dependency, update the matching Dockerfile, Compose file and build contract in the same change.
 
-## 接入
+## Integration
 
-### 选择 Compose 栈
+### Choose a Compose stack
 
-| 配置 | 用途 | 主机入口/端口 |
+| Configuration | Purpose | Host entry point / port |
 | --- | --- | --- |
-| `docker-compose.local.yml` | 单用户 `APP_MODE=local`，React 首页（无登录） | 只绑定 `127.0.0.1:${SKIPLEC_PORT:-8088}`（web，含 `/api/` 与 `/my-app-storage/` 代理）；API、DB、对象存储、Redis 只在 Compose 网络内 |
-| local + `docker-compose.local-dev.yml` | local 开发叠加 | web 加开 API 8010 和 S3 9000，均与 Web 端口共用来源检查。另开 DB 5432 和 Redis 6379。所有端口均绑定 `127.0.0.1` |
+| `docker-compose.local.yml` | Single user, `APP_MODE=local`, React home page (no login) | Binds only `127.0.0.1:${SKIPLEC_PORT:-8088}` (web, including the `/api/` and `/my-app-storage/` proxies); API, DB, object storage and Redis exist only on the Compose network |
+| local + `docker-compose.local-dev.yml` | Local development overlay | web also publishes API 8010 and S3 9000, both sharing the origin check with the web port. It also publishes DB 5432 and Redis 6379. All ports bind to `127.0.0.1` |
 
-local 与 local-dev 免登录，web 统一执行[来源检查](../docs/local-mode.md#从其他地址访问)。浏览器通过后端签发的[同源路径](../docs/local-mode.md#存储与模型)读写私有桶中的对象。
+local and local-dev skip login, and web enforces the [origin check](../docs/local-mode.md#accessing-from-other-addresses) uniformly. Browsers read and write objects in the private bucket through the [same-origin path](../docs/local-mode.md#storage-and-models) issued by the backend.
 
-隔离测试栈默认项目名为 `skiplec-test`，只用内部网络端口，PostgreSQL、对象存储和 Redis 使用临时存储，backend 源码只读挂载。
+The isolated test stack defaults to project name `skiplec-test`, uses internal network ports only, gives PostgreSQL, object storage and Redis temporary storage, and mounts backend source read-only.
 
 
-### 对象存储
+### Object storage
 
-local、local-dev 与测试栈使用固定版本加 digest 的 `chrislusf/seaweedfs`，以 `weed mini` 单进程运行：
+local, local-dev and the test stack use a pinned version of `chrislusf/seaweedfs` with a digest, run as the single `weed mini` process:
 
-- 凭据固定写在各 Compose 文件顶部，存储、建桶、backend 与 worker 共用，覆盖 `.env` 中的同名变量。缺少凭据时 SeaweedFS 接受匿名请求，`scripts/tests/test_compose_data_isolation.sh` 锁定这一项。
-- filer、master、volume 端口留在 Compose 网络内。Admin UI、WebDAV、遥测与写入时自动建桶处于关闭状态。
-- 健康检查为 `http://127.0.0.1:9000/healthz`；`createbuckets*` 在健康后运行 `create-bucket.sh`，backend 与 worker 等它成功后启动。
-- local 与 local-dev 的 S3 客户端通过 Web 端口访问，使用 path-style 寻址、桶 `my-app-storage`、region `us-east-1`。local-dev 还可通过 web 发布的 `http://localhost:9000` 访问。
+- Credentials are written at the top of each Compose file, shared by storage, bucket creation, backend and worker, and override the variables of the same name in `.env`. Without credentials SeaweedFS accepts anonymous requests, and `scripts/tests/test_compose_data_isolation.sh` covers this.
+- The filer, master and volume ports stay on the Compose network. Admin UI, WebDAV, telemetry and automatic bucket creation on write are disabled.
+- The health check is `http://127.0.0.1:9000/healthz`; `createbuckets*` runs `create-bucket.sh` after the health check passes, and backend and worker start once it succeeds.
+- S3 clients in local and local-dev go through the web port, using path-style addressing, bucket `my-app-storage`, region `us-east-1`. local-dev can also reach it through the `http://localhost:9000` published by web.
 
-### 启动 local
+### Start local
 
-安装 Git 和带 Compose v2.24 或更高版本的 Docker。在仓库根目录启动应用，再用下面三条命令检查默认端口。
+Install Git and Docker with Compose v2.24 or later. Start the app from the repository root, then check the default port with the three commands below.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml up -d --build
@@ -55,32 +57,32 @@ curl --fail http://localhost:8088/api/auth/me
 curl --fail http://localhost:8088/api/tokens/balance
 ```
 
-一次性服务 `restore-check` 先确认上一次恢复已完成，数据库和对象存储随后启动。`migrate` 执行数据库迁移，backend 与 worker 等 `migrate` 和 `createbuckets` 成功后启动；backend 健康后 web 启动，命令在 web 启动后返回，返回后一两秒即可打开应用。`deploy/.env` 可选，放在 Compose 文件旁会自动读取，local 命令可省略 `--env-file`。Compose 创建宿主目录 `~/.skiplec/credential`，`migrate` 把目录交还给检出目录的所有者并设为 0700。
+The one-shot `restore-check` service first confirms the last restore has finished, then the database and object storage start. `migrate` runs the database migrations, and backend and worker start after `migrate` and `createbuckets` succeed; web starts after backend is healthy, the command returns once web starts, and the app opens a second or two after that. `deploy/.env` is optional; Compose reads it automatically from next to the Compose file, so local commands can omit `--env-file`. Compose creates the host directory `~/.skiplec/credential`, and `migrate` hands the directory back to the owner of the checkout directory and sets mode 0700.
 
-默认只发布 `127.0.0.1:${SKIPLEC_PORT:-8088}`。改端口时在 `deploy/.env` 写 `SKIPLEC_PORT=18088`，重新执行启动命令；`restart` 不会重新读取 `deploy/.env`。使用反向代理、隧道或局域网域名时，见[从其他地址访问](../docs/local-mode.md#从其他地址访问)。
+By default only `127.0.0.1:${SKIPLEC_PORT:-8088}` is published. To change the port, write `SKIPLEC_PORT=18088` in `deploy/.env` and run the start command again; `restart` does not reread `deploy/.env`. For a reverse proxy, tunnel or LAN domain, see [access from other addresses](../docs/local-mode.md#accessing-from-other-addresses).
 
-数据卷 `skiplec_local_postgres_data` 保存数据库（含设置页保存的 Key），`skiplec_local_object_data` 保存上传的文件与笔记正文，`skiplec_local_app_data` 保存对象存储暂时写不进去时的本地副本。`down` 保留三个卷，`down -v` 删除全部数据。
+The `skiplec_local_postgres_data` volume holds the database (including keys saved on the settings page), `skiplec_local_object_data` holds uploaded files and note bodies, and `skiplec_local_app_data` holds local copies when object storage cannot be written to temporarily. `down` keeps all three volumes; `down -v` deletes all data.
 
-`web` 构建参数为 `VITE_AUTH_MODE=local`、`VITE_API_BASE_URL=/api`、`VITE_ENABLE_STRIPE=false`；`ROOT_WEB_ROOT=/usr/share/nginx/html` 使 `/` 进入 React 应用。`local` 构建的页面不加载第三方统计（见[本地模式](../docs/local-mode.md#统计与外部请求)）。backend 与两个 worker 使用 `APP_MODE=local`，从镜像运行仓库代码；`createbuckets` 为一次性桶初始化，成功后退出。
+The `web` build arguments are `VITE_AUTH_MODE=local`, `VITE_API_BASE_URL=/api` and `VITE_ENABLE_STRIPE=false`; `ROOT_WEB_ROOT=/usr/share/nginx/html` makes `/` serve the React app. Pages built for `local` load no third-party analytics (see [local mode](../docs/local-mode.md#analytics-and-external-requests)). backend and the two workers use `APP_MODE=local` and run the repository code from the image; `createbuckets` is one-shot bucket initialization that exits after it succeeds.
 
-local 栈为后端与 worker 提供宿主机 daemon 连接：`extra_hosts` 将 `host.docker.internal` 解析到 `host-gateway`，只读挂载 `~/.skiplec/credential` 到 `/run/skiplec-daemon`，环境变量设置 `SKIPLEC_DAEMON_URL=http://host.docker.internal:17890` 与 `SKIPLEC_DAEMON_CREDENTIAL_FILE=/run/skiplec-daemon/daemon-credential`。local 启动时由 Compose 和 `migrate` 准备 0700 凭据目录。daemon 未配置时基础栈也能启动，后端在凭据文件缺失时显式报告 daemon 未配置；在宿主机运行 `npm run -s skiplec -- daemon start` 即可启动 daemon（无需在仓库根目录安装依赖，创建 0600 凭据文件，并在 Docker 可用时同时监听 bridge gateway），自部署版请求外部 Agent Provider（`provider=codex` 或 `provider=claude`）的提纲任务即可到达。宿主机需要 Node ≥ 22.18；Linux 需要 `bubblewrap`，macOS 使用系统自带的 `sandbox-exec`，Windows 原生没有沙箱支持，启动外部 Provider 返回 `provider_unavailable`。外部 Provider 在 daemon 沙箱中运行，daemon 未运行或沙箱不可用时任务显式失败。使用说明见 [local-mode](../docs/local-mode.md) 与 [agent-connector](../agent-connector/README.md)。
+The local stack gives backend and workers a connection to the host daemon: `extra_hosts` resolves `host.docker.internal` to `host-gateway`, `~/.skiplec/credential` is mounted read-only at `/run/skiplec-daemon`, and the environment sets `SKIPLEC_DAEMON_URL=http://host.docker.internal:17890` and `SKIPLEC_DAEMON_CREDENTIAL_FILE=/run/skiplec-daemon/daemon-credential`. On local startup, Compose and `migrate` prepare the credential directory with mode 0700. The base stack starts even when the daemon is not configured; when the credential file is missing, the backend explicitly reports that the daemon is not configured. Run `npm run -s skiplec -- daemon start` on the host to start the daemon. No dependency install in the repository root is needed; the command creates a 0600 credential file and also listens on the bridge gateway when Docker is available. Outline tasks that the self-hosted edition sends to an external agent provider (`provider=codex` or `provider=claude`) can then reach it. The host needs Node ≥ 22.18; Linux needs `bubblewrap`, macOS uses the system `sandbox-exec`, and Windows has no native sandbox support, so starting an external provider returns `provider_unavailable`. External providers run in the daemon sandbox; when the daemon is not running or the sandbox is unavailable, the task fails explicitly. See [local-mode](../docs/local-mode.md) and [agent-connector](../agent-connector/README.md) for usage.
 
-Chat 回合由 backend 的常驻 API 进程派发。可在 `deploy/.env` 设置 `AGENT_TURN_BACKEND`、`AGENT_MAX_PROCESSES`、`AGENT_RUNNER_NAME` 和 `AGENT_MCP_URL`，默认值与实例命名见[回合设置](../backend/app/agent_sessions/README.md#设置与部署)。MCP 地址从容器内的 Node 进程访问。
+Chat turns are dispatched by the backend's long-running API process. You can set `AGENT_TURN_BACKEND`, `AGENT_MAX_PROCESSES`, `AGENT_RUNNER_NAME` and `AGENT_MCP_URL` in `deploy/.env`; see [turn settings](../backend/app/agent_sessions/README.md#settings-and-deployment) for defaults and instance naming. The MCP address is reached from the Node process inside the container.
 
-修改 `deploy/.env` 后重新执行启动命令生效。从旧版升级时保留原来的 `deploy/.env`。迁移 `d6a4f8b2c7e1` 从 `migrate` 容器环境读取一次原有连接参数和模型路由，把已有账户使用的配置写入数据库。升级后在 Settings → Models（设置 → 模型）核对默认连接、模型与用途默认。此后重建容器或修改环境变量时，账户列表以数据库为准。
+Changes to `deploy/.env` take effect when you run the start command again. When upgrading from an older version, keep your existing `deploy/.env`. Migration `d6a4f8b2c7e1` reads the existing connection parameters and model routing once from the `migrate` container environment and writes the configuration used by existing accounts into the database. After upgrading, check the default connections, models and per-purpose defaults in Settings → Models. From then on, the account list comes from the database when you rebuild containers or change environment variables.
 
-新账户只有 OpenRouter。在 Settings → Models（设置 → 模型）填写 Key、选择模型并测试连接，也可以从模板或自定义新建 Endpoint。访问宿主机代理时使用容器可达的地址，例如 `http://host.docker.internal:8080/v1`。Ollama 的 Base URL 填 `http://host.docker.internal:11434/v1`；Linux 上 Ollama 默认只监听 `127.0.0.1`，先设 `OLLAMA_HOST=0.0.0.0` 后重启 Ollama，并用防火墙限制外部访问。默认与派发规则见 [LLM](../backend/app/llm/README.md#接入)。
+New accounts have only OpenRouter. In Settings → Models, enter the key, choose a model and test the connection; you can also create an endpoint from a template or a custom one. When reaching a proxy on the host, use an address the container can reach, such as `http://host.docker.internal:8080/v1`. For Ollama, set the Base URL to `http://host.docker.internal:11434/v1`; on Linux Ollama listens on `127.0.0.1` by default, so set `OLLAMA_HOST=0.0.0.0`, restart Ollama and restrict external access with a firewall. See [LLM](../backend/app/llm/README.md#integration) for defaults and dispatch rules.
 
-local 笔记生成默认分章模式（`NOTE_GENERATION_MODE=chaptered`），设为 `single` 使用单写手，请求参数 `mode` 优先。`CLAUDE_REASONING_EFFORT` 默认 `medium`，见 [note_generation](../backend/app/note_generation/README.md#接入)。自建推理网关的默认思考预算挤占回答时，在 `deploy/.env` 的 `LOW_EFFORT_HOSTS` 填主机名，多个主机名用逗号分隔。主机名也匹配它的子域，默认留空。
+In local, note generation defaults to chaptered generation (`NOTE_GENERATION_MODE=chaptered`); set it to `single` for a single writer, and the request parameter `mode` takes precedence. `CLAUDE_REASONING_EFFORT` defaults to `medium`; see [note_generation](../backend/app/note_generation/README.md#integration). When the default thinking budget of a self-hosted inference gateway crowds out the answer, put host names in `LOW_EFFORT_HOSTS` in `deploy/.env`, separating multiple host names with commas. A host name also matches its subdomains; the default is empty.
 
-论文解析的 MinerU token 在 Settings → Models → PDF parsing (MinerU)（设置 → 模型 → PDF 解析（MinerU））保存，令牌从该区域的「获取 Token」链接或 <https://mineru.net/apiManage/token> 获取；未保存时回落到 `deploy/.env` 的 `MINERU_API_TOKEN`。未配置时上传返回 503“MinerU 未配置”，上传对话框在错误旁给出「打开模型设置」链接。
+Save the MinerU token for paper parsing in Settings → Models → PDF parsing (MinerU); get the token from the “Get a token” link in that section or from <https://mineru.net/apiManage/token>. If it is not saved, the value falls back to `MINERU_API_TOKEN` in `deploy/.env`. When MinerU is not configured, upload returns 503 “MinerU is not configured”, and the upload dialog shows an “Open model settings” link next to the error.
 
-录音转写在自部署版由设置管理：在 Settings → Models → Transcription（设置 → 模型 → 录音转写）选择连接和模型，保存在数据库。新账户只有 OpenRouter：填好 Key、选择 `openai/whisper-large-v3-turbo` 即可转写。也可以接 OpenAI、Groq、Mistral，或任何提供 `/v1/audio/transcriptions` 的本机 Whisper 服务（例如 Speaches、LocalAI），地址写 `http://host.docker.internal:<端口>/v1`，本机服务可以不填 Key。自带字幕的录音不需要转写服务。升级时 `migrate` 通过迁移 `b4d8f2a6c1e3` 导入已有的转写配置，核对设置后可以移除旧转写变量。
+In the self-hosted edition, transcription is managed in settings: choose a connection and model in Settings → Models → Transcription and they are saved in the database. New accounts have only OpenRouter: fill in the key and choose `openai/whisper-large-v3-turbo` and you can transcribe. You can also use OpenAI, Groq, Mistral, or any local Whisper service that provides `/v1/audio/transcriptions` (for example Speaches, LocalAI), with the address `http://host.docker.internal:<port>/v1`; local services can leave the key empty. Recordings with their own subtitles need no transcription service. On upgrade, `migrate` imports the existing transcription configuration through migration `b4d8f2a6c1e3`; after checking the settings, you can remove the old transcription variables.
 
 
-### 升级
+### Upgrade
 
-以下命令使用 Bash，任一步失败就停在该步。停栈前先等排队和运行中的任务完成。Redis 队列随容器移除，备份只包含持久数据。保留现有的 `deploy/.env`，在跟踪上游的分支上执行升级。
+The commands below use Bash and stop at the first failing step. Before stopping the stack, wait for queued and running tasks to finish. The Redis queue is removed with the container, so a backup contains only persistent data. Keep your existing `deploy/.env` and upgrade on a branch that tracks upstream.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml down &&
@@ -89,7 +91,7 @@ git pull --ff-only &&
 docker compose -f deploy/docker-compose.local.yml up -d --build
 ```
 
-**旧版没有 `backup` 服务时，改用下列命令。** 先停栈并更新代码，再用新版工具备份旧数据。首次启动在备份成功之后。
+**If your older version has no `backup` service, use the commands below instead.** Stop the stack and update the code first, then back up the old data with the new tool. The first startup runs after the backup succeeds.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml down &&
@@ -98,9 +100,9 @@ docker compose -f deploy/docker-compose.local.yml run --rm backup &&
 docker compose -f deploy/docker-compose.local.yml up -d --build
 ```
 
-`migrate` 自动升级数据库，并在首次升级时把检出目录 `backend/data` 里的文件导入 `skiplec_local_app_data`，完成后写入标记 `.checkout-data-imported`。导入中断时重跑启动命令即可，同名文件以检出目录为准。原目录保留，核对后可自行移走。
+`migrate` upgrades the database automatically and, on the first upgrade, imports the files in the checkout's `backend/data` into `skiplec_local_app_data`, then writes the marker `.checkout-data-imported`. If the import is interrupted, run the start command again; for files with the same name, the checkout copy wins. The original directory stays; move it away yourself after checking.
 
-**退回旧版会替换三个卷中的当前数据。** 使用目标版本对应的备份，先在当前版本完成恢复，再切换代码。按提示输入归档文件名和旧版本的分支名、标签或提交号。首次升级前的归档含 `checkout/`，`--with-checkout` 会把它还原到旧版直接读写的 `backend/data`，并把该目录现有的内容存成 `backups/checkout-<时间>.tar.gz`（目录为空时不保存）。再次升级时，`migrate` 重新导入旧版写下的文件。
+**Rolling back to an older version replaces the current data in all three volumes.** Use the backup that matches the target version: complete the restore on the current version first, then switch the code. Enter the archive filename and the older version's branch name, tag or commit when prompted. The archive from before the first upgrade contains `checkout/`; `--with-checkout` restores it to the `backend/data` that the older version reads and writes directly, and saves the current contents of that directory as `backups/checkout-<time>.tar.gz` (nothing is saved when the directory is empty). On the next upgrade, `migrate` imports the files written by the older version again.
 
 ```bash
 (
@@ -114,11 +116,11 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 )
 ```
 
-切到标签或提交号后 HEAD 处于分离状态。再次升级时，先停栈并用 `git checkout` 切回跟踪上游的分支，再执行上面“旧版没有 `backup` 服务”的命令。它先用新版工具备份，然后启动。
+After you check out a tag or commit, HEAD is detached. To upgrade again, stop the stack and use `git checkout` to switch back to the branch that tracks upstream, then run the commands above for an older version without the `backup` service. They back up with the new tool first, then start.
 
-### 备份与恢复
+### Backup and restore
 
-以下命令使用 Bash。等待任务完成后停止应用栈，让 PostgreSQL 干净落盘。下面的命令在备份成功后重新启动应用。
+The commands below use Bash. Wait for tasks to finish, then stop the application stack so PostgreSQL shuts down cleanly. The command below restarts the app after the backup succeeds.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml down &&
@@ -126,18 +128,18 @@ docker compose -f deploy/docker-compose.local.yml run --rm backup &&
 docker compose -f deploy/docker-compose.local.yml up -d
 ```
 
-看到 `backup created` 后，归档位于仓库根目录的 `backups/skiplec-<时间>.tar.gz`，权限为 0600。**归档含数据库里保存的 API Key**，请在仓库外私密保存副本。`deploy/.env` 单独保管。
+Once you see `backup created`, the archive is at `backups/skiplec-<time>.tar.gz` in the repository root, with mode 0600. **The archive contains the API keys saved in the database**, so keep a copy somewhere private outside the repository. Keep `deploy/.env` separately.
 
-停栈后若仍提示 `postmaster.pid` 存在，仅启动数据库，等它健康后正常停库，再重试原来的备份或恢复。升级时等备份成功后再启动应用。
+If the stack is stopped but you still get a message that `postmaster.pid` exists, start only the database, stop it normally once it is healthy, then retry the original backup or restore. When upgrading, start the app only after the backup succeeds.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml up -d --wait db && \
   docker compose -f deploy/docker-compose.local.yml down
 ```
 
-**恢复会替换当前三个卷的全部数据。** 先备份当前数据，把目标归档放进 `backups/`。按提示输入文件名，省略目录。恢复旧备份后，`migrate` 会在应用启动时升级数据库。
+**Restoring replaces all data in the current three volumes.** Back up the current data first, and put the target archive in `backups/`. Enter the filename when prompted, without the directory. After restoring an older backup, `migrate` upgrades the database when the app starts.
 
-恢复后只使用归档里的数据。首次升级前的归档含 `checkout/`，其中的文件并入应用卷，当前检出的 `backend/data` 保持原样。
+After a restore, only the data in the archive is used. Archives from before the first upgrade contain `checkout/`; its files are merged into the app volume, and the current checkout's `backend/data` stays as it is.
 
 ```bash
 (
@@ -149,37 +151,37 @@ docker compose -f deploy/docker-compose.local.yml up -d --wait db && \
 )
 ```
 
-恢复中断后，三个卷可能处于不同时间点，`restore-check` 会拒绝启动，备份也会拒绝执行并输出原因和重试命令。用同一份归档重跑恢复命令，看到 `restore complete` 后即可启动。备份或恢复仍在运行时，`restore-check` 也会拒绝启动，等它结束后重跑启动命令。启动被拒绝后，用下面的命令查看原因。
+After an interrupted restore, the three volumes may be at different points in time. `restore-check` then refuses to start, and backup also refuses to run and prints the reason and a retry command. Run the restore command again with the same archive; once you see `restore complete`, you can start. While a backup or restore is still running, `restore-check` also refuses to start; wait for it to finish and run the start command again. After a rejected start, use the command below to see the reason.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml logs restore-check
 ```
 
-#### 普通启动与开发叠加之间切换
+#### Switch between the default startup and the development overlay
 
-普通启动把文件存在应用卷，叠加 `docker-compose.local-dev.yml` 时存在检出目录 `backend/data`，数据库和对象存储两种方式共用。`migrate` 第一次普通启动时把 `backend/data` 导入应用卷并写下标记 `.checkout-data-imported`，标记存在时每次启动都沿用应用卷里的文件，归档也只含三个卷。因此先普通启动、再改用开发叠加时，按下表处理：
+The default startup stores files in the app volume, and with `docker-compose.local-dev.yml` overlaid they live in the checkout directory `backend/data`; the database and object storage are shared by both. On the first default startup, `migrate` imports `backend/data` into the app volume and writes the marker `.checkout-data-imported`. While the marker exists, every startup keeps using the files in the app volume, and archives contain only the three volumes. So when you run the default startup first and later switch to the development overlay, use the table below:
 
-| 目的 | 做法 |
+| Goal | Action |
 | --- | --- |
-| 改用开发叠加后看到普通启动时的文件 | 停栈后运行“应用卷 → `backend/data`” |
-| 备份开发叠加期间写下的文件 | 停栈后先运行 `backup`，再运行“单独备份 `backend/data`” |
-| 改回普通启动后看到开发叠加期间的文件 | 停栈后运行“重新导入 `backend/data`”，再普通启动；同名文件以 `backend/data` 为准 |
+| See the files from the default startup after switching to the development overlay | Stop the stack, then run “app volume → `backend/data`” |
+| Back up the files written during the development overlay | Stop the stack, run `backup`, then run “back up `backend/data` separately” |
+| See the files written during the development overlay after switching back to the default startup | Stop the stack, run “re-import `backend/data`”, then start with the default startup; for files with the same name, `backend/data` wins |
 
 ```bash
-# 应用卷 → backend/data，同名文件以应用卷为准
+# app volume → backend/data; the app volume wins for files with the same name
 docker compose -f deploy/docker-compose.local.yml run --rm --entrypoint sh restore -c \
   'cp -a /data/app/. /data/checkout/ && rm -f /data/checkout/.checkout-data-imported'
 
-# 单独备份 backend/data，归档写到 backups/checkout-<时间>.tar.gz
+# back up backend/data separately; the archive goes to backups/checkout-<time>.tar.gz
 docker compose -f deploy/docker-compose.local.yml run --rm --entrypoint sh backup -c \
   'umask 077 && tar -czf "/backups/checkout-$(date +%Y%m%d-%H%M%S).tar.gz" -C /data checkout'
 
-# 重新导入 backend/data，下次普通启动时执行
+# re-import backend/data; runs on the next default startup
 docker compose -f deploy/docker-compose.local.yml run --rm --entrypoint rm restore -f \
   /data/app/.checkout-data-imported
 ```
 
-取回单独备份的 `backend/data` 时，停栈后按提示输入文件名，归档里的文件覆盖同名文件：
+To get back a separately backed up `backend/data`, stop the stack and enter the filename when prompted; the files in the archive overwrite files with the same name:
 
 ```bash
 (
@@ -190,7 +192,7 @@ docker compose -f deploy/docker-compose.local.yml run --rm --entrypoint rm resto
 )
 ```
 
-首次普通启动之前做的归档含 `checkout/`。以下命令恢复三个卷并把 `checkout/` 还原到 `backend/data`，现有内容先存到 `backups/checkout-<时间>.tar.gz`（为空时不保存），再启动开发栈。归档只含三个卷时，`backend/data` 保持原样。
+Archives made before the first default startup contain `checkout/`. The command below restores the three volumes and restores `checkout/` to `backend/data`, saving the existing contents first to `backups/checkout-<time>.tar.gz` (nothing is saved when empty), then starts the development stack. When the archive contains only the three volumes, `backend/data` stays as it is.
 
 ```bash
 (
@@ -201,49 +203,49 @@ docker compose -f deploy/docker-compose.local.yml run --rm --entrypoint rm resto
 )
 ```
 
-### 迁移失败
+### Migration failure
 
-`migrate` 失败时启动命令以非 0 退出，并提示 `migrate` 没有成功；首次启动或镜像有变化时，新版 backend、worker 与 web 不会启动，镜像没变时原来的容器继续运行。`migrate` 依次执行 Alembic 迁移、旧检出文件导入和凭据目录处理；Alembic 失败时数据库停在上一个版本，后两步失败时数据库可能已升级，数据保持完整。查看原因：
+When `migrate` fails, the start command exits non-zero and reports that `migrate` did not succeed. On the first startup or when an image has changed, the new backend, worker and web do not start; when the images are unchanged, the existing containers keep running. `migrate` runs the Alembic migrations, then the old checkout file import, then credential directory handling; if Alembic fails, the database stays on the previous version, and if either of the last two steps fails, the database may already be upgraded while the data stays intact. To see the reason:
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml logs migrate
 ```
 
-处理后重新执行启动命令。两个终端同时启动时，Alembic 在 PostgreSQL advisory lock 上排队，迁移只执行一次。
+After fixing the cause, run the start command again. When two terminals start at the same time, Alembic queues on a PostgreSQL advisory lock, so the migration runs only once.
 
 
-### 交付应用改动
+### Ship application changes
 
-按影响范围更新当前应用栈，保留数据卷。local 栈从镜像运行应用代码。前端改动重建 web 镜像并重新创建 web：
+Update the current application stack according to the impact, keeping the data volumes. The local stack runs application code from an image. For frontend changes, rebuild the web image and recreate web:
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml build web &&
 docker compose -f deploy/docker-compose.local.yml up -d --no-deps web
 ```
 
-后端改动直接执行启动命令重建镜像和受影响的容器（backend、migrate 与两个 worker 共用该镜像，镜像由 `migrate` 构建），迁移自动执行：
+For backend changes, run the start command to rebuild the image and the affected containers (backend, migrate and the two workers share the image, which `migrate` builds); migrations run automatically:
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml up -d --build
 ```
 
-local 开发叠加：
+local development overlay:
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml up -d --build
 ```
 
-它挂载 `backend/` 源码，backend 以 `--reload` 运行，`backend/data` 用检出目录，开发端口见[端口表](#选择-compose-栈)。[Vite 开发服务器](../CONTRIBUTING.md#run-locally)将 `/api` 和 `/my-app-storage` 代理到 web，保留浏览器发送的 `Host`，本机 Vite 地址无需加入允许名单。
+It mounts the `backend/` source, runs backend with `--reload`, and uses the checkout directory for `backend/data`; see [port table](#choose-a-compose-stack) for the development ports. The [Vite dev server](../CONTRIBUTING.md#run-locally) proxies `/api` and `/my-app-storage` to web, preserving the `Host` sent by the browser, so the local Vite address needs no entry in the allowlist.
 
-改 worker 代码后重启两个 worker：
+After changing worker code, restart both workers:
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml restart worker-default worker-video
 ```
 
-随后检查 `ps`、`/api/health`（`{"status":"healthy"}`）与实际功能的请求和持久化路径。停止应用使用 `docker compose -f <当前配置> down` 保留卷；删除数据需单独确认。
+Then check `ps`, `/api/health` (`{"status":"healthy"}`), and the request and persistence paths of the actual features. Stop the app with `docker compose -f <current config> down` to keep the volumes; deleting data needs a separate confirmation.
 
-## 验证
+## Verification
 
 ```bash
 SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=false ./scripts/ci.sh backend
@@ -253,14 +255,14 @@ docker compose -f deploy/docker-compose.local.yml logs --tail 80 backend worker-
 curl --fail http://localhost:8088/api/health
 ```
 
-backend 阶段的隔离栈、`skiplec-local` 恢复与 `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS` 见 [scripts](../scripts/README.md#后端隔离与本地恢复)。
+See [scripts](../scripts/README.md#backend-isolation-and-local-recovery) for the backend stage's isolated stack, the `skiplec-local` restore, and `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS`.
 
-| 现象 | 原因 | 处理 |
+| Symptom | Cause | Fix |
 | --- | --- | --- |
-| 单人版页面返回 403 | web 拒绝了请求的 `Host` 或 `Origin` | 按[从其他地址访问](../docs/local-mode.md#从其他地址访问)核对代理和允许名单，修改后重新执行启动命令 |
-| `/api/` 返回 502 | backend 或 web 未就绪、DNS 或 8000 端口异常 | 查看 `ps backend web` 与 backend/web 日志 |
-| 表/字段缺失 | 迁移未执行到当前版本 | local 栈重新执行启动命令让 `migrate` 自动迁移并查看 `logs migrate`；对照 `backend/alembic/versions/` |
-| 上传失败 | 对象存储桶、presigned URL 或凭据配置不符 | 核对浏览器请求地址（local 与 local-dev 为同源 `/my-app-storage/`）、桶配置及 object-storage/createbuckets 日志 |
-| 已上传任务停住 | worker 未消费、队列路由或 Redis 异常 | 查看两个 worker 日志、`default_queue`/`video_queue`、Redis、task_jobs 状态 |
-| PDF worker 加载失败 | Nginx 的 `.mjs` MIME 或构建产物不符 | 对照 `.mjs` MIME 与 `scripts/smoke-frontend-image.sh` |
-| worker 反复重启，日志出现 `kombu.exceptions.VersionMismatch`（redis-py 版本低于 kombu 要求） | 未固定的 kombu 升级到要求 redis-py 6.1+ 的版本，而 `backend/requirements.txt` 固定 `redis==5.0.1` | 保持 `celery==5.3.6`、`kombu==5.3.6`、`redis==5.0.1` 一致；重建 backend 与 worker 镜像；backend CI 的 `pip check` 与 `backend_worker_smoke` 在合入前拦截不兼容组合 |
+| Single-user edition page returns 403 | web rejected the request's `Host` or `Origin` | Check the proxy and allowlist as described in [access from other addresses](../docs/local-mode.md#accessing-from-other-addresses), then run the start command again after editing |
+| `/api/` returns 502 | backend or web not ready, DNS issue, or port 8000 problem | Check `ps backend web` and the backend/web logs |
+| Missing table/column | Migration has not run to the current version | On the local stack, run the start command again so `migrate` runs migrations automatically, and check `logs migrate`; compare with `backend/alembic/versions/` |
+| Upload fails | Object storage bucket, presigned URL or credential configuration mismatch | Check the browser request address (same-origin `/my-app-storage/` in local and local-dev), the bucket configuration, and the object-storage/createbuckets logs |
+| Task stalls after upload | Worker not consuming, queue routing or Redis problem | Check both worker logs, `default_queue`/`video_queue`, Redis, and task_jobs status |
+| PDF worker fails to load | Nginx `.mjs` MIME or build output mismatch | Compare the `.mjs` MIME and `scripts/smoke-frontend-image.sh` |
+| worker restarts repeatedly and the logs show `kombu.exceptions.VersionMismatch` (redis-py version below what kombu requires) | An unpinned kombu upgraded to a version that requires redis-py 6.1+, while `backend/requirements.txt` pins `redis==5.0.1` | Keep `celery==5.3.6`, `kombu==5.3.6` and `redis==5.0.1` consistent; rebuild the backend and worker images; backend CI's `pip check` and `backend_worker_smoke` block incompatible combinations before merge |

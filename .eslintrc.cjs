@@ -11,6 +11,7 @@ module.exports = {
   parser: '@typescript-eslint/parser',
   plugins: ['react-refresh'],
   rules: {
+    'plugin-boundary': 'error',
     'react-refresh/only-export-components': [
       'warn',
       { allowConstantExport: true },
@@ -33,6 +34,7 @@ module.exports = {
       rules: {
         '@typescript-eslint/no-empty-function': 'off',
         'no-global-assign': 'off',
+        'plugin-boundary': 'off',
       },
     },
     {

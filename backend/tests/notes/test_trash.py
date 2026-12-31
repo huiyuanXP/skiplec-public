@@ -38,7 +38,12 @@ from app.core.db_models import (
     NoteTrash,
     TaskJob,
 )
-from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
+from app.kernel.artifacts import (
+    ArtifactStoreError,
+    FileArtifactError,
+    get_artifact_store,
+    workspace_for_task_folder,
+)
 from app.kernel.history_usage import StoredFiles
 from app.learning.chapters import Chapter
 from app.learning.grading import Verdict
@@ -69,7 +74,7 @@ from app.persistence.knowledge_relations import DataApiRelationStore
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.s3_service import S3Service
 from app.shared.user_paths import get_user_app_path, get_user_base_dir, resolve_user_task_folder
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts
+from app.vibe_study.artifacts import VibeArtifacts
 from tests.learning.test_quiz_store_contract import answered, make_question, make_set
 from tests.notes.data_api_scratch import scratch_database as scratch_database_context
 from tests.pdf_factory import Page, make_pdf
@@ -2259,7 +2264,7 @@ def test_a_failed_restore_snapshot_cleanup_keeps_both_explanations_reachable(har
 
     def fail_once(self, delete_id):
         if delete_id == old_id:
-            raise ArtifactError("storage down")
+            raise FileArtifactError("storage down")
         return original_delete(self, delete_id)
 
     with monkeypatch.context() as broken:
@@ -2298,7 +2303,7 @@ def test_a_failed_explanation_purge_keeps_the_entry_for_the_next_run(harness, mo
 
     def fail_once(self, item_id):
         if item_id == delete_id:
-            raise ArtifactError("storage down")
+            raise FileArtifactError("storage down")
         return original_delete(self, item_id)
 
     with monkeypatch.context() as broken:
@@ -2366,7 +2371,7 @@ def test_a_failed_explanation_delete_keeps_the_current_explanation(harness, monk
     snapshots = f"users/{harness.alice}/vibe_study/deleted_explanations/"
 
     def fail_snapshot(self, delete_id, document):
-        raise ArtifactError("storage down")
+        raise FileArtifactError("storage down")
 
     with monkeypatch.context() as broken:
         broken.setattr(VibeArtifacts, "write_deleted_explanation", fail_snapshot)
@@ -2383,6 +2388,38 @@ def test_a_failed_explanation_delete_keeps_the_current_explanation(harness, monk
     assert harness.trash_list(harness.alice) == []
     assert S3Service().list_files(prefix=snapshots) == []
     assert artifacts.read_explanation("lecture") is not None
+
+
+@BOTH_BACKENDS
+def test_permanent_delete_maps_artifact_store_errors_to_500_and_file_errors_to_503(harness, monkeypatch):
+    store_failure, file_failure = "20261215T120003-aaaaaa", "20261215T120004-bbbbbb"
+    _seed_sheet(harness.alice, store_failure, "Store failure sheet")
+    _seed_sheet(harness.alice, file_failure, "File failure sheet")
+    for sheet_id in (store_failure, file_failure):
+        assert harness.api(harness.alice, "DELETE", f"/api/cheatsheets/{sheet_id}").status_code == 200
+
+    def fail_with(error):
+        def fail(self, _sheet_id):
+            raise error
+
+        return fail
+
+    with monkeypatch.context() as broken:
+        broken.setattr(SheetArtifacts, "remove", fail_with(ArtifactStoreError("artifact index unavailable")))
+        failed = harness.call(harness.alice, "DELETE", f"/trash/cheatsheet/{store_failure}")
+    assert failed.status_code == 500, failed.text
+    assert harness.row_exists("artifact_trash", store_failure)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(SheetArtifacts, "remove", fail_with(FileArtifactError("file storage unavailable")))
+        failed = harness.call(harness.alice, "DELETE", f"/trash/cheatsheet/{file_failure}")
+    assert failed.status_code == 503, failed.text
+    assert harness.row_exists("artifact_trash", file_failure)
+
+    for sheet_id in (store_failure, file_failure):
+        assert harness.call(harness.alice, "DELETE", f"/trash/cheatsheet/{sheet_id}").status_code == 200
+        assert not harness.row_exists("artifact_trash", sheet_id)
+        assert SheetArtifacts(harness.alice).get(sheet_id) is None
 
 
 def _seed_translation(user: str, task_id: str, file_name: str = "paper.md") -> dict:

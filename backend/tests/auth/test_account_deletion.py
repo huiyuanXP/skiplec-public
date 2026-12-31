@@ -31,6 +31,8 @@ from app.core.db_models import (
     ChatMessage,
     ChatUserInstruction,
     NoteShare,
+    PluginDocumentLinkRow,
+    PluginDocumentRow,
     TaskJob,
 )
 from app.main import app
@@ -299,6 +301,64 @@ def test_expired_deletion_hard_deletes_rows_and_storage_objects(
         assert session.get(ChatUserInstruction, account.subject) is None
         assert session.get(ArtifactRow, "artifact-delete") is None
         assert session.get(ArtifactRow, "artifact-other") is not None
+
+
+def test_expired_deletion_removes_plugin_documents_and_their_files(
+    deletion_env: DeletionEnv, fake_clerk_identity_deleter: Any
+) -> None:
+    account = deletion_env.account
+    username = account.storage_owner_key
+    plugin_root = get_user_app_dir(username, "plugin_documents")
+    content_file = f"{plugin_root}/.artifacts/structured/plugin.puzzle.cards/guide/v1.json"
+    assert UniversalFileHandler.write_bytes(content_file, b'{"title": "Guide"}', require_s3_sync=True)
+    with Session(deletion_env.sqlite_engine) as session:
+        session.add(
+            PluginDocumentRow(
+                id="doc-delete",
+                clerk_user_id=account.subject,
+                kind="plugin.puzzle.cards",
+                key="guide",
+                name="Guide",
+            )
+        )
+        session.flush()
+        session.add(
+            PluginDocumentLinkRow(
+                document_id="doc-delete", target_type="note", target_id="note-delete"
+            )
+        )
+        session.add(
+            PluginDocumentRow(
+                id="doc-keep",
+                clerk_user_id="user_kept",
+                kind="plugin.puzzle.cards",
+                key="keep",
+                name="Keep",
+            )
+        )
+        session.commit()
+
+    current = CurrentUser(
+        clerk_user_id=account.subject,
+        username=username,
+        role=account.role,
+        issuer=ISSUER,
+        email=EMAIL,
+    )
+    old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=8)
+    account_deletion.schedule_deletion(current, EMAIL, store=deletion_env.store, now=old)
+
+    outcome = account_deletion.purge_due_deletions(store=deletion_env.store)
+
+    assert outcome.purged == 1
+    assert outcome.failed == 0
+    assert deletion_env.store.get(ISSUER, account.subject) is None
+    assert not os.path.exists(plugin_root)
+    assert S3Service().list_files(prefix=f"users/{username}/plugin_documents/") == []
+    with Session(deletion_env.sqlite_engine) as session:
+        assert session.get(PluginDocumentRow, "doc-delete") is None
+        assert session.exec(select(PluginDocumentLinkRow)).all() == []
+        assert session.get(PluginDocumentRow, "doc-keep") is not None
 
 
 def test_delete_artifact_rows_uses_literal_workspace_prefix(deletion_env: DeletionEnv) -> None:

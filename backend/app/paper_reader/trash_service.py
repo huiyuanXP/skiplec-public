@@ -14,6 +14,7 @@ from pathlib import Path
 from app.document_parsing.execution import stop_dispatched_task
 from app.document_parsing.task_service import TaskType, task_manager
 from app.kernel.artifacts import (
+    FileArtifactError,
     delete_artifact_workspaces,
     purge_artifact_kind,
     workspace_for_task_folder,
@@ -30,7 +31,6 @@ from app.shared.logger import get_logger
 from app.shared.s3_service import S3Service
 from app.shared.storage_utils import use_object_storage
 from app.shared.user_paths import resolve_user_task_folder
-from app.vibe_study.artifacts import ArtifactError
 
 from .lens_service import PAPER_HIGHLIGHT_TRACK, delete_lens_workspace, get_lens_workspace_path, locked_lens
 from .parse_job import cancel_paper_parse_task
@@ -110,20 +110,20 @@ def _delete_paper_files(username: str, document_id: str, paper_dir: str) -> None
         try:
             files = s3.list_files_strict(prefix=prefix)
         except Exception as exc:
-            raise ArtifactError("Failed to list the paper files for deletion") from exc
+            raise FileArtifactError("Failed to list the paper files for deletion") from exc
         metadata_key = build_paper_reader_s3_key(username, document_id, PAPER_READER_METADATA_FILE)
         keys = sorted({str(file.get("name") or "") for file in files} - {metadata_key, ""})
         for key in keys:
             if not s3.delete_file(key, missing_ok=True):
-                raise ArtifactError(f"Failed to delete paper object {key}")
+                raise FileArtifactError(f"Failed to delete paper object {key}")
         if not s3.delete_file(metadata_key, missing_ok=True):
-            raise ArtifactError("Failed to delete the paper metadata object")
+            raise FileArtifactError("Failed to delete the paper metadata object")
     try:
         shutil.rmtree(paper_dir)
     except FileNotFoundError:
         pass
     except OSError as exc:
-        raise ArtifactError("Failed to delete the paper directory") from exc
+        raise FileArtifactError("Failed to delete the paper directory") from exc
 
 
 def _delete_paper_progress(clerk_user_id: str, document_id: str) -> None:
@@ -132,13 +132,13 @@ def _delete_paper_progress(clerk_user_id: str, document_id: str) -> None:
     try:
         get_progress_store().delete_note(clerk_user_id, document_id)
     except ProgressStoreError as exc:
-        raise ArtifactError("Failed to delete the paper progress") from exc
+        raise FileArtifactError("Failed to delete the paper progress") from exc
 
 
 def purge_paper(username: str, clerk_user_id: str, document_id: str) -> bool:
     """Delete a trashed paper's own files and rows; False when another purge already finished it.
 
-    The caller has claimed the trash marker. Any failed step raises `ArtifactError` and keeps
+    The caller has claimed the trash marker. Any failed step raises `FileArtifactError` and keeps
     the marker, so the next run repeats the purge from the start.
     """
     store = get_trash_store()
@@ -146,7 +146,7 @@ def purge_paper(username: str, clerk_user_id: str, document_id: str) -> bool:
     try:
         migrate_chat_note_ids(username, clerk_user_id, retiring_key=chat_key)
     except Exception as exc:
-        raise ArtifactError("Failed to migrate the paper chat keys") from exc
+        raise FileArtifactError("Failed to migrate the paper chat keys") from exc
     try:
         with locked_paper_parse(username, document_id):
             if not store.is_trashed(clerk_user_id, "paper", document_id):
@@ -159,49 +159,49 @@ def purge_paper(username: str, clerk_user_id: str, document_id: str) -> bool:
                         document_id, clerk_user_id, task_types=[TaskType.PAPER_PARSE]
                     )
                 except Exception as exc:
-                    raise ArtifactError("Failed to delete the paper parse tasks") from exc
+                    raise FileArtifactError("Failed to delete the paper parse tasks") from exc
                 with locked_translation(username, document_id):
                     if not delete_translation_store(username, document_id):
-                        raise ArtifactError("Failed to delete the paper translation")
+                        raise FileArtifactError("Failed to delete the paper translation")
                     try:
                         clear_translation_trash(clerk_user_id, document_id)
                     except Exception as exc:
-                        raise ArtifactError("Failed to clear the paper translation trash entry") from exc
+                        raise FileArtifactError("Failed to clear the paper translation trash entry") from exc
                     try:
                         purge_artifact_kind(workspace_for_task_folder(tasks_dir), "paper.translation")
                     except Exception as exc:
-                        raise ArtifactError("Failed to delete the paper translation artifacts") from exc
+                        raise FileArtifactError("Failed to delete the paper translation artifacts") from exc
                 with locked_lens(username, document_id):
                     if not delete_lens_workspace(username, document_id):
-                        raise ArtifactError("Failed to delete the Lens workspace")
+                        raise FileArtifactError("Failed to delete the Lens workspace")
                     try:
                         purge_artifact_kind(workspace_for_task_folder(tasks_dir), PAPER_HIGHLIGHT_TRACK.kind)
                     except Exception as exc:
-                        raise ArtifactError("Failed to delete the paper annotation artifacts") from exc
+                        raise FileArtifactError("Failed to delete the paper annotation artifacts") from exc
                 try:
                     _purge_paper_chat(username, clerk_user_id, chat_key)
-                except ArtifactError:
+                except FileArtifactError:
                     raise
                 except Exception as exc:
-                    raise ArtifactError("Failed to delete the paper conversations") from exc
+                    raise FileArtifactError("Failed to delete the paper conversations") from exc
                 try:
                     delete_artifact_workspaces([workspace_for_task_folder(paper_dir)])
                 except Exception as exc:
-                    raise ArtifactError("Failed to delete the paper artifact rows") from exc
+                    raise FileArtifactError("Failed to delete the paper artifact rows") from exc
                 _delete_paper_files(username, document_id, paper_dir)
                 _delete_paper_progress(clerk_user_id, document_id)
                 _remove_empty_task_dirs(tasks_dir)
                 return store.delete_container(clerk_user_id, "paper", document_id)
-            except ArtifactError:
+            except FileArtifactError:
                 raise
             except Exception as exc:
-                raise ArtifactError("Failed to delete the paper") from exc
+                raise FileArtifactError("Failed to delete the paper") from exc
             finally:
                 invalidate_paper_document_ids(username)
-    except ArtifactError:
+    except FileArtifactError:
         raise
     except Exception as exc:
-        raise ArtifactError("Failed to delete the paper") from exc
+        raise FileArtifactError("Failed to delete the paper") from exc
 
 
 def paper_trash_files(stored: StoredFiles, username: str, document_id: str) -> dict[str, int]:

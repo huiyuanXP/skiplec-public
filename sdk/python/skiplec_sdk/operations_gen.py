@@ -183,6 +183,10 @@ class DiffArtifacts(TypedDict):
     to_version: NotRequired[int | None]
 
 
+class DocumentId(TypedDict):
+    document_id: str
+
+
 class EditProposal(TypedDict):
     base_version: int
     changed: bool
@@ -214,6 +218,11 @@ class ExplanationResponse(TypedDict):
     created_at: str
     stale: bool
     has_previous: bool
+
+
+class ExportPluginDocument(TypedDict):
+    document_id: str
+    format: NotRequired[Literal["markdown", "json"]]
 
 
 class ExportPoints(TypedDict):
@@ -254,6 +263,11 @@ class GetHistory(TypedDict):
 
 class GetPaperProgress(TypedDict):
     paper_id: str
+
+
+class GetPluginDocument(TypedDict):
+    document_id: str
+    version: NotRequired[int | None]
 
 
 class GetPoint(TypedDict):
@@ -346,6 +360,14 @@ class ListCheckpoints(TypedDict):
 
 class ListPaperFoldersRequest(TypedDict):
     pass
+
+
+class ListPluginDocuments(TypedDict):
+    limit: NotRequired[int]
+    offset: NotRequired[int]
+    collection: NotRequired[str | None]
+    key: NotRequired[str | None]
+    link: NotRequired[str | None]
 
 
 class ListProposals(TypedDict):
@@ -486,6 +508,63 @@ class PlanOutline(TypedDict):
     language: NotRequired[str | None]
 
 
+class PluginDocumentContent(TypedDict):
+    id: str
+    plugin_id: str
+    collection: str
+    key: str
+    title: str
+    links: list[str]
+    version: int
+    size: int
+    created_at: str
+    updated_at: str
+    markdown: str
+    data: Any
+
+
+class PluginDocumentDeleted(TypedDict):
+    success: bool
+
+
+class PluginDocumentExport(TypedDict):
+    file_name: str
+    media_type: str
+    content: str
+
+
+class PluginDocumentHistory(TypedDict):
+    limit: NotRequired[int]
+    offset: NotRequired[int]
+    document_id: str
+
+
+class PluginDocumentSummary(TypedDict):
+    id: str
+    plugin_id: str
+    collection: str
+    key: str
+    title: str
+    links: list[str]
+    version: int
+    size: int
+    created_at: str
+    updated_at: str
+
+
+class PluginDocumentVersion(TypedDict):
+    version: int
+    title: str
+    size: int
+    created_at: str
+    status: str
+
+
+class PluginDocumentVersions(TypedDict):
+    versions: list[PluginDocumentVersion]
+    has_more: bool
+
+
 class PointChangeSummary(TypedDict):
     change_id: str
     at: str
@@ -552,6 +631,7 @@ class Proposal(TypedDict):
     writer_id: str | None
     writer_label: str | None
     created_at: str
+    plugin_id: str | None
     target_title: str | None
     notice: Literal["term_exists", "term_in_trash"] | None
     decided_at: str | None
@@ -561,6 +641,19 @@ class Proposal(TypedDict):
 
 class ProposalList(TypedDict):
     proposals: list[Proposal]
+
+
+type Link = str
+
+
+class PutPluginDocument(TypedDict):
+    collection: str
+    key: str
+    title: str
+    markdown: str
+    data: NotRequired[Any]
+    links: list[Link]
+    base_version: int
 
 
 type QuestionType = Literal["choice", "numeric", "open"]
@@ -683,6 +776,12 @@ class RewindHead(TypedDict):
     key: str
     version: int | None
     digest: str | None
+
+
+class RewindPluginDocument(TypedDict):
+    document_id: str
+    version: int
+    base_version: int
 
 
 class RewindResponse(TypedDict):
@@ -1201,6 +1300,11 @@ class PaperMoveResponse(TypedDict):
     results: list[PaperMoveResult]
 
 
+class PluginDocumentList(TypedDict):
+    documents: list[PluginDocumentSummary]
+    total: int
+
+
 class PointDetailResponse(TypedDict):
     id: str
     term: str
@@ -1478,6 +1582,22 @@ class OperationCalls(ABC):
     ) -> PaperReaderTranslationResponse: ...
     @overload
     def call(self, name: Literal["paper.update_folder"], input: UpdatePaperFolderRequest) -> PaperFolderResponse: ...
+    @overload
+    def call(self, name: Literal["plugin_document.delete"], input: DocumentId) -> PluginDocumentDeleted: ...
+    @overload
+    def call(self, name: Literal["plugin_document.export"], input: ExportPluginDocument) -> PluginDocumentExport: ...
+    @overload
+    def call(self, name: Literal["plugin_document.get"], input: GetPluginDocument) -> PluginDocumentContent: ...
+    @overload
+    def call(
+        self, name: Literal["plugin_document.history"], input: PluginDocumentHistory
+    ) -> PluginDocumentVersions: ...
+    @overload
+    def call(self, name: Literal["plugin_document.list"], input: ListPluginDocuments) -> PluginDocumentList: ...
+    @overload
+    def call(self, name: Literal["plugin_document.put"], input: PutPluginDocument) -> PluginDocumentSummary: ...
+    @overload
+    def call(self, name: Literal["plugin_document.rewind"], input: RewindPluginDocument) -> PluginDocumentSummary: ...
     @overload
     def call(self, name: Literal["progress.get"], input: GetProgress) -> NoteProgressResponse: ...
     @overload

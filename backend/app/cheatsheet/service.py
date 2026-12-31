@@ -16,8 +16,8 @@ from typing import Any, Protocol
 from app.cheatsheet.artifacts import SheetArtifacts, SheetMeta, new_sheet_id
 from app.cheatsheet.planner import AnswerReader, build_plan, load_evidence
 from app.cheatsheet.prompt import SourceNote, build_messages
-from app.cheatsheet.sources import NoteSource, NoteText, title_of
 from app.gateway.billing import CallAttribution
+from app.kernel.note_source import NoteSource, NoteText, title_of
 from app.learning import knowledge_backend
 from app.learning.models import KnowledgePoint
 from app.learning.service import PointNames

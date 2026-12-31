@@ -1,0 +1,67 @@
+[
+  {
+    "file": "frontend/pages/HtmlNotes/StudyAnchors.tsx",
+    "import": "frontend/services/api/vibeStudyApi",
+    "issue": "#184"
+  },
+  {
+    "file": "frontend/pages/HtmlNotes/renderedText.ts",
+    "import": "frontend/services/api/vibeStudyApi",
+    "issue": "#184"
+  },
+  {
+    "file": "frontend/services/api/index.ts",
+    "import": "frontend/services/api/cheatSheetApi",
+    "issue": "#183"
+  },
+  {
+    "file": "frontend/services/api/index.ts",
+    "import": "frontend/services/api/vibeStudyApi",
+    "issue": "#184"
+  },
+  {
+    "file": "plugins/cheatsheet/CourseCheatSheetAction.tsx",
+    "import": "frontend/components/ui/controls",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/CourseCheatSheetAction.tsx",
+    "import": "frontend/pages/Courses/CheatSheetDialog",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/CourseCheatSheetAction.tsx",
+    "import": "frontend/platform/lazyComponent",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/CourseCheatSheetAction.tsx",
+    "import": "frontend/platform/slots",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/client.tsx",
+    "import": "frontend/platform/lazyComponent",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/client.tsx",
+    "import": "frontend/platform/purposes",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/client.tsx",
+    "import": "frontend/platform/register",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/cheatsheet/client.tsx",
+    "import": "frontend/platform/slots",
+    "issue": "#183"
+  },
+  {
+    "file": "plugins/vibe-study/client.tsx",
+    "import": "frontend/components/VibeStudy/plugin",
+    "issue": "#184"
+  }
+]

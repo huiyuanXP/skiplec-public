@@ -41,7 +41,8 @@ interface NoteMapPanelProps {
 export function jumpForNode(map: NoteMap, nodeId: string): MapJump | null {
   if (nodeId === noteNodeId(map.task_id)) return { note: map.task_id }
   if (nodeId === PREREQUISITES_GROUP_ID) return null
-  if (nodeId.startsWith('sec:')) return { note: map.task_id, sec: nodeId.slice(4), node: nodeId }
+  const section = /^sec(?:@\d+)?:(.*)$/.exec(nodeId)
+  if (section) return { note: map.task_id, sec: section[1], node: nodeId }
   const point = map.points.find((candidate) => candidate.id === nodeId)
   if (!point) return null
   if (point.in_note) {
@@ -91,13 +92,13 @@ export function NoteMapPanel({ taskId, activeNodeId, onJump, onSelectNode, revis
     <MapRefreshAlert message={state.refreshError} onRetry={refresh} />
   )
 
-  if (map.points.length === 0) {
+  const hasPoints = map.points.length > 0
+  const pointHint = t('Terms you add as knowledge points show up here once they appear in the note.')
+  if (!hasPoints && map.sections.length === 0) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col">
         {staleAlert}
-        <MapNotice title={t('No knowledge points in this note yet')}>
-          {t('Terms you add as knowledge points show up here once they appear in the note.')}
-        </MapNotice>
+        <MapNotice title={t('No knowledge points in this note yet')}>{pointHint}</MapNotice>
       </div>
     )
   }
@@ -113,16 +114,22 @@ export function NoteMapPanel({ taskId, activeNodeId, onJump, onSelectNode, revis
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1">
-        <MapLegend
-          tones={(['new', 'reviewed', 'unmet'] as const).filter((tone) => map.points.some((p) => p.status === tone))}
-          relations={relationKinds}
-        />
-        <div className="ml-auto flex items-center gap-1">
-          <RelationSearch
-            scope={{ scope_type: 'note', scope_id: map.task_id }}
-            onGraphChanged={refresh}
-            className="h-7 px-2 text-xs"
+        {hasPoints ? (
+          <MapLegend
+            tones={(['new', 'reviewed', 'unmet'] as const).filter((tone) => map.points.some((p) => p.status === tone))}
+            relations={relationKinds}
           />
+        ) : (
+          <p className="text-xs text-muted-foreground">{pointHint}</p>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          {hasPoints && (
+            <RelationSearch
+              scope={{ scope_type: 'note', scope_id: map.task_id }}
+              onGraphChanged={refresh}
+              className="h-7 px-2 text-xs"
+            />
+          )}
           {map.course_id && (
             <Link to={`/courses/${map.course_id}/map`} className={cn(controlButton, 'h-7 px-2 text-xs')}>
               <ExternalLink aria-hidden="true" />

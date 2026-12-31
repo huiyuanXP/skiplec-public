@@ -280,6 +280,8 @@ export interface StreamingNoteMessage {
 /** SSE message of `POST /file_parser/notes/{task}/chapters/regenerate`. */
 export interface ChapterRegenerateMessage {
   type: 'start' | 'chapter_text' | 'chapter_done' | 'done' | 'error'
+  /** Rewrite task ID sent with `start`. */
+  task_id?: string
   chapter_id?: number
   title?: string
   max_chars?: number
@@ -883,6 +885,7 @@ export interface NoteHighlightUndoResponse extends NoteHighlightsResponse {
 export type TrashKind =
   | 'endpoint'
   | 'note'
+  | 'plugin_document'
   | 'paper'
   | 'folder'
   | 'paper_folder'
@@ -1012,6 +1015,7 @@ export interface TranscriptionSettings {
   chunk_seconds: number | null
   parallel: number | null
   timestamps: TranscriptionTimestamps | null
+  updated_at: string
 }
 
 export interface TranscriptionIssue {
@@ -1025,6 +1029,7 @@ export interface TranscriptionSettingsResponse {
 }
 
 export interface TranscriptionSettingsUpdateRequest {
+  base_updated_at: string | null
   endpoint_id: string
   model: string
   language: string

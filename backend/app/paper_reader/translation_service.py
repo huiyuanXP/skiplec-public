@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.kernel.artifact_legacy import record_paper_translation
-from app.kernel.artifacts import best_effort_record, get_artifact_store, workspace_for_task_folder
+from app.kernel.artifacts import FileArtifactError, best_effort_record, get_artifact_store, workspace_for_task_folder
 from app.kernel.recipe_runner import SavedResult
 from app.llm.translation_errors import TranslationError
 from app.notes.note_helpers import _get_task_lock
@@ -352,8 +352,6 @@ def _document_after_purge(username: str, task_id: str, hidden: set[int], layer: 
 
 
 def purge_trashed_translations(clerk_user_id: str, username: str, item_id: str) -> bool:
-    from app.vibe_study.artifacts import ArtifactError
-
     task_id, layer = parse_trash_item_id(item_id)
     with locked_translation(username, task_id):
         hidden = hidden_layers(clerk_user_id, task_id)
@@ -364,9 +362,9 @@ def purge_trashed_translations(clerk_user_id: str, username: str, item_id: str) 
             if store is not None:
                 _save_document(username, task_id, store)
             elif not delete_translation_store(username, task_id):
-                raise ArtifactError("Failed to delete the paper translation")
+                raise FileArtifactError("Failed to delete the paper translation")
         except (TranslationError, StorageReadError) as exc:
-            raise ArtifactError("Failed to purge the paper translation") from exc
+            raise FileArtifactError("Failed to purge the paper translation") from exc
         return get_trash_store().delete_container(clerk_user_id, "translation", item_id)
 
 

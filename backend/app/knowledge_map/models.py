@@ -17,7 +17,7 @@ PointStatus = Literal["new", "reviewed", "unmet"]
 
 
 class Section(BaseModel):
-    """A heading of the note that holds knowledge points; `id` is the reader's `sec=` slug."""
+    """A section heading whose `id` is the reader's `sec=` slug."""
 
     id: str
     title: str
@@ -102,7 +102,7 @@ class NoteMap(BaseModel):
     task_id: str
     title: str
     course_id: str | None
-    # Sections that hold points (and their ancestors), in document order.
+    # All headings except the note title, in document order.
     sections: list[Section]
     points: list[NotePoint]
     edges: list[Edge]

@@ -1,83 +1,85 @@
-# CI 与开发脚本
+# CI and development scripts
 
-所有命令从仓库根目录执行。Docker 应用栈见 [deploy](../deploy/README.md)，浏览器 smoke 见 [e2e](../e2e/README.md)。
+English · [简体中文](README.zh-CN.md)
+
+Run every command from the repository root. For the Docker app stack see [deploy](../deploy/README.md), and for browser smoke tests see [e2e](../e2e/README.md).
 
 
-## 文件
+## Files
 
-### CI 与本地镜像
+### CI and local images
 
-| 文件 | 职责 |
+| File | Responsibility |
 | --- | --- |
-| `ci.sh` | 按阶段登记并行任务，`--help` 列出当前检出支持的阶段和镜像目标。镜像构建失败时按 90s 递增间隔最多尝试 4 次（`DOCKER_BUILD_RETRY_DELAY` 调整间隔） |
-| `backend-test.sh` | 在当前 checkout 自己的测试栈里运行后端 pytest：全量或目录用多进程，单个测试文件用单进程；按依赖文件哈希选镜像，按内存排队，结束或中断后删除自己的容器、网络和卷。`ci.sh` 复用其中的镜像、项目名和清理函数 |
-| `heavy.sh` | 全机测试名额：前端重型命令直接用它运行，1–3 个测试文件的 `vitest run` 立即开始；`backend-test.sh` 与 `ci.sh` 的后端阶段取得后端名额，`ci.sh` 的 `frontend`、`frontend-unit`、`frontend-browser`、`scenarios` 与 `containers` 阶段各取得一个前端名额 |
-| `install-node-deps.sh` | 按锁文件安装根项目依赖 |
-| `actionlint.sh` | 下载固定 release、校验 SHA256、运行 workflow lint |
-| `check_docs.py` | 校验 Markdown 相对链接与 `#` 标题锚点、模块 README 被 `docs/README.md` 索引、README 中反引号文件名存在、`docs/features.md` 每行最多 200 字；属于 contracts 阶段 |
-| `check_migrations.py` | 校验已合入的 Alembic 迁移与编号 SQL 文件。优先取 `MIGRATION_BASE`，否则用本地 `dev` 与 HEAD 的共同祖先。公开版缺少 `dev` 时使用本地 `main`。找不到基准时退出码为 2 |
-| `check_frontend_docker_context.py` | 解析 Vite 配置、tsconfig 的 paths/include、`import.meta.glob` 与 package workspaces，校验 `deploy/Dockerfile.frontend.dockerignore` 放行全部前端构建源码根目录并排除 node_modules/coverage；属于 contracts 阶段 |
-| `check-tracked-secrets.sh` | 检查 tracked 环境/PEM/私钥与常见凭据模式 |
-| `smoke-frontend-image.sh` | 在最终 Nginx 镜像检查页面、PDF worker/MIME 等静态服务合同 |
+| `ci.sh` | Registers stages as parallel tasks; `--help` lists the stages and image targets supported by the current checkout. When an image build fails, it makes up to 4 attempts in total, waiting 90s longer after each failure (`DOCKER_BUILD_RETRY_DELAY` sets the base interval) |
+| `backend-test.sh` | Runs backend pytest in the checkout's own test stack: multiple processes for the full suite or a directory, a single process for one test file; picks the image by dependency file hash, queues by memory, and deletes its own containers, network and volumes when it finishes or is interrupted. `--types` runs the backend type check in the same image without starting the database. `ci.sh` reuses its image, project name and cleanup functions |
+| `heavy.sh` | Machine-wide test slots: heavy frontend commands run directly through it, and `vitest run` on 1–3 test files starts immediately; `backend-test.sh` and the backend stages of `ci.sh` take a backend slot, and the `frontend`, `frontend-unit`, `frontend-browser`, `scenarios` and `containers` stages of `ci.sh` each take one frontend slot |
+| `install-node-deps.sh` | Installs root project dependencies from the lockfile |
+| `actionlint.sh` | Downloads a pinned release, verifies its SHA256 and runs workflow lint |
+| `check_docs.py` | Validates Markdown relative links and `#` heading anchors, that `docs/README.md` indexes each module README, that backtick file names in READMEs exist, that every line of `docs/features.md` is at most 200 characters, and that each public document exists as `X.md` and `X.zh-CN.md` with matching headings, code blocks, tables, lists, inline code and links; with `DOCS_LANGUAGE_MISMATCH=warn`, mismatches between the versions are only warnings; runs in the contracts stage |
+| `check_migrations.py` | Validates the merged Alembic migrations and numbered SQL files. It uses `MIGRATION_BASE` when set, otherwise the merge base of local `dev` and HEAD. Without `dev` (the public edition) it uses local `main`. It exits with code 2 when it finds no base |
+| `check_frontend_docker_context.py` | Parses the Vite config, tsconfig paths/include, `import.meta.glob` and package workspaces, then checks that `deploy/Dockerfile.frontend.dockerignore` allows every frontend build source root and excludes node_modules/coverage; runs in the contracts stage |
+| `check-tracked-secrets.sh` | Checks tracked environment files, PEM files, private keys and common credential patterns |
+| `smoke-frontend-image.sh` | Checks the static serving contract in the final Nginx image: pages, PDF worker/MIME and so on |
 
-### Operation 客户端生成
+### Operation client generation
 
-| 文件 | 职责 |
+| File | Responsibility |
 | --- | --- |
-| `generate-sdk.sh` | `pnpm sdk:generate` 的入口。在 `backend-test` 容器运行 [export_sdk.py](../backend/scripts/export_sdk.py) 导出契约和 Python 代码，再用 vite-node 生成 TypeScript 代码 |
-| `sdk/generate-ts.ts`、`sdk/generateTs.ts` | 前者读取 `sdk/operations.json` 并写入 [SDK](../sdk/README.md)，后者生成 TypeScript 输入输出类型、后台任务集合与工具定义 |
-| `sdk/generateTs.test.ts`、`sdk/client.test.ts` | 检查生成物漂移、生成结果可重复性、类型推断、任务启动、错误映射和取消信号 |
+| `generate-sdk.sh` | Entry point for `pnpm sdk:generate`. Runs [export_sdk.py](../backend/scripts/export_sdk.py) in the `backend-test` container to export the contract and Python code, then generates TypeScript code with vite-node |
+| `sdk/generate-ts.ts`, `sdk/generateTs.ts` | The first reads `sdk/operations.json` and writes [SDK](../sdk/README.md); the second generates TypeScript input/output types, the background task set and tool definitions |
+| `sdk/generateTs.test.ts`, `sdk/client.test.ts` | Check generated-artifact drift, reproducibility of generation, type inference, task startup, error mapping and cancellation signals |
 
-### 模型数据
+### Model data
 
-| 文件 | 职责 |
+| File | Responsibility |
 | --- | --- |
-| `update_model_efforts.py` | `uv run --with 'httpx[http2]' python scripts/update_model_efforts.py` 从 OpenRouter 模型列表（`https://openrouter.ai/api/v1/models`，`--source` 可读取本地 JSON）生成 `backend/app/llm/model_efforts.json`：每个模型记录它支持的思考强度，跳过带 `:` 的变体与 `~` 别名，带日期的模型同时登记无日期基名，同名取最新 `created` |
+| `update_model_efforts.py` | `uv run --with 'httpx[http2]' python scripts/update_model_efforts.py` generates `backend/app/llm/model_efforts.json` from the OpenRouter model list (`https://openrouter.ai/api/v1/models`; `--source` can read a local JSON file): each model records the thinking efforts it supports; it skips variants (ids with `:`) and `~` aliases, also registers the undated base name of dated models, and takes the newest `created` when names collide |
 
-### 前端控件与报错显示
+### Frontend controls and error display
 
-| 文件 | 职责 |
+| File | Responsibility |
 | --- | --- |
-| `iconButtonAudit.ts` | 解析层：用 TypeScript AST 扫描非测试 `.tsx`，检查规则包括：可点击控件（`button`、`a`、带 `to`/`href` 的 `Link`/`NavLink`、展开 dnd-kit `attributes` 的 `div`/`span`、带输入属性的 `role="button"`/`role="separator"`）；只有图标的控件必须有无障碍名称（`aria-label`、`aria-labelledby`、可见文字或 `title`）且直接位于 `<Tooltip>` 内（间接包裹也报错）；`aria-hidden="true"` 的指针代理按钮不进入无障碍树，不计为控件；图标控件不得带原生 `title`；翻译文件的 `aria-label` 不得是字面量；`aria-label` 的 `t('…')` key 在英文和中文 locale 中都必须存在；可点击控件的原生 `title` 必须与可见文字表达式相同或经截断函数包裹；带 `onClick` 的 `div`/`span` 必须有 role；带 `role="presentation"` 的 `onClick` `div`/`span` 不得有直接文字子节点或 `cursor-pointer` |
-| `iconButtonAudit.test.ts` | 守卫：任何缺口让 `npm test` 失败并打印文件、行号与修法；每条规则各有 fixture；同时要求扫描到至少 100 个文件与 100 个控件，扫描器失效时同样失败 |
-| `audit-icon-buttons.ts` | CLI：`corepack pnpm exec vite-node scripts/audit-icon-buttons.ts [--json]`，打印扫描文件数、控件总数与各缺口明细 |
-| `dialogTextAudit.ts`、`dialogTextAudit.test.ts` | 用 TypeScript AST 扫描 `frontend/` 和 `plugins/` 下的非测试 TSX。Vitest 检查 `<dialog>`、带 `dialog` 或 `alertdialog` 角色的元素、`ModalFrame`、`MapDialog`、`DeleteConfirmDialog` 的正文和文字属性，以及浏览器 `prompt`、`confirm`、`alert` 首个参数中的英文常量。支持直接调用及 `window.`、`globalThis.` 调用，跳过局部同名绑定。另检查所在文件的 `t()` 字面量键和接收组件翻译的属性在中文词典中的缺项。 |
-| `generate_language_forms.py` | 用 `python3 scripts/generate_language_forms.py /path/to/Unihan.zip` 从 Unicode 15.1 生成 `frontend/lib/contentLanguageForms.ts` 的简繁专用字表。 |
-| `errorDisplayAudit.ts` | 用 TypeScript AST 扫描 `frontend/` 和 `plugins/` 的 `.ts`、`.tsx`，跳过测试、构建产物与 `frontend/offline/`。在单个文件内按命名与赋值追踪异常、错误字段（含 `error_message`、`*_error`、`unavailable_reason`）、`json()` 和 `JSON.parse()` 结果的 `detail`、`error`，以及 `errors`、`failures` 或以 `Errors`、`Failures` 结尾的集合索引（固定文案表放行）。检查 JSX 正文、`title`、`placeholder`、`alt`、`aria-` 文字属性（`label`、`description`、`valuetext`、`roledescription`、`placeholder`、`braillelabel`、`brailleroledescription`）、`notify`、`notifyError`、`alert` 和 `t()`。误报按出现次数逐条加入 `EXCEPTIONS`，填写仓库相对路径 `file`、检查输出的原样片段 `snippet` 和理由 `reason` |
-| `errorDisplayAudit.test.ts` | Vitest 要求扫描超过 100 个文件。直接显示报错原文、将其传给 `t()` 或保留失效例外都会让测试失败。用例覆盖别名、局部函数、状态更新与例外匹配 |
+| `iconButtonAudit.ts` | Parser layer: scans non-test `.tsx` files with a TypeScript AST and checks these rules: clickable controls (`button`, `a`, `Link`/`NavLink` with `to`/`href`, `div`/`span` spreading dnd-kit `attributes`, `role="button"`/`role="separator"` (a separator needs interaction attributes)); icon-only controls must have an accessible name (`aria-label`, `aria-labelledby`, visible text or `title`) and sit directly inside `<Tooltip>` (indirect wrapping is also reported); pointer proxy buttons with `aria-hidden="true"` are outside the accessibility tree and do not count as controls; icon controls carry no native `title`; `aria-label` is never a literal in a file that translates its text; the key of `t('…')` in `aria-label` exists in both the English and Chinese locales; a clickable control's native `title` equals its visible text expression or is wrapped in the truncation function; a `div`/`span` with `onClick` has a role; a `div`/`span` with `onClick` and `role="presentation"` has no direct text children and no `cursor-pointer` |
+| `iconButtonAudit.test.ts` | Guard: any gap fails `npm test` and prints the file, line and fix; each rule has its own fixture; it also requires scanning more than 100 files and more than 100 controls, and fails when the scanner stops working |
+| `audit-icon-buttons.ts` | CLI: `corepack pnpm exec vite-node scripts/audit-icon-buttons.ts [--json]` prints the number of scanned files, total controls and each gap |
+| `dialogTextAudit.ts`, `dialogTextAudit.test.ts` | Scans non-test TSX under `frontend/` and `plugins/` with a TypeScript AST. Vitest checks the body and text attributes of `<dialog>`, elements with the `dialog` or `alertdialog` role, `ModalFrame`, `MapDialog` and `DeleteConfirmDialog`, plus English constants in the first argument of browser `prompt`, `confirm` and `alert`. Direct calls and `window.`/`globalThis.` calls are supported, and local bindings of the same name are skipped. It also checks the literal `t()` keys in the file and the translated props of the receiving components for missing entries in the Chinese dictionary. |
+| `generate_language_forms.py` | Runs `python3 scripts/generate_language_forms.py /path/to/Unihan.zip` to generate the traditional-only and simplified-only character lists in `frontend/lib/contentLanguageForms.ts` from Unicode 15.1. |
+| `errorDisplayAudit.ts` | Scans `.ts` and `.tsx` files under `frontend/` and `plugins/` with a TypeScript AST, skipping tests, build output and `frontend/offline/`. Within each file it follows exceptions, error fields (including `error_message`, `*_error` and `unavailable_reason`), the `detail` and `error` of `json()` and `JSON.parse()` results, and index expressions on `errors`, `failures` or collections ending in `Errors`/`Failures` (fixed message tables are allowed), tracking them by name and assignment. It checks JSX body text, `title`, `placeholder`, `alt`, the text attributes `aria-label`, `aria-description`, `aria-valuetext`, `aria-roledescription`, `aria-placeholder`, `aria-braillelabel` and `aria-brailleroledescription`, `notify`, `notifyError`, `alert` and `t()`. False positives are added to `EXCEPTIONS` one entry per occurrence, with the repository-relative path `file`, the exact output snippet `snippet` and the reason `reason` |
+| `errorDisplayAudit.test.ts` | Vitest requires scanning more than 100 files. Displaying raw error text directly, passing it to `t()`, or keeping a stale exception makes the test fail. Cases cover aliases, local functions, state updates and exception matching |
 
 
-### 课程批处理
+### Course batch processing
 
-| 文件 | 职责 |
+| File | Responsibility |
 | --- | --- |
-| `lecture_batch.py` | 标准库 CLI（`uv run scripts/lecture_batch.py MANIFEST`）：按 manifest 逐讲对运行中的本地栈（`--api` 依次取参数、环境变量 `SKIPLEC_API`、默认 `http://localhost:8088`，末尾带不带 `/api` 均可，可选 `--token`）补充已有笔记或生成新笔记，`provider` 默认为空，使用服务端派发时的默认 Endpoint |
+| `lecture_batch.py` | Standard-library CLI (`uv run scripts/lecture_batch.py MANIFEST`): runs each lecture in the manifest against a running local stack (`--api` takes the argument, then the `SKIPLEC_API` environment variable, then defaults to `http://localhost:8088`; with or without a trailing `/api`; optional `--token`) to enrich existing notes or generate new notes. `provider` defaults to empty, which uses the server's default endpoint at dispatch time |
 
-manifest 字段：`output_dir`（支持 `~`）、`lectures[]` 的 `id`、`title`、`action`（`enrich`/`generate`/`skip`）、`skiplec_task`、`slides_pdf`。音频取 `<output_dir>/<id>/` 下唯一的 `.m4a/.mp3/.wav/.mp4`；无音频、多个音频、`skip`、generate 缺 PDF 的讲次报告后跳过。
+Manifest fields: `output_dir` (supports `~`), and for each entry in `lectures[]`: `id`, `title`, `action` (`enrich`/`generate`/`skip`), `skiplec_task` and `slides_pdf`. Audio is the single `.m4a/.mp3/.wav/.mp4` file under `<output_dir>/<id>/`; lectures with no audio, several audio files, an unknown action, action `skip`, `generate` without a PDF, or `enrich` without `skiplec_task` are reported and skipped.
 
-- `enrich`：`POST /recording`（`task_folder=skiplec_task`、`selected_sources=transcript`）→ 轮询 → `POST /notes/{task_folder}/enrich`（`--force`、`--language` 可选）→ 轮询，打印 `backup_path` 与每章状态；409 “already enriched” 记为 skipped。
-- `generate`：新建 `YY-MM-DD-HH-MM-xxxxxx` 任务目录 → `POST /slides` 与 `POST /recording` 共用该目录 → 轮询两个任务 → `POST /generate-note`（`mode=chaptered`，不带大纲审阅，直接完整生成）→ 轮询。
-- 选项：`--only ID...`、`--dry-run`（打印计划，不发请求）、`--model`（笔记生成与丰富）、`--parse-model`（`/slides` 与 `/recording` 的解析模型，缺省同 `--model`）、`--poll-interval`、`--timeout-min`。有失败讲次时退出码非零。
-- 结果写入 `<manifest stem>.results.json`（`id → {action, status: done|skipped|failed, task_folder, task_ids, backup_path?, message}`），与已有文件合并，已 `done` 的条目不会被 `skipped` 覆盖；manifest 本身只读。
-- 测试：`python3 scripts/tests/test_lecture_batch.py`（假 opener，无网络）。
+- `enrich`: `POST /file_parser/recording` (`task_folder=skiplec_task`, `selected_sources=transcript`) → poll → `POST /file_parser/notes/{task_folder}/enrich` (optional `--force`, `--language`) → poll, printing `backup_path` and each chapter's status; a 409 "already enriched" is recorded as skipped.
+- `generate`: creates a new `YY-MM-DD-HH-MM-xxxxxx` task folder → `POST /file_parser/slides` and `POST /file_parser/recording` share that folder → poll both tasks → `POST /file_parser/generate-note` (`mode=chaptered`, no outline review, straight to full generation) → poll.
+- Options: `--only ID...`, `--dry-run` (prints the plan, sends no requests), `--model` (note generation and enrichment), `--parse-model` (parse model for `/file_parser/slides` and `/file_parser/recording`, defaults to `--model`), `--poll-interval`, `--timeout-min`. The exit code is non-zero when any lecture fails.
+- Results are written to `<manifest stem>.results.json` (`id → {action, status: done|skipped|failed, task_folder, task_ids, backup_path?, message}`), merged with an existing file; an entry already `done` is not overwritten by `skipped`; the manifest itself is read-only.
+- Tests: `python3 scripts/tests/test_lecture_batch.py` (fake opener, no network).
 
 ### Skiplec CLI
 
-`pnpm skiplec <note|paper> ...` 或 `npm run -s skiplec -- daemon <start|stop|status>`（`node scripts/skiplec.mjs`）让 agent 对运行中的本地栈（local 模式，无登录）跑 ParseNote / PaperReader 全流程并把结果写入磁盘，或控制宿主机上的 Skiplec daemon。`daemon` 只依赖 Node ≥ 22.18 与 npm：入口用 Node 内置类型剥离直接加载 `scripts/skiplec/args.ts` 与 `scripts/skiplec/daemon.ts`；`note`、`paper` 经 `vite-node scripts/skiplec-cli.ts` 运行，缺少 `node_modules` 时提示先在仓库根目录运行 `npm ci`。运行时用 `pnpm -s skiplec ...`：`-s` 关闭 pnpm 的命令回显。密钥优先放环境变量 `SKIPLEC_API_KEY`（或 `--api-key-env NAME` 指定的变量），不进入 argv 与 shell 历史；CLI 在所有输出中把已知密钥替换为 `***`。
+`pnpm skiplec <note|paper> ...` or `npm run -s skiplec -- daemon <start|stop|status>` (`node scripts/skiplec.mjs`) lets an agent run the full ParseNote / PaperReader flow against a running local stack (local mode, no login) and write the results to disk, or control the Skiplec daemon on the host machine. `daemon` depends only on Node ≥ 22.18 and npm: the entry point uses Node's built-in type stripping to load `scripts/skiplec/args.ts` and `scripts/skiplec/daemon.ts` directly; `note` and `paper` run through `vite-node scripts/skiplec-cli.ts`, and when `node_modules` is missing it tells you to run `npm ci` at the repository root first. Run it as `pnpm -s skiplec ...`: `-s` turns off pnpm's command echo. Prefer the `SKIPLEC_API_KEY` environment variable (or the variable named by `--api-key-env NAME`) so the key stays out of argv and shell history; the CLI replaces known keys with `***` in all output.
 
-| 文件 | 职责 |
+| File | Responsibility |
 | --- | --- |
-| `skiplec.mjs` | Node 入口：`daemon` 在版本检查后动态加载 daemon 模块，其余子命令在同一进程里经 vite-node 运行 `skiplec-cli.ts` |
-| `skiplec-cli.ts` | vite-node 入口：接 SIGINT/SIGTERM（第一次信号中止请求并等清理完成，第二次立即退出），调用 `main`，写 stdout 摘要并以退出码结束 |
-| `skiplec/args.ts` | 参数解析、默认值、`--help` 文本 |
-| `skiplec/client.ts` | 为 `@skiplec/client` 和专用 REST 路由提供 fetch、取消与重试，负责 multipart 上传、任务轮询、admin 校验与临时 Endpoint 的创建和清理 |
-| `skiplec/daemon.ts` | 用 `node agent-connector/dist/cli.js <action>` 控制宿主机 daemon；`start` 在 `node_modules` 缺失或 `package-lock.json` 更新时先安装并每次构建，`stop`/`status` 在构建产物存在时直接使用；转发信号并返回子进程退出码 |
-| `skiplec/main.ts` | 分发 `note`/`paper`，解析前建立密钥脱敏，admin 校验，endpoint 生命周期，退出码映射 |
-| `skiplec/note.ts` | ParseNote 流程与 `pdf`/`html`/`md`/`pages` 产物 |
-| `skiplec/paper.ts` | PaperReader 流程：上传、翻译块 ID 筛选、逐块请求与导出 |
-| `skiplec/chrome.ts` | 用 Playwright 的 Chrome 把离线笔记 HTML 渲染成 PDF |
-| `skiplec/output.ts` | jsdom 全局、输出目录分配（目录非空时加 `-2`、`-3` 后缀）与安全文件名 |
-| `skiplec-cli.test.ts`、`skiplec/client.test.ts` | Vitest（假 fetch、假 spawn，无网络），随 `pnpm test` 运行 |
+| `skiplec.mjs` | Node entry: `daemon` dynamically loads the daemon module after the version check; the other subcommands run `skiplec-cli.ts` through vite-node in the same process |
+| `skiplec-cli.ts` | vite-node entry: handles SIGINT/SIGTERM (the first signal aborts the request and waits for cleanup to finish; the second exits immediately), calls `main`, writes the stdout summary and exits with the exit code |
+| `skiplec/args.ts` | argument parsing, defaults, `--help` text |
+| `skiplec/client.ts` | provides fetch, cancellation and retries for `@skiplec/client` and the dedicated REST routes; handles multipart upload, task polling, admin checks, and creating and cleaning up the temporary endpoint |
+| `skiplec/daemon.ts` | controls the host daemon with `node agent-connector/dist/cli.js <action>`; `start` installs first when `node_modules` is missing or `package-lock.json` is newer, and builds on every run; `stop`/`status` use existing build output directly; forwards signals and returns the child's exit code |
+| `skiplec/main.ts` | dispatches `note`/`paper`, sets up key redaction before parsing, admin check, endpoint lifecycle, exit code mapping |
+| `skiplec/note.ts` | ParseNote flow and `pdf`/`html`/`md`/`pages` artifacts |
+| `skiplec/paper.ts` | PaperReader flow: upload, filtering translation block IDs, per-block requests and export |
+| `skiplec/chrome.ts` | renders offline note HTML to PDF with Playwright's Chrome |
+| `skiplec/output.ts` | jsdom globals, output directory allocation (adds `-2`, `-3` suffixes when the directory is non-empty) and safe file names |
+| `skiplec-cli.test.ts`, `skiplec/client.test.ts` | Vitest (fake fetch, fake spawn, no network), runs with `pnpm test` |
 
 ```bash
 export SKIPLEC_API_KEY="$MODEL_API_KEY"
@@ -88,90 +90,90 @@ pnpm -s skiplec paper --pdf paper.pdf --mineru-json paper.json \
 npm run -s skiplec -- daemon status
 ```
 
-`note` 与 `paper` 通过 [TypeScript 客户端](../sdk/README.md) 调用已登记的 Operation。下表中的 REST 路径相对于 `/api`。
+`note` and `paper` call the registered operations through the [TypeScript client](../sdk/README.md). The REST paths in the table below are relative to `/api`.
 
-| 命令 | 步骤 | 调用方式 |
+| Command | Step | Call |
 | --- | --- | --- |
-| 两者 | 校验管理员身份、创建与删除本次运行的 Endpoint | REST `/auth/me`、`/config/endpoints`、`/config/endpoints/{id}`、`/html_notes/trash/endpoint/{id}` |
-| `note` | 上传课件、录音和可选字幕 | REST `/file_parser/slides`、`/file_parser/recording` |
-| `note` | 启动整篇笔记生成 | REST `/file_parser/generate-note` |
-| `note` | 轮询解析和生成任务 | Operation `job.get`，传入每个任务的 `job_id` |
-| `note` | 读取正文 | `GET /html_notes/task/{id}/content`，取响应的 `content` 字段 |
-| `note` | 读取页面分析 | `GET /html_notes/task/{id}/file/{dir}/all_pages.json`，`dir` 取 `slides_img` 和 `frames` |
-| `note` | 读取 PDF 清单，下载 PDF 与本地图片 | REST `/html_notes/task/{id}/pdf-manifest`、`/html_notes/task/{id}/file/{path}` |
-| `paper` | 上传 PDF 和 MinerU JSON | REST `/paper_reader/upload` |
-| `paper` | 读取版面、翻译设置与已有译文 | REST `/paper_reader/task/{id}/mineru-layout`、`/paper_reader/settings/translation-options`、`/paper_reader/task/{id}/translations` |
-| `paper` | 翻译缺少译文的块 | Operation `paper.translate_blocks`，每次传一个块 ID |
-| `paper` | 导出内嵌图片的 HTML 或渲染 PDF | REST `/paper_reader/export/html`、`/paper_reader/export/pdf` |
+| both | verify administrator identity, create and delete this run's endpoint | REST `/auth/me`, `/config/endpoints`, `/config/endpoints/{id}`, `/html_notes/trash/endpoint/{id}` |
+| `note` | upload slides, recording and optional subtitle | REST `/file_parser/slides`, `/file_parser/recording` |
+| `note` | start whole-note generation | REST `/file_parser/generate-note` |
+| `note` | poll the parse and generation tasks | Operation `job.get`, passing each task's `job_id` |
+| `note` | read the note body | `GET /html_notes/task/{id}/content`, taking the response's `content` field |
+| `note` | read page analysis | `GET /html_notes/task/{id}/file/{dir}/all_pages.json`, where `dir` is `slides_img` or `frames` |
+| `note` | read the PDF manifest, download the PDF and local images | REST `/html_notes/task/{id}/pdf-manifest`, `/html_notes/task/{id}/file/{path}` |
+| `paper` | upload the PDF and MinerU JSON | REST `/paper_reader/upload` |
+| `paper` | read the layout, translation settings and existing translations | REST `/paper_reader/task/{id}/mineru-layout`, `/paper_reader/settings/translation-options`, `/paper_reader/task/{id}/translations` |
+| `paper` | translate blocks missing a translation | Operation `paper.translate_blocks`, one block ID per call |
+| `paper` | export HTML with embedded images or render PDF | REST `/paper_reader/export/html`, `/paper_reader/export/pdf` |
 
-通用参数（两个子命令）：
+Common arguments (both subcommands):
 
-| 参数 | 说明 |
+| Argument | Description |
 | --- | --- |
-| `--base-url`、`--model` | 必填：OpenAI 兼容端点、全流程使用的模型 |
-| `SKIPLEC_API_KEY`、`--api-key-env NAME`、`--api-key` | 密钥来源：`--api-key` 或 `--api-key-env`（二选一，同时给出报用法错误），缺省读 `SKIPLEC_API_KEY`；推荐环境变量 |
-| `--output <dir>` | 默认 `~/Downloads`；结果写入 `<dir>/<安全标题>/`（目录已有文件时用后缀目录） |
-| `--format a,b` | 逗号列表，默认该子命令的全部格式 |
-| `--title` | 默认取输入文件名（note 取音频、paper 取 PDF） |
-| `--api <url>` | local 模式栈的 API，依次取 `--api`、环境变量 `SKIPLEC_API`、默认 `http://localhost:8088/api`；缺 `/api` 时自动补。CLI 面向 local 模式栈，请求不带认证头；目标主机不是 localhost 时打印警告 |
-| `--timeout-min`、`--poll-interval` | 每个后端任务的等待上限（默认 120 分钟，最小 0.01）与轮询间隔（默认 10 秒，最小 1 秒） |
+| `--base-url`, `--model` | required: an OpenAI-compatible endpoint and the model used for the whole flow |
+| `SKIPLEC_API_KEY`, `--api-key-env NAME`, `--api-key` | key source: `--api-key` or `--api-key-env` (pick one; giving both is a usage error), otherwise reads `SKIPLEC_API_KEY`; the environment variable is recommended |
+| `--output <dir>` | default `~/Downloads`; results go to `<dir>/<safe title>/` (a suffixed directory when it already has files) |
+| `--format a,b` | comma-separated list; defaults to all formats of that subcommand |
+| `--title` | defaults to the input file name (audio for note, PDF for paper) |
+| `--api <url>` | API of the local-mode stack, resolved in order from `--api`, the `SKIPLEC_API` environment variable and the default `http://localhost:8088/api`; `/api` is appended automatically when missing. The CLI targets the local-mode stack and sends no auth header; it prints a warning when the target host is not localhost |
+| `--timeout-min`, `--poll-interval` | per backend task time limit (default 120 minutes, minimum 0.01) and polling interval (default 10 seconds, minimum 1 second) |
 
-`note` 和 `paper` 面向本地栈的管理员账户。CLI 先读 `GET /api/auth/me` 校验角色，再用 `POST /api/config/endpoints` 创建本次运行的临时连接 `cli-<8 位随机 hex>`（`driver=openai_chat`、`is_active=false`）。每次模型调用都传入该 ID 和模型。运行结束、失败或收到首次 SIGINT/SIGTERM 时，`note` 先对已知的笔记任务调用 `POST /api/file_parser/task/{id}/cancel`（已完成的任务由后端忽略），CLI 再依次调用 `DELETE /api/config/endpoints/{id}` 和 `DELETE /api/html_notes/trash/endpoint/{id}`，连同 Key 彻底删除。清理遇到 404 视为已清除，其他失败会在 stderr 提示剩余操作。创建时若 ID 与废纸篓条目冲突，保留原条目。
+`note` and `paper` target the administrator account of the local stack. The CLI first reads `GET /api/auth/me` to verify the role, then creates a temporary endpoint `cli-<8 random hex chars>` for this run with `POST /api/config/endpoints` (`driver=openai_chat`, `is_active=false`). Every model call passes that ID and the model. When the run finishes, fails or receives the first SIGINT/SIGTERM, the CLI removes the temporary endpoint; on interruption, `note` first calls `POST /api/file_parser/task/{id}/cancel` for its known note tasks (the backend ignores finished tasks), then the CLI calls `DELETE /api/config/endpoints/{id}` and `DELETE /api/html_notes/trash/endpoint/{id}` in order, removing the endpoint and its key completely. A 404 during cleanup counts as already cleared; other failures print the remaining operations to stderr. If the ID collides with a Trash entry at creation, the original entry is kept.
 
-`daemon`：`npm run -s skiplec -- daemon <start|stop|status> [--port <n>]` 控制宿主机上的 Skiplec daemon（实现与行为见 `agent-connector/README.md`）。`--port` 取 1–65535 的整数，缺省时使用 daemon 默认端口。CLI 以 `node agent-connector/dist/cli.js <action> [--port <n>]` 启动子进程，继承 stdio 与完整环境变量，等待退出并把子进程退出码作为 CLI 退出码（`status` 在 daemon 未运行时退出码 1）；收到的 SIGINT/SIGTERM 转发给子进程。`start` 在 `node_modules` 缺失或 `package-lock.json` 比安装时写入的 `.package-lock.json` 新时先运行 `npm --prefix agent-connector install --no-audit --no-fund`，然后每次运行 `npm --prefix agent-connector run build`；`stop` 和 `status` 在构建产物存在时直接使用，缺失时才安装并构建。构建输出转到 stderr，安装或构建失败时以退出码 1 结束并给出错误，且不启动 daemon。升级后旧版本 daemon 仍在运行时，`start`/`status` 按握手响应说明运行中的是旧版本并给出 `npm run -s skiplec -- daemon stop` 再 `start` 的命令；新版 `stop` 能停止旧版本 daemon。`daemon` 不需要 `--base-url`、`--model` 或 API key，也不访问 Skiplec API、不做 admin 校验。
+`daemon`: `npm run -s skiplec -- daemon <start|stop|status> [--port <n>]` controls the Skiplec daemon on the host machine (implementation and behavior in `agent-connector/README.md`). `--port` is an integer from 1 to 65535; when omitted, the daemon's default port is used. The CLI starts a child process with `node agent-connector/dist/cli.js <action> [--port <n>]`, inherits stdio and the full environment, waits for it to exit and returns the child's exit code as the CLI exit code (`status` exits with code 1 when the daemon is not running); SIGINT/SIGTERM received is forwarded to the child. `start` first runs `npm --prefix agent-connector install --no-audit --no-fund` when `node_modules` is missing or `package-lock.json` is newer than the `.package-lock.json` written at install time, then runs `npm --prefix agent-connector run build` every time; `stop` and `status` use existing build output directly and install and build only when it is missing. Build output goes to stderr; an install or build failure exits with code 1 and an error message without starting the daemon. When an older daemon is still running after an upgrade, `start`/`status` read the handshake response, report that the running daemon is an old version, and give the commands to run `npm run -s skiplec -- daemon stop` and then `start`; the new `stop` can stop older daemons. `daemon` needs no `--base-url`, `--model` or API key, does not contact the Skiplec API and does no admin check.
 
-`note`：`--audio` 必填，`--subtitle`（`.vtt`/`.srt`，提供后跳过语音转写）、`--slides`（PDF）、`--parse-model`（`/slides` 与 `/recording` 的模型，缺省同 `--model`）可选。流程：新建 `YY-MM-DD-HH-MM-xxxxxx` 任务目录 → `POST /file_parser/slides`（有幻灯片时）与 `POST /file_parser/recording`（`selected_sources=transcript`，有字幕时带 `subtitle_file`，否则后端用设置里选好的转写服务）共用该目录 → 轮询 → `POST /file_parser/generate-note`（`mode=chaptered`，不带大纲审阅，直接完整生成）→ 轮询。
+`note`: `--audio` is required; `--subtitle` (`.vtt`/`.srt`; skips speech transcription when given), `--slides` (PDF) and `--parse-model` (model for `/file_parser/slides` and `/file_parser/recording`, defaults to `--model`) are optional. Flow: create a new `YY-MM-DD-HH-MM-xxxxxx` task folder → `POST /file_parser/slides` (when slides are given) and `POST /file_parser/recording` (`selected_sources=transcript`, with `subtitle_file` when a subtitle is given, otherwise the backend uses the transcription service selected in settings) share that folder → poll → `POST /file_parser/generate-note` (`mode=chaptered`, no outline review, generating the whole note directly) → poll.
 
-| `--format` | 产物与来源 |
+| `--format` | Artifact and source |
 | --- | --- |
-| `pdf` | `note.pdf`：笔记正文用离线阅读器模板渲染，经 Playwright 的 Chrome（headless，缺 Chrome 时用 Playwright 浏览器）打印，只保留笔记列 |
-| `html` | `note.html`：与 UI 下载同一个单文件离线阅读器（`vite.offline.ts` 的 `buildOfflineNoteTemplate`），内嵌笔记 Markdown、全部图片与 `pdf-manifest` 中的 PDF |
-| `md` | 将正文接口的 `content` 写入 `note.md`，按相对路径保存笔记引用的本地图片 |
-| `pages` | 将 `slides_img` 和 `frames` 下的 `all_pages.json` 分别写入 `pages/slides_img_all_pages.json` 和 `pages/frames_all_pages.json`。文件路由返回 `{}` 时记录 `no <dir>/all_pages.json produced` 并跳过该文件 |
+| `pdf` | `note.pdf`: the note body rendered with the offline reader template and printed through Playwright's Chrome (headless; falls back to Playwright's browser when Chrome is missing), keeping only the note column |
+| `html` | `note.html`: the same single-file offline reader used for UI downloads (`buildOfflineNoteTemplate` in `vite.offline.ts`), embedding the note Markdown, all images and the PDFs in `pdf-manifest` |
+| `md` | writes the `content` from the note body endpoint to `note.md` and saves local images referenced by the note at relative paths |
+| `pages` | writes `all_pages.json` under `slides_img` and `frames` to `pages/slides_img_all_pages.json` and `pages/frames_all_pages.json` respectively. When the file route returns `{}`, logs `no <dir>/all_pages.json produced` and skips that file |
 
-导出需要完整文件，CLI 通过笔记正文和文件路由读取，产物待登记时也能导出已写入的文件。`artifact.get` 用于内联查看已登记的产物，仅在大小已知且不超过 5 MiB 时附带内容。
+Export needs the complete files. The CLI reads them through the note body and file routes, so it can also export written files while an artifact awaits registration. `artifact.get` is for inline viewing of registered artifacts and includes content only when the size is known and at most 5 MiB.
 
-笔记中的外部 Markdown 图片（`http(s)`，15 秒超时，单张上限 20 MB，不带凭据与 Referer）内嵌进 `html`/`pdf`；协议不符、超时、超限或请求失败的图片保留原链接并在 stderr 给出 warning。
+External Markdown images in the note (`http(s)`, 15-second timeout, 20 MB per image, no credentials or Referer) are embedded into `html`/`pdf`; images with an unsupported protocol, a timeout, an oversized file or a failed request keep their original link and print a warning to stderr.
 
-`paper`：`--pdf` 与 `--mineru-json` 必填。MinerU 解析 JSON 由调用方提供，与网页上传一致（PDF/JSON 配对，两者以 PDF 基名上传）。`--target-language` 默认 `zh-CN`；`--language-mode` 取 `translation`（默认）、`both`、`source`（`source` 不调用翻译）。流程：`POST /paper_reader/upload` → `GET /paper_reader/task/{id}/mineru-layout` → 按后端给出的 `isTranslatableText` 与 `translationSkipKind` 标记跳过不可翻译块（硬跳过始终跳过，只有软跳过在 `translate_mineru_non_translatable_text` 开启时绕过），表格按单元格与设置阈值抽取翻译单元。块 ID 去重后跳过已有译文，逐块顺序调用 `paper.translate_blocks`（`block_ids: [id]`，每块最多尝试 4 次）。收到响应 `details.paid === true` 的 `OperationError` 时立即停止本次运行并说明这次模型调用可能已计费、因此未自动重发，重新运行同一条命令会从缺少的段落继续；其他失败仍自动重试。对响应中 `failures` 列出的块，CLI 记录 `block <id> was not translated: <原因>` 后继续处理下一块。结束后汇总失败块数，用 `frontend/lib/paperReaderExport.ts` 生成 Markdown/HTML，失败块保留原文。
+`paper`: `--pdf` and `--mineru-json` are required. The caller supplies the MinerU parse JSON, as with web upload (PDF and JSON are paired and uploaded under the PDF's base name). `--target-language` defaults to `zh-CN`; `--language-mode` takes `translation` (default), `both` or `source` (`source` makes no translation calls). Flow: `POST /paper_reader/upload` → `GET /paper_reader/task/{id}/mineru-layout` → skip non-translatable blocks according to the backend's `isTranslatableText` and `translationSkipKind` flags (hard skips are always skipped; soft skips are bypassed only when `translate_mineru_non_translatable_text` is on), and extract translation units from tables by cell and the configured thresholds. After deduplicating block IDs it skips blocks that already have translations, then calls `paper.translate_blocks` sequentially per block (`block_ids: [id]`, up to 4 attempts per block). On an `OperationError` with `details.paid === true`, it stops the run immediately and explains that this model call may have been billed and was therefore not retried automatically; rerunning the same command resumes with the missing blocks. Other failures still retry automatically. For blocks listed in the response's `failures`, the CLI logs `block <id> was not translated: <reason>` and continues with the next block. At the end it reports the number of failed blocks, generates Markdown/HTML with `frontend/lib/paperReaderExport.ts`, and keeps the original text for failed blocks.
 
-| `--format` | 产物与来源 |
+| `--format` | Artifact and source |
 | --- | --- |
-| `md` | `paper.md`：`buildPaperReaderExportMarkdown` |
-| `html` | `paper.html`：`buildPaperReaderExportHtml` 的结果经 `POST /paper_reader/export/html` 内嵌图片 |
-| `pdf` | `paper.pdf`：同一份 HTML 经 `POST /paper_reader/export/pdf` 服务端渲染 |
+| `md` | `paper.md`: `buildPaperReaderExportMarkdown` |
+| `html` | `paper.html`: the `buildPaperReaderExportHtml` result with embedded images via `POST /paper_reader/export/html` |
+| `pdf` | `paper.pdf`: the same HTML rendered server-side via `POST /paper_reader/export/pdf` |
 
-输出：结果写入 `<output>/<安全标题>/`，该目录已有文件时写入 `<安全标题>-2`、`-3`……；stderr 为进度行，stdout 为 JSON 摘要 `{command, task_id, output_dir, files}`，`output_dir` 是最终目录。用法错误退出码 2，后端或流程失败退出码 1 并在 stderr 给出后端错误信息，SIGINT/SIGTERM 退出码 130；参数解析阶段的错误只回显 flag 名，6 个字符及以上的已知密钥在所有输出中以 `***` 替换；日志中的图片 URL 只保留 origin 与路径。
+Output: results go to `<output>/<safe title>/`; when that directory already has files, they go to `<safe title>-2`, `-3`, and so on; stderr holds progress lines, stdout holds a JSON summary `{command, task_id, output_dir, files}`, and `output_dir` is the final directory. Usage errors exit with code 2; backend or flow failures exit with code 1 and print the backend error to stderr; SIGINT/SIGTERM exits with code 130. Errors during argument parsing echo only the flag name; known keys of 6 or more characters are replaced with `***` in all output; image URLs in logs keep only the origin and path.
 
-测试：`pnpm exec vitest run scripts/skiplec-cli.test.ts scripts/skiplec/client.test.ts`。
+Tests: `pnpm exec vitest run scripts/skiplec-cli.test.ts scripts/skiplec/client.test.ts`.
 
-`frontend-unit` 中的 `viteProxy.test.ts` 用 Vite 和本机 HTTP 服务验证 `/api` 与 `/my-app-storage` 请求保留浏览器的 `Host`、`Origin`、路径和查询参数。
+`viteProxy.test.ts` in `frontend-unit` verifies with Vite and a local HTTP server that `/api` and `/my-app-storage` requests keep the browser's `Host`, `Origin`, path and query parameters.
 
 ### tests/
 
 
-contracts 阶段并行运行以下测试：
+The contracts stage runs these tests in parallel:
 
-- `test_ci.sh` 检查公开阶段分派、失败聚合、前端单元测试与浏览器 smoke、后端镜像与测试栈、支持镜像 digest 和 agent-connector 依赖安装。
-- `test_ci_images.sh`：多个 checkout 并行构建、冒烟并清理各自镜像；失败、收到 INT 或 TERM，或清理中收到信号后不留下本次容器和镜像，`ci-local.sh` 中断也等子进程清理。
-- `test_check_migrations.py`：已合入的 Alembic 迁移和编号 SQL 文件被修改或删除时失败。
-- `test_secret_scan.sh`：tracked 凭据检测。
-- `test_page_origins.sh` 在隔离的 Nginx 容器中检查页面、API 和对象存储的 `Host` 与 `Origin`、403 提示、允许名单及签名请求转发。
-- `test_compose_data_isolation.sh`：local 与测试栈的项目和卷隔离、只读测试源码与临时存储、对象存储的镜像、凭据、端口与安全参数。local 和 local-dev 默认只绑定 `127.0.0.1`，IPv6 叠加文件另绑定 `[::1]`。检查 `SKIPLEC_ALLOWED_ORIGINS` 的默认值和传递、同源签名路径，以及改端口后 web 仍代理开发端口 8010 和 9000。local 的 backend 与 worker 的 `command` 分别以 `uvicorn` / `celery` 开头。升级用的 Endpoint 变量和旧转写变量只传给一次性的 `migrate`。`migrate` 通过可选的 `env_file` 读取 Compose 目录的 `.env`，临时副本带旧转写变量和非本地 `APP_MODE` 时 `APP_MODE` 仍为 `local`，没有 `.env` 时配置照常有效。local 栈的 `migrate` 以数据卷提供 `/app/backend/data` 并只读挂入检出的 `backend/data` 作为 `/host/checkout-data`，`migrate`、backend 与 worker 使用 `pull_policy: never`，共用本机构建的镜像，`backup` 以只读 bind 挂入检出的 `backend/data` 作为 `/data/checkout`，`restore` 以可写 bind 挂入。`restore-check` 只读挂入三个数据卷，数据库和对象存储等它通过后启动。
-- `test_backup.sh`：`deploy/backup.sh` 的数据卷备份与恢复往返、归档权限与排除 `.restore`。首次升级前没有导入标记且有检出目录时归档含 `checkout`（排除 `checkout/.gitkeep`）且不改动数据卷，恢复并入 `app`、保留内容与权限并写入导入标记，之后启动不补入归档外的文件。有标记或没有检出目录时归档不带 `checkout`。恢复途中收到 SIGTERM 或 SIGKILL 后，备份和启动检查都拒绝，用原归档重试成功；重试在替换前再次失败时，卷仍标为未完成；解包失败时数据保持原样；备份与恢复互斥。`--with-checkout` 还原检出目录并保存现有内容，旧版改写后再次升级得到最新文件。数据库运行中以及损坏或缺失归档时拒绝操作且不改动数据。
-- `test_import_checkout_data.sh`：`backend/scripts/import_checkout_data.sh` 首次导入检出目录的文件并保留权限与时间、跳过 `.gitkeep`，同名文件以检出目录为准，卷里独有的文件保留，250 字节的文件名可导入，标记后不再导入；目标不可写或源文件不可读时不写标记且修复后重试成功，半成品在下次运行时清理，源与目标为同一目录时直接退出且不写标记。
-- `test_heavy.sh`：测试名额的内存准入、前端两个名额与 6 GB 下限、与直接 `flock` 的命令共存、并发启动、小范围 vitest 的判定与退出码，久等的命令优先，一条命令按空闲内存拆成几份。
-- `test_backend_test.sh`：后端测试被中断时停掉 Docker 客户端，只删除自己和主人已退出的测试栈；带 `-pid` 名称的其他 Compose 项目原样保留。
-- `test_create_bucket.sh`：建桶脚本在建桶失败、凭据缺失或匿名可读时非零退出。
-- `test_local_start_entrypoints.sh`：用隔离的 git 与 Docker 命令核对文档中的本地启动示例。
-- `test_upgrade_commands.sh`：用隔离的 git 与 Docker 命令执行两份根 README 和 `deploy/README.md` 的升级、恢复命令，备份或恢复失败时命令停下，应用保持停止。
-- `contract_agent_connector`：在 `agent-connector/node_modules` 缺失、缺少 `.package-lock.json` 或 `package-lock.json` 更新时运行 `npm ci`，然后运行 `npm --prefix agent-connector test`（协议、Provider 适配器、daemon 与沙箱测试）。
+- `test_ci.sh` checks public stage dispatch, failure aggregation, frontend unit tests and browser smoke, backend images and test stack, support image digests and agent-connector dependency installation.
+- `test_ci_images.sh`: several checkouts build, smoke-test and clean up their own images in parallel. On failure, on INT or TERM, or when cleanup itself receives a signal, it leaves no containers or images from this run behind; interrupting `ci-local.sh` also waits for child processes to clean up.
+- `test_check_migrations.py`: fails when a merged Alembic migration or numbered SQL file is modified or deleted.
+- `test_secret_scan.sh`: detects credentials in tracked files.
+- `test_page_origins.sh` checks `Host` and `Origin` for pages, the API and object storage, plus the 403 message, the allowlist and signed request forwarding in an isolated Nginx container.
+- `test_compose_data_isolation.sh`: project and volume isolation between local and the test stack, read-only test source and temporary storage, and the object storage image, credentials, ports and security settings. local and local-dev bind to `127.0.0.1` by default, and the IPv6 overlay also binds `[::1]`. It checks the default and propagation of `SKIPLEC_ALLOWED_ORIGINS`, same-origin presigned paths, and that web still proxies development ports 8010 and 9000 after a port change. The `command` of the local backend and worker starts with `uvicorn` / `celery` respectively. Upgrade endpoint variables and legacy transcription variables go only to the one-off `migrate`. `migrate` reads the Compose directory's `.env` through the optional `env_file`; when a temporary copy carries the legacy transcription variables and a non-local `APP_MODE`, `APP_MODE` stays `local`, and without `.env` the configuration remains valid. In the local stack, `migrate` serves `/app/backend/data` from a data volume and mounts the checkout's `backend/data` read-only as `/host/checkout-data`; `migrate`, backend and worker use `pull_policy: never` and share the locally built image; `backup` mounts the checkout's `backend/data` read-only as `/data/checkout`, and `restore` mounts it writable. `restore-check` mounts the three data volumes read-only, and the database and object storage start after it passes.
+- `test_backup.sh`: the `deploy/backup.sh` data volume backup and restore round trip, archive permissions and exclusion of `.restore`. Before the first upgrade, with no import marker and with a checkout directory present, the archive contains `checkout` (excluding `checkout/.gitkeep`) and leaves the data volumes unchanged; restore merges it into `app`, keeps content and permissions and writes the import marker; later starts do not add files outside the archive. With a marker, or without a checkout directory, the archive has no `checkout`. After SIGTERM or SIGKILL during restore, both backup and the startup check refuse, and a retry with the original archive succeeds; when the retry fails again before replacing, the volume stays marked incomplete; when extraction fails, the data stays as it was; backup and restore are mutually exclusive. `--with-checkout` restores the checkout directory and saves the current content; after an older version rewrites it, the next upgrade gets the latest files. It refuses operations and leaves data untouched while the database is running and when an archive is corrupt or missing.
+- `test_import_checkout_data.sh`: `backend/scripts/import_checkout_data.sh` imports the checkout directory's files on the first run, keeping permissions and timestamps and skipping `.gitkeep`. Files with the same name use the checkout directory's version, files unique to the volume stay, a 250-byte filename can be imported, and after the marker nothing more is imported. When the target is not writable or a source file is unreadable, it writes no marker and a retry succeeds after the fix; partial files are cleaned up on the next run; when source and target are the same directory, it exits immediately without writing a marker.
+- `test_heavy.sh`: memory admission for test slots, the two frontend slots and the 6 GB floor, coexistence with commands that call `flock` directly, concurrent starts, detection and exit codes for small vitest runs, priority for the longest-waiting command, and splitting one command into parts according to free memory.
+- `test_backend_test.sh`: when backend tests are interrupted, it stops the Docker client and deletes only its own test stack and test stacks whose owner has exited; other Compose projects, including those with `-pid` names, stay unchanged.
+- `test_create_bucket.sh`: the bucket creation script exits non-zero when bucket creation fails, credentials are missing or the bucket is anonymously readable.
+- `test_local_start_entrypoints.sh`: checks the local startup examples in the docs with isolated git and Docker commands.
+- `test_upgrade_commands.sh`: runs the upgrade and restore commands from both root READMEs and `deploy/README.md` with isolated git and Docker commands; when backup or restore fails, the command stops and the app stays stopped.
+- `contract_agent_connector`: when `agent-connector/node_modules` is missing, `.package-lock.json` is missing or `package-lock.json` has updates, it runs `npm ci`, then runs `npm --prefix agent-connector test` (protocol, provider adapter, daemon and sandbox tests).
 
-业务测试位于 `frontend/`、`backend/tests/` 与 `e2e/`。
+Product tests live in `frontend/`, `backend/tests/` and `e2e/`.
 
-## 接入
+## Integration
 
-### 按改动选择 CI
+### Choosing CI for your change
 
 ```bash
 ./scripts/ci.sh contracts
@@ -185,43 +187,43 @@ contracts 阶段并行运行以下测试：
 WORKBENCH_SCENARIOS="layout paper-layout" WORKBENCH_REPEAT=2 ./scripts/ci.sh scenarios
 ```
 
-本机单独重跑 `frontend-unit` 和 `frontend-browser` 用 `./scripts/ci-local.sh frontend-unit`、`./scripts/ci-local.sh frontend-browser`。
+To rerun `frontend-unit` and `frontend-browser` separately on your machine, use `./scripts/ci-local.sh frontend-unit` and `./scripts/ci-local.sh frontend-browser`.
 
-| 阶段 | 覆盖 |
+| Stage | Coverage |
 | --- | --- |
-| contracts | Shell/Python 编排、页面来源检查、数据隔离与备份、工作流 lint、文档、历史迁移、前端构建上下文、agent-connector daemon 测试 |
-| frontend | ESLint、TypeScript、Vitest coverage 并行。随后依次运行 Chat 模型、PDF、离线导出、[工作台](../e2e/README.md#工作台冒烟测试)（按空闲内存分成 1–3 组并行，不带 `--built`）和工具栏账号隔离浏览器测试 |
-| frontend-unit | 申请前端名额，并行运行 ESLint 与 TypeScript，再直接运行带 coverage 和两个 reporter（`default` 与 `scripts/vitestProgress.ts`）的 Vitest，输出实时写入日志；lint 或 typecheck 失败时仍运行 Vitest 并汇总失败。`VITEST_MAX_THREADS` 默认取核数、`VITEST_MIN_THREADS` 默认 1，已设置的环境变量优先 |
-| frontend-browser | 申请前端名额，按与 `frontend` 共用的顺序运行 5 个浏览器 smoke，工作台 smoke 传 `--built` 使用 Vite 构建产物；失败的场景重跑一遍以录制 trace 和录屏 |
-| backend | 隔离 Compose pytest、Ruff、mypy baseline、`pip check`、Celery Redis transport 冒烟 |
-| build | `npm run build` 构建 Vite React 应用，Node 堆上限见 `package.json` |
-| containers | 并行检查 support（Compose 配置与凭据扫描）、backend、frontend。前端检查 Nginx 和 PDF.js，见[容器镜像隔离](#容器镜像隔离) |
-| all | 并行运行 contracts、frontend、backend、build、containers 和已登记的扩展阶段，等待全部完成并聚合失败 |
-| scenarios | 单独运行工作台场景重复测试，按一个工作台组的内存用量申请前端名额 |
+| contracts | Shell/Python orchestration, page origin checks, data isolation and backup, workflow lint, docs, migration history, frontend build context, agent-connector daemon tests |
+| frontend | ESLint (loads the `plugin-boundary` rule from `scripts/eslint-rules` to check frontend plugin boundaries; current exceptions are in `scripts/eslint-rules/plugin-boundary.json`), TypeScript and Vitest coverage run in parallel. Then it runs, in order, the chat model, PDF, offline export, [workbench](../e2e/README.md#workbench-smoke-tests) (split into 1–3 parallel groups by free memory, without `--built`) and toolbar account isolation browser tests |
+| frontend-unit | Acquires a frontend slot, runs ESLint and TypeScript in parallel, then runs Vitest directly with coverage and two reporters (`default` and `scripts/vitestProgress.ts`), writing output to a log in real time. When lint or typecheck fails, it still runs Vitest and aggregates failures. `VITEST_MAX_THREADS` defaults to the core count and `VITEST_MIN_THREADS` to 1; environment variables that are already set take precedence |
+| frontend-browser | Acquires a frontend slot and runs the 5 browser smokes in the order shared with `frontend`; the workbench smoke passes `--built` to use the Vite build output. Failed scenarios run once more to record a trace and video |
+| backend | Isolated Compose pytest, Ruff, mypy baseline, `lint-imports` (checks plugin boundaries against `backend/.importlinter`; the remaining reverse dependencies are listed one by one in the manifest), `pip check`, Celery Redis transport smoke |
+| build | `npm run build` builds the Vite React app; see `package.json` for the Node heap limit |
+| containers | Checks support (Compose configuration and credential scan), backend and frontend in parallel. The frontend check covers Nginx and PDF.js; see [container image isolation](#container-image-isolation) |
+| all | Runs contracts, frontend, backend, build, containers and registered extension stages in parallel, waits for all to finish and aggregates failures |
+| scenarios | Runs the repeated workbench scenario test alone, requesting a frontend slot for the memory usage of one workbench group |
 
-`Ctrl+C` 清理子进程。
+`Ctrl+C` cleans up child processes.
 
 
-### 容器镜像隔离
+### Container image isolation
 
-`ci.sh` 每次运行把镜像构建到自己的仓库名 `skiplec-ci-run-<进程号>-<随机数>` 下，冒烟只使用这些镜像。直接运行和 `ci-local.sh` 都经过这里，所以多个 checkout 可以同时检查。成功、失败或收到 INT、TERM、HUP 后，脚本删除本次的容器和镜像标签，保留构建缓存。进程被 SIGKILL 时镜像会留下，用 `docker image ls 'skiplec-ci-run-*'` 查看。
+`ci.sh` builds images under its own repository name `skiplec-ci-run-<pid>-<random>` on each run, and smokes use only those images. Running `ci.sh` directly and `ci-local.sh` both go through this path, so multiple checkouts can be checked at the same time. After success, failure or receipt of INT, TERM or HUP, the script deletes this run's containers and image tags and keeps the build cache. When the process is killed with SIGKILL, the images remain; list them with `docker image ls 'skiplec-ci-run-*'`.
 
-`frontend`、`frontend-unit`、`frontend-browser` 与 `containers` 阶段先用 `heavy.sh` 的 `acquire_slot` 各申请一个 frontend 名额，限制同时运行的数量。前三个阶段的申请量是 `heavy.sh` 的 `FRONTEND_PEAK_MB`（工作台分组经 `slot_parts` 在其中登记合并后的峰值），`containers` 阶段是 `ci.sh` 里的 `CONTAINERS_PEAK_MB`。单个 `container-*` target 直接运行。
+The `frontend`, `frontend-unit`, `frontend-browser` and `containers` stages each first acquire one frontend slot through `acquire_slot` in `heavy.sh` to limit how many run at once. The first three stages request `FRONTEND_PEAK_MB` from `heavy.sh` (the workbench groups register their merged peak there through `slot_parts`), and the `containers` stage requests `CONTAINERS_PEAK_MB` from `ci.sh`. A single `container-*` target runs directly.
 
-### 后端隔离与本地恢复
+### Backend isolation and local recovery
 
-本机 backend 使用 [独立测试栈](../deploy/docker-compose.test.yml)，项目名为 `skiplec-test-<checkout>-pid<进程号>`，多个 checkout 可以同时运行。测试栈的网络带 `skiplec.backend-test` 标签。缺少 backend-test 镜像时先构建，再取得一个后端名额、清理带该标签且进程已退出的旧项目，然后启动 test dependencies（对象存储是固定 digest 的 SeaweedFS 镜像，`createbuckets-test` 经 `deploy/create-bucket.sh` 建私有桶），多进程 pytest、Ruff、mypy、`pip check`、worker Redis transport 冒烟并行。源码只读，数据库/对象/Redis/app/log/tool-cache 临时化；coverage 保存在测试容器 `/tmp/htmlcov`、`/tmp/coverage.xml`。
+The local backend uses the [standalone test stack](../deploy/docker-compose.test.yml), with project name `skiplec-test-<checkout>-pid<pid>`, so several checkouts can run at the same time. The test stack network carries the `skiplec.backend-test` label. When the backend-test image is missing, the run builds it first, then takes a backend slot, cleans up old projects with that label whose process has exited, and starts the test dependencies (the object storage is a SeaweedFS image pinned by digest, and `createbuckets-test` creates a private bucket through `deploy/create-bucket.sh`). Multiprocess pytest, Ruff, mypy, the `lint-imports` boundary check, `pip check` and the worker Redis transport smoke run in parallel. `lint-imports` uses `backend/.importlinter`: `app.kernel` does not directly import `app.vibe_study` or `app.cheatsheet`, `app` does not import the `plugins` package, and the two first-party plugin packages are imported only by themselves; the remaining reverse dependencies are listed one by one in `ignored_imports`, and an exception in the list that no longer matches fails the check. Source is read-only; database, object storage, Redis, app, log and tool cache are temporary; coverage is saved in the test container at `/tmp/htmlcov` and `/tmp/coverage.xml`.
 
-结束、失败或中断后清理测试项目。`ci.sh` 在本机默认用 `docker-compose.local.yml` 与 `docker-compose.local-dev.yml` 恢复 `skiplec-local`；任意 worktree 使用的入口 `scripts/ci-local.sh` 保持该栈原样，需要恢复时设 `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=true`。用 `ci.sh` 只运行隔离测试：
+After exit, failure or interruption, the test project is cleaned up. On your machine, `ci.sh` restores `skiplec-local` with `docker-compose.local.yml` and `docker-compose.local-dev.yml` by default; the entry point `scripts/ci-local.sh` used by any worktree leaves that stack unchanged, and set `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=true` when you need it restored. To run only isolated tests with `ci.sh`:
 
 ```bash
 SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=false ./scripts/ci.sh backend
 ```
 
 
-本机和公开版 GitHub 工作流使用 Compose build，标签为 `skiplec-ci:backend-test-<依赖哈希>`。日常只跑 pytest 时用 `scripts/backend-test.sh`，见[测试地图](../docs/testing.md#running-tests-beside-other-work)。`backend/tests/shared/test_s3_local_integration.py` 在测试桶上验证对象存储合同：匿名与错误密钥拒绝、覆盖写、分段读取、分页、批量删除、复制与预签名上传下载。
+Your machine and the public GitHub workflow use Compose build, tagged `skiplec-ci:backend-test-<dependency hash>`. For everyday pytest-only runs, use `scripts/backend-test.sh`; see the [testing map](../docs/testing.md#running-tests-beside-other-work). `backend/tests/shared/test_s3_local_integration.py` verifies the object storage contract against the test bucket: anonymous and wrong-key rejection, overwrite writes, range reads, pagination, batch delete, copy, and presigned upload and download.
 
-### 镜像与浏览器证据
+### Image and browser evidence
 
 ```bash
 ./scripts/ci.sh container-support
@@ -229,10 +231,10 @@ SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=false ./scripts/ci.sh backend
 ./scripts/ci.sh container-frontend
 ```
 
-浏览器 smoke 的命令与参数见 [e2e](../e2e/README.md)。
+For browser smoke commands and arguments, see [e2e](../e2e/README.md).
 
 
-## 验证
+## Verification
 
 ```bash
 ./scripts/ci.sh contracts

@@ -28,9 +28,9 @@ from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session
 
 from app.auth.dependencies import CurrentUser, get_current_user
-from app.cheatsheet.sources import UserNoteSource
 from app.core.config import settings
 from app.core.db import engine
+from app.kernel.note_source import UserNoteSource
 from app.kernel.operations import OperationCaller, execute_operation
 from app.learning.chapters import MAX_CHAPTERS
 from app.learning.completion import Aggregate, ChapterCompletion, PointProgress, read_status

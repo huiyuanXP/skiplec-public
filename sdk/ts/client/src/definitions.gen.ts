@@ -1247,6 +1247,134 @@ export const paperUpdateFolder: OperationDefinition<'paper.update_folder'> = {
   },
 }
 
+export const pluginDocumentDelete: OperationDefinition<'plugin_document.delete'> = {
+  name: 'plugin_document.delete',
+  description: 'Move a plugin document to the trash.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: { document_id: { minLength: 1, title: 'Document Id', type: 'string' } },
+    required: ['document_id'],
+    title: 'DocumentId',
+    type: 'object',
+  },
+}
+
+export const pluginDocumentExport: OperationDefinition<'plugin_document.export'> = {
+  name: 'plugin_document.export',
+  description: 'Export the current document as Markdown or JSON.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      document_id: { minLength: 1, title: 'Document Id', type: 'string' },
+      format: { default: 'markdown', enum: ['markdown', 'json'], title: 'Format', type: 'string' },
+    },
+    required: ['document_id'],
+    title: 'ExportPluginDocument',
+    type: 'object',
+  },
+}
+
+export const pluginDocumentGet: OperationDefinition<'plugin_document.get'> = {
+  name: 'plugin_document.get',
+  description: 'Read the current or an earlier document version with its current links.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      document_id: { minLength: 1, title: 'Document Id', type: 'string' },
+      version: { anyOf: [{ minimum: 1, type: 'integer' }, { type: 'null' }], default: null, title: 'Version' },
+    },
+    required: ['document_id'],
+    title: 'GetPluginDocument',
+    type: 'object',
+  },
+}
+
+export const pluginDocumentHistory: OperationDefinition<'plugin_document.history'> = {
+  name: 'plugin_document.history',
+  description: 'List document versions from newest to oldest.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      limit: { default: 50, maximum: 200, minimum: 1, title: 'Limit', type: 'integer' },
+      offset: { default: 0, minimum: 0, title: 'Offset', type: 'integer' },
+      document_id: { minLength: 1, title: 'Document Id', type: 'string' },
+    },
+    required: ['document_id'],
+    title: 'PluginDocumentHistory',
+    type: 'object',
+  },
+}
+
+export const pluginDocumentList: OperationDefinition<'plugin_document.list'> = {
+  name: 'plugin_document.list',
+  description: 'List visible plugin documents, optionally filtered by collection, key or link.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      limit: { default: 50, maximum: 200, minimum: 1, title: 'Limit', type: 'integer' },
+      offset: { default: 0, minimum: 0, title: 'Offset', type: 'integer' },
+      collection: {
+        anyOf: [{ maxLength: 48, pattern: '^[a-z][a-z0-9]*([_-][a-z0-9]+)*$', type: 'string' }, { type: 'null' }],
+        default: null,
+        title: 'Collection',
+      },
+      key: {
+        anyOf: [{ maxLength: 128, pattern: '^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$', type: 'string' }, { type: 'null' }],
+        default: null,
+        title: 'Key',
+      },
+      link: {
+        anyOf: [{ pattern: '^(note|point|course):[^:\\s\\x00]{1,256}$', type: 'string' }, { type: 'null' }],
+        default: null,
+        title: 'Link',
+      },
+    },
+    title: 'ListPluginDocuments',
+    type: 'object',
+  },
+}
+
+export const pluginDocumentPut: OperationDefinition<'plugin_document.put'> = {
+  name: 'plugin_document.put',
+  description: 'Save content and links. Use base_version 0 to create or the current version to update.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      collection: { maxLength: 48, pattern: '^[a-z][a-z0-9]*([_-][a-z0-9]+)*$', title: 'Collection', type: 'string' },
+      key: { maxLength: 128, pattern: '^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$', title: 'Key', type: 'string' },
+      title: { maxLength: 256, minLength: 1, pattern: '^[^\\x00]+$', title: 'Title', type: 'string' },
+      markdown: { title: 'Markdown', type: 'string' },
+      data: { default: null, title: 'Data' },
+      links: {
+        items: { pattern: '^(note|point|course):[^:\\s\\x00]{1,256}$', type: 'string' },
+        maxItems: 50,
+        title: 'Links',
+        type: 'array',
+      },
+      base_version: { minimum: 0, title: 'Base Version', type: 'integer' },
+    },
+    required: ['collection', 'key', 'title', 'markdown', 'links', 'base_version'],
+    title: 'PutPluginDocument',
+    type: 'object',
+  },
+}
+
+export const pluginDocumentRewind: OperationDefinition<'plugin_document.rewind'> = {
+  name: 'plugin_document.rewind',
+  description: "Restore an earlier version's title and content while keeping current links.",
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      document_id: { minLength: 1, title: 'Document Id', type: 'string' },
+      version: { minimum: 1, title: 'Version', type: 'integer' },
+      base_version: { minimum: 0, title: 'Base Version', type: 'integer' },
+    },
+    required: ['document_id', 'version', 'base_version'],
+    title: 'RewindPluginDocument',
+    type: 'object',
+  },
+}
+
 export const progressGet: OperationDefinition<'progress.get'> = {
   name: 'progress.get',
   description:

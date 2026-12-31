@@ -88,6 +88,13 @@ def test_operation_catalog():
         "paper.move",
         "paper.parse_layout",
         "paper.translate_blocks",
+        "plugin_document.list",
+        "plugin_document.get",
+        "plugin_document.history",
+        "plugin_document.export",
+        "plugin_document.put",
+        "plugin_document.rewind",
+        "plugin_document.delete",
     }
     for op in operations:
         json.dumps(op["input_schema"])

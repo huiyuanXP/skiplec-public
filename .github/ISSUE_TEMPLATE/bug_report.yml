@@ -1,43 +1,46 @@
-name: Bug report
-description: Report a reproducible problem with the single-user Docker edition.
+name: Bug report · 问题反馈
+description: Report a reproducible problem with the single-user Docker edition. 报告单用户 Docker 版可以复现的问题。
 body:
   - type: markdown
     attributes:
       value: |
-        Remove API keys, tokens and private data from all fields, logs and screenshots.
+        Write in English or Chinese. Remove API keys, tokens and private data from all fields, logs and screenshots.
         [Report security problems privately](https://github.com/huiyuanXP/skiplec-public/security/advisories/new).
+
+        可以用中文或英文填写。请先删去各栏、日志和截图里的 API Key、令牌和私人数据。
+        [安全问题请私下报告](https://github.com/huiyuanXP/skiplec-public/security/advisories/new)。
   - type: input
     id: version
     attributes:
-      label: Skiplec release or commit
-      description: Enter the release number or the output of `git rev-parse HEAD`.
+      label: Skiplec release or commit · 版本号或提交
+      description: The release number or the output of `git rev-parse HEAD`. 版本号，或 `git rev-parse HEAD` 的输出。
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: Operating system, Docker and Docker Compose versions
-      description: Include the OS version and the output of `docker --version` and `docker compose version`.
+      label: Operating system, Docker and Docker Compose versions · 操作系统、Docker 与 Docker Compose 版本
+      description: The OS version and the output of `docker --version` and `docker compose version`. 系统版本，以及这两条命令的输出。
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      description: Start from a known state and list the actions in order.
+      label: Steps to reproduce · 复现步骤
+      description: Start from a known state and list the actions in order. 从一个明确的初始状态开始，按顺序写出操作。
     validations:
       required: true
   - type: textarea
     id: behavior
     attributes:
-      label: Expected and actual behavior
+      label: Expected and actual behavior · 预期结果与实际结果
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Relevant logs
-      description: Paste only the relevant lines after removing API keys, tokens and personal data. If no logs are available, describe what you checked.
+      label: Relevant logs · 相关日志
+      description: Paste only the relevant lines. If no logs are available, describe what you checked. 只贴相关的几行；没有日志时，写明你检查过什么。
       render: text
     validations:
       required: true

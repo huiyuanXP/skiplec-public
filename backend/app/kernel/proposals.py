@@ -37,6 +37,7 @@ class Proposal(BaseModel):
     writer_id: str | None
     writer_label: str | None
     created_at: AwareDatetime
+    plugin_id: str | None = None
     target_title: str | None = None
     notice: ProposalNotice | None = None
     decided_at: AwareDatetime | None = None
@@ -226,6 +227,7 @@ def propose(op: ops.Operation, request: ops.OperationInput, target: Any, caller:
                 writer_type=caller.writer_type,
                 writer_id=caller.writer_id,
                 writer_label=caller.writer_label,
+                plugin_id=caller.plugin_id,
             )
             _save(username, item)
         return PendingProposal(proposal_id=item.id, operation=item.operation, diff=item.diff, notice=item.notice)
@@ -253,7 +255,12 @@ def apply_proposal(user: CurrentUser, proposal_id: str) -> Proposal:
             _save(user.username, item)
 
         caller = ops.OperationCaller(
-            user, ops.ALL_SCOPES, writer_type=item.writer_type, writer_id=item.writer_id, writer_label=item.writer_label
+            user,
+            ops.ALL_SCOPES,
+            writer_type=item.writer_type,
+            writer_id=item.writer_id,
+            writer_label=item.writer_label,
+            plugin_id=item.plugin_id,
         )
         try:
             result = ops.execute_operation(item.operation, item.input, caller)

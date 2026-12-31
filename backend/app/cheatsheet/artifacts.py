@@ -14,6 +14,7 @@ import secrets
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
+from app.kernel.artifacts import FileArtifactError
 from app.shared.logger import get_logger
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.user_paths import get_user_app_dir
@@ -23,10 +24,6 @@ logger = get_logger(__name__)
 SHEET_DIR = "cheatsheets"
 LIST_LIMIT = 100
 SHEET_ID = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{6}$")
-
-
-class ArtifactError(RuntimeError):
-    """A cheat sheet could not be written to storage."""
 
 
 @dataclass(frozen=True)
@@ -65,10 +62,10 @@ class SheetArtifacts:
     def save(self, meta: SheetMeta, markdown: str) -> None:
         markdown_path, meta_path = self._path(meta.id, "md"), self._path(meta.id, "json")
         if not UniversalFileHandler.write_file(markdown_path, markdown, require_s3_sync=True):
-            raise ArtifactError("Failed to store the cheat sheet")
+            raise FileArtifactError("Failed to store the cheat sheet")
         if not UniversalFileHandler.write_file(meta_path, json.dumps(asdict(meta)), require_s3_sync=True):
             UniversalFileHandler.remove(markdown_path)
-            raise ArtifactError("Failed to store the cheat sheet")
+            raise FileArtifactError("Failed to store the cheat sheet")
 
     def _read_meta(self, sheet_id: str) -> SheetMeta | None:
         raw = UniversalFileHandler.read_file(self._path(sheet_id, "json"))
@@ -86,7 +83,7 @@ class SheetArtifacts:
     def read_strict(self, sheet_id: str) -> tuple[SheetMeta | None, str | None]:
         """Read the sidecar and body from the authoritative store for task recovery.
 
-        A None member is confirmed absent; a failed or unreadable read raises ArtifactError.
+        A None member is confirmed absent; a failed or unreadable read raises FileArtifactError.
         """
         if not SHEET_ID.fullmatch(sheet_id):
             raise ValueError(f"Invalid cheat sheet id: {sheet_id!r}")
@@ -94,13 +91,13 @@ class SheetArtifacts:
             meta_raw = UniversalFileHandler.read_file(self._path(sheet_id, "json"), strict=True)
             markdown = UniversalFileHandler.read_file(self._path(sheet_id, "md"), strict=True)
         except Exception as exc:
-            raise ArtifactError("Failed to read the cheat sheet") from exc
+            raise FileArtifactError("Failed to read the cheat sheet") from exc
         if meta_raw is None:
             return None, markdown
         try:
             return SheetMeta(**json.loads(meta_raw)), markdown
         except (ValueError, TypeError) as exc:
-            raise ArtifactError("Unreadable cheat sheet metadata") from exc
+            raise FileArtifactError("Unreadable cheat sheet metadata") from exc
 
     def remove(self, sheet_id: str) -> bool:
         """Delete a sheet, metadata first so it leaves the listing at once; False when either file stayed."""

@@ -10,6 +10,7 @@ from app.document_parsing.task_service import task_manager
 from app.kernel.artifacts import delete_artifact_workspaces, get_artifact_store, workspace_for_task_folder
 from app.notes.note_helpers import _get_task_lock
 from app.persistence.locking import named_lock
+from app.persistence.plugin_documents import release_links
 from app.shared.logger import get_logger
 from app.shared.user_paths import resolve_user_task_folder, task_storage_prefixes
 
@@ -60,7 +61,7 @@ def purge_note(username: str, clerk_user_id: str, task_id: str) -> int:
     """Delete a note's storage files, task rows, search projection, Vibe Study files, reading progress,
     quiz sets and chat conversations. Knowledge answers stay as evidence of their knowledge points.
 
-    Returns the number of files, task rows and registered artifact workspaces removed this round; a
+    Returns the number of files, rows and registered artifact workspaces removed this round; a
     clean note returns 0. Raises when a step fails so the caller keeps the item for the next sweep.
     """
     from app.chat.attachments import delete_unreferenced_attachments
@@ -70,7 +71,8 @@ def purge_note(username: str, clerk_user_id: str, task_id: str) -> int:
     from app.notes import search_index
     from app.notes.chat_identity import migrate_chat_note_ids, retire_chat_aliases
     from app.notes.note_store import NOTE_LOCK_TIMEOUT_SECONDS
-    from app.notes.trash_store import get_trash_store
+    from app.notes.trash import _purge_released_documents
+    from app.notes.trash_store import _transaction, get_trash_store
     from app.paper_reader.translation_service import (
         clear_translation_trash,
         delete_translation_store,
@@ -97,6 +99,10 @@ def purge_note(username: str, clerk_user_id: str, task_id: str) -> int:
             purge_task_materials(username, clerk_user_id, task_id)
             deleted = _delete_task_files(username, task_id)
             retire_chat_aliases(clerk_user_id, task_id)
+            with _transaction() as tx:
+                removed = release_links(tx, clerk_user_id, "note", task_id)
+        # Commit the claims before file cleanup so a failed deletion can be retried independently.
+        removed += _purge_released_documents(username, clerk_user_id)
         purge_note_study(username, clerk_user_id, task_id)
         get_progress_store().delete_note(clerk_user_id, task_id)
         get_quiz_store().delete_note(clerk_user_id, task_id)
@@ -104,7 +110,7 @@ def purge_note(username: str, clerk_user_id: str, task_id: str) -> int:
         conversation_service.delete_note_conversations(clerk_user_id, task_id)
         delete_unreferenced_attachments(username, clerk_user_id, sorted(attachment_ids))
         search_index.delete_note(username, task_id)
-        removed = task_manager.delete_tasks_by_folder(task_id, clerk_user_id)
+        removed += task_manager.delete_tasks_by_folder(task_id, clerk_user_id)
         try:
             note_folder = resolve_user_task_folder(username, task_id)
         except Exception:

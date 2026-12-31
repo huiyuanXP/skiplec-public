@@ -279,6 +279,79 @@ class TestRegenerateChapterRoute:
         assert seen["task_folder"] == str(folder)
         assert seen["language"] == "中文"  # no run.json: default language
 
+    def test_chapter_rewrite_usage_is_available_under_the_stream_task(self, authenticated_client, test_data_dir):
+        from uuid import uuid4
+
+        from sqlmodel import Session
+
+        from app.core.db import engine
+        from app.core.db_models import TaskJob, UsageEvent
+        from app.note_generation.chaptered.models import Usage
+
+        folder = self._task(test_data_dir)
+        call_id = str(uuid4())
+        seen: dict = {}
+
+        def fake_regenerate(task_folder, outline, chapter, model, **kwargs):
+            seen.update(
+                task_id=kwargs["task_id"],
+                model=model,
+                provider=kwargs["provider"],
+                clerk_user_id=kwargs["clerk_user_id"],
+            )
+            with Session(engine) as session:
+                session.add(
+                    UsageEvent(
+                        call_id=call_id,
+                        clerk_user_id=kwargs["clerk_user_id"],
+                        purpose="note_generation",
+                        task_id=kwargs["task_id"],
+                        model=model,
+                        endpoint=kwargs["provider"],
+                        status="success",
+                        input_tokens=7,
+                        output_tokens=3,
+                    )
+                )
+                session.commit()
+            return SimpleNamespace(markdown="## Intro\n\nnew intro", usage=Usage())
+
+        response = None
+        try:
+            with (
+                patch("app.document_parsing.note_routes.resolve_task_folder_or_raise", return_value=str(folder)),
+                patch("app.document_parsing.streaming.regenerate_chapter", side_effect=fake_regenerate),
+            ):
+                response = authenticated_client.post(
+                    self.URL, data={"chapter_title": "Intro", "chapter_index": "1", "model": "gpt-6-luna"}
+                )
+            assert response.status_code == 200, response.text
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            assert [event["type"] for event in events] == ["start", "done"]
+            task_id = events[0]["task_id"]
+            assert task_id == response.headers["X-Task-Id"] == seen["task_id"]
+            calls = authenticated_client.get("/api/config/task-calls", params={"task_id": task_id})
+            assert calls.status_code == 200, calls.text
+            assert calls.json() == {
+                "calls": [
+                    {
+                        "task_id": task_id,
+                        "model": "gpt-6-luna",
+                        "endpoint": seen["provider"],
+                        "estimated": False,
+                        "tokens": 10,
+                    }
+                ]
+            }
+        finally:
+            task_id = (response.headers.get("X-Task-Id") if response is not None else None) or seen.get("task_id")
+            with Session(engine) as session:
+                if task_id and (job := session.get(TaskJob, task_id)):
+                    session.delete(job)
+                if usage := session.get(UsageEvent, call_id):
+                    session.delete(usage)
+                session.commit()
+
     @pytest.mark.usefixtures("self_hosted_edition")
     def test_chapter_rewrite_without_provider_uses_the_configured_active_provider(
         self, authenticated_client_with_user, test_data_dir, monkeypatch, store_endpoint

@@ -44,6 +44,8 @@ from app.core.db_models import (
     NoteChapterProgressRow,
     NoteChapterReadRow,
     NoteReadingProgressRow,
+    PluginDocumentLinkRow,
+    PluginDocumentRow,
     QuizQuestionRow,
     QuizSetRow,
     StudyBranchTrash,
@@ -344,6 +346,13 @@ def _sqlalchemy_harness(path: Path) -> _StoreHarness:
             session.add(NoteChapterProgressRow(clerk_user_id=subject, task_id=f"note-{subject}", chapter_index=0))
             session.add(StudyBranchTrash(id=subject, clerk_user_id=subject, task_id="note", node_id="abcdef", name="Test"))
             session.add(ArtifactTrash(clerk_user_id=subject, kind="cheatsheet", item_id=f"sheet-{subject}", name="Sheet"))
+            session.add(
+                PluginDocumentRow(
+                    id=f"pd-{subject}", clerk_user_id=subject, kind="plugin.demo.cards", key=f"doc-{subject}", name="Doc"
+                )
+            )
+            session.flush()
+            session.add(PluginDocumentLinkRow(document_id=f"pd-{subject}", target_type="note", target_id="note"))
             session.commit()
 
     def knowledge_row_count() -> int:
@@ -367,6 +376,8 @@ def _sqlalchemy_harness(path: Path) -> _StoreHarness:
                     QuizQuestionRow,
                     StudyBranchTrash,
                     ArtifactTrash,
+                    PluginDocumentRow,
+                    PluginDocumentLinkRow,
                 )
             )
 
@@ -586,6 +597,24 @@ def _data_api_harness(path: Path) -> _StoreHarness:
                 deleted_at TEXT NOT NULL,
                 PRIMARY KEY (clerk_user_id, kind, item_id)
             );
+            CREATE TABLE plugin_documents (
+                id TEXT PRIMARY KEY,
+                clerk_user_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at TEXT,
+                UNIQUE (clerk_user_id, kind, key)
+            );
+            CREATE TABLE plugin_document_links (
+                document_id TEXT NOT NULL REFERENCES plugin_documents(id) ON DELETE CASCADE,
+                target_type TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                merged_from TEXT,
+                PRIMARY KEY (document_id, target_type, target_id)
+            );
             CREATE TABLE artifacts (
                 id TEXT PRIMARY KEY,
                 workspace TEXT NOT NULL,
@@ -684,6 +713,16 @@ def _data_api_harness(path: Path) -> _StoreHarness:
                 " VALUES (?, 'cheatsheet', ?, 'Sheet', CURRENT_TIMESTAMP)",
                 (subject, f"sheet-{subject}"),
             )
+            connection.execute(
+                "INSERT INTO plugin_documents (id, clerk_user_id, kind, key, name)"
+                " VALUES (?, ?, 'plugin.demo.cards', ?, 'Doc')",
+                (f"pd-{subject}", subject, f"doc-{subject}"),
+            )
+            connection.execute(
+                "INSERT INTO plugin_document_links (document_id, target_type, target_id)"
+                " VALUES (?, 'note', 'note')",
+                (f"pd-{subject}",),
+            )
 
     def knowledge_row_count() -> int:
         with sqlite3.connect(path) as connection:
@@ -698,6 +737,7 @@ def _data_api_harness(path: Path) -> _StoreHarness:
                 " + (SELECT count(*) FROM note_chapter_reads)"
                 " + (SELECT count(*) FROM note_reading_progress) + (SELECT count(*) FROM note_chapter_progress)"
                 " + (SELECT count(*) FROM study_branch_trash) + (SELECT count(*) FROM artifact_trash)"
+                " + (SELECT count(*) FROM plugin_documents) + (SELECT count(*) FROM plugin_document_links)"
                 " + (SELECT count(*) FROM quiz_sets) + (SELECT count(*) FROM quiz_questions)"
             ).fetchone()[0]
 
@@ -935,7 +975,7 @@ def test_delete_by_storage_owner_key_removes_the_account_and_its_owned_rows(
     account_store_harness.seed_task("user_kept", "kept-task")
     account_store_harness.seed_knowledge("user_deleted")
     account_store_harness.seed_knowledge("user_kept")
-    assert account_store_harness.knowledge_row_count() == 34
+    assert account_store_harness.knowledge_row_count() == 38
     with sqlite3.connect(account_store_harness.path) as db:
         for user in ("user_deleted", "user_kept"):
             db.execute(
@@ -987,13 +1027,17 @@ def test_delete_by_storage_owner_key_removes_the_account_and_its_owned_rows(
     assert account_store_harness.store.get("https://clerk.test", "user_kept") == kept
     assert account_store_harness.ledger_count() == 1
     assert account_store_harness.task_ids() == {"kept-task"}
-    assert account_store_harness.knowledge_row_count() == 17
+    assert account_store_harness.knowledge_row_count() == 19
     with sqlite3.connect(account_store_harness.path) as db:
         assert db.execute("SELECT clerk_user_id FROM knowledge_suggestions").fetchall() == [("user_kept",)]
         assert db.execute("SELECT clerk_user_id FROM knowledge_imports").fetchall() == [("user_kept",)]
         assert db.execute("SELECT clerk_user_id FROM knowledge_changes").fetchall() == [("user_kept",)]
         assert db.execute("SELECT clerk_user_id FROM knowledge_note_scans").fetchall() == [("user_kept",)]
         assert db.execute("SELECT clerk_user_id FROM chat_note_conflicts").fetchall() == [("user_kept",)]
+        assert db.execute("SELECT clerk_user_id, id FROM plugin_documents").fetchall() == [("user_kept", "pd-user_kept")]
+        assert db.execute("SELECT document_id, target_id FROM plugin_document_links").fetchall() == [
+            ("pd-user_kept", "note")
+        ]
         assert db.execute("SELECT clerk_user_id FROM agent_turns").fetchall() == [("user_kept",)]
         assert db.execute("SELECT turn_id FROM agent_turn_events").fetchall() == [("user_kept",)]
         assert db.execute(

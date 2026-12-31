@@ -11,6 +11,7 @@ Endpoints:
 
 import os
 import tempfile
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -26,6 +27,7 @@ from app.shared.logger import get_logger
 from app.transcription import endpoint_stt_service, stt_service
 from app.transcription.settings_service import (
     TranscriptionSettings,
+    TranscriptionSettingsConflict,
     read_settings,
     save_settings,
 )
@@ -67,6 +69,7 @@ class TranscriptionResponse(BaseModel):
 
 
 class TranscriptionSettingsRequest(BaseModel):
+    base_updated_at: datetime | None
     endpoint_id: str = Field(..., min_length=1, max_length=MAX_ENDPOINT_ID_LENGTH)
     model: str = Field(..., min_length=1, max_length=MAX_MODEL_LENGTH)
     language: str = Field("", max_length=MAX_LANGUAGE_LENGTH)
@@ -87,6 +90,7 @@ class TranscriptionSettingsView(BaseModel):
     chunk_seconds: int | None
     parallel: int | None
     timestamps: str | None
+    updated_at: str
 
 
 class TranscriptionIssue(BaseModel):
@@ -112,17 +116,23 @@ def _require_local_transcription() -> None:
         raise HTTPException(status_code=403, detail=HOSTED_TRANSCRIPTION_DETAIL)
 
 
-def _settings_response(clerk_user_id: str) -> TranscriptionSettingsResponse:
-    stored = read_settings(clerk_user_id)
+def _settings_response(
+    clerk_user_id: str, stored: TranscriptionSettings | None
+) -> TranscriptionSettingsResponse:
     issue = None
     try:
-        resolve_stt_endpoint(clerk_user_id)
+        resolve_stt_endpoint(
+            clerk_user_id,
+            endpoint_id=stored.endpoint_id if stored else None,
+            model=stored.model if stored else None,
+        )
     except SttNotReadyError as exc:
         issue = TranscriptionIssue(code=exc.reason, message=str(exc))
     except EndpointNotConfiguredError as exc:
         issue = TranscriptionIssue(code="not_configured", message=str(exc))
     view = None
     if stored is not None:
+        assert stored.updated_at is not None
         view = TranscriptionSettingsView(
             endpoint_id=stored.endpoint_id,
             model=stored.model,
@@ -130,6 +140,7 @@ def _settings_response(clerk_user_id: str) -> TranscriptionSettingsResponse:
             chunk_seconds=stored.chunk_seconds,
             parallel=stored.parallel,
             timestamps=stored.timestamps,
+            updated_at=stored.updated_at.isoformat(timespec="microseconds") + "Z",
         )
     return TranscriptionSettingsResponse(settings=view, issue=issue)
 
@@ -138,7 +149,7 @@ def _settings_response(clerk_user_id: str) -> TranscriptionSettingsResponse:
 def get_transcription_settings(current_user: CurrentUser = Depends(get_current_user)):
     """Return the saved transcription setup and whether it can transcribe right now."""
     _require_local_transcription()
-    return _settings_response(current_user.clerk_user_id)
+    return _settings_response(current_user.clerk_user_id, read_settings(current_user.clerk_user_id))
 
 
 @router.put("/settings", response_model=TranscriptionSettingsResponse)
@@ -149,7 +160,7 @@ def put_transcription_settings(
     """Save the self-hosted transcription connection, model, language and chunking."""
     _require_local_transcription()
     try:
-        save_settings(
+        stored = save_settings(
             current_user.clerk_user_id,
             TranscriptionSettings(
                 endpoint_id=request.endpoint_id,
@@ -158,10 +169,13 @@ def put_transcription_settings(
                 chunk_seconds=request.chunk_seconds,
                 parallel=request.parallel,
             ),
+            base_updated_at=request.base_updated_at,
         )
+    except TranscriptionSettingsConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return _settings_response(current_user.clerk_user_id)
+    return _settings_response(current_user.clerk_user_id, stored)
 
 
 @router.post("/settings/test", response_model=TranscriptionTestResponse)

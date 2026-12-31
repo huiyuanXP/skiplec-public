@@ -167,10 +167,6 @@ function straight(a: LayoutNode, b: LayoutNode): string {
   return `M${f(from.x)} ${f(from.y)} L${f(to.x)} ${f(to.y)}`
 }
 
-function pointTone(point: NoteMapPoint): NodeTone {
-  return point.status
-}
-
 function pointNode(point: { id: string; term: string; mastery: number; needs_attention: boolean }, tone: NodeTone) {
   return {
     id: point.id,
@@ -188,117 +184,100 @@ function pointNode(point: { id: string; term: string; mastery: number; needs_att
 /** How much further out each kind of bracket bulges than a prerequisite of the same pair. */
 const BULGE: Record<RelationKind, number> = { prerequisite: 0, contains: 12, similar: 24 }
 
-interface OutlineBranch {
-  node: LayoutNode
-  children: OutlineBranch[]
+interface OutlineSection {
+  id: string
+  title: string
+  column: number
+  points: NoteMapPoint[]
+  children: OutlineSection[]
 }
 
 export function layoutNoteMap(map: NoteMap, labels: { prerequisites: string }): GraphLayout {
-  const homeOf = (point: NoteMapPoint): string | null | undefined =>
-    point.in_note ? (point.occurrences[0]?.section_id ?? null) : undefined
+  const root: OutlineSection = {
+    id: noteNodeId(map.task_id),
+    title: map.title,
+    column: 0,
+    points: [],
+    children: [],
+  }
+  // Parents resolve to the nearest preceding heading, and points belong to the first heading with their slug.
+  const first = new Map<string | null, OutlineSection>()
+  const latest = new Map<string | null, OutlineSection>()
+  let maxDepth = 0
+  for (const [index, section] of map.sections.entries()) {
+    const parent = latest.get(section.parent_id) ?? root
+    const repeated = first.has(section.id)
+    const branch: OutlineSection = {
+      id: repeated ? `sec@${index}:${section.id}` : sectionNodeId(section.id),
+      title: section.title,
+      column: parent.column + 1,
+      points: [],
+      children: [],
+    }
+    parent.children.push(branch)
+    if (!repeated) first.set(section.id, branch)
+    latest.set(section.id, branch)
+    maxDepth = Math.max(maxDepth, branch.column)
+  }
 
-  // Points under their first section (null = directly under the note); prerequisites not in the note form one group.
-  const pointsIn = new Map<string | null, NoteMapPoint[]>()
   const outside: NoteMapPoint[] = []
   for (const point of map.points) {
-    const home = homeOf(point)
-    if (home === undefined) {
+    if (point.in_note) {
+      const home = first.get(point.occurrences[0]?.section_id ?? null) ?? root
+      home.points.push(point)
+    } else {
       outside.push(point)
-      continue
     }
-    pointsIn.set(home, [...(pointsIn.get(home) ?? []), point])
   }
-
-  const depthOf = new Map<string, number>()
-  const sectionById = new Map(map.sections.map((section) => [section.id, section]))
-  const depth = (id: string): number => {
-    const known = depthOf.get(id)
-    if (known) return known
-    const parent = sectionById.get(id)?.parent_id
-    const value = parent && sectionById.has(parent) ? depth(parent) + 1 : 1
-    depthOf.set(id, value)
-    return value
-  }
-  map.sections.forEach((section) => depth(section.id))
-  const maxDepth = Math.max(1, ...depthOf.values(), outside.length > 0 ? 1 : 0)
-  const columnX = (column: number): number => PAD + column * (NODE_W + COL_GAP)
-  const pointColumn = maxDepth + 1
-
-  let row = 0
-  const nextRowY = (): number => PAD + row++ * (NODE_H + ROW_GAP)
-  const leaf = (point: NoteMapPoint, tone: NodeTone): OutlineBranch => ({
-    node: { ...pointNode(point, tone), x: columnX(pointColumn), y: nextRowY(), badge: countBadge(point) },
-    children: [],
-  })
-
-  const buildSection = (sectionId: string): OutlineBranch => {
-    const section = sectionById.get(sectionId)!
-    const children: OutlineBranch[] = [
-      ...(pointsIn.get(sectionId) ?? []).map((point) => leaf(point, pointTone(point))),
-      ...map.sections.filter((child) => child.parent_id === sectionId).map((child) => buildSection(child.id)),
-    ]
-    return { node: sectionNode(section.id, section.title, depth(section.id), children), children }
-  }
-  const sectionNode = (id: string, title: string, column: number, children: OutlineBranch[]): LayoutNode => ({
-    id: sectionNodeId(id),
-    label: title,
-    tone: 'section',
-    x: columnX(column),
-    y: centerY(children),
-    width: NODE_W,
-    height: NODE_H,
-  })
-
-  const topLevel: OutlineBranch[] = [
-    ...(pointsIn.get(null) ?? []).map((point) => leaf(point, pointTone(point))),
-    ...map.sections
-      .filter((section) => !section.parent_id || !sectionById.has(section.parent_id))
-      .map((s) => buildSection(s.id)),
-  ]
   if (outside.length > 0) {
-    const children = outside.map((point) => leaf(point, pointTone(point)))
-    topLevel.push({
-      node: {
-        id: PREREQUISITES_GROUP_ID,
-        label: labels.prerequisites,
-        tone: 'section',
-        x: columnX(1),
-        y: centerY(children),
-        width: NODE_W,
-        height: NODE_H,
-      },
-      children,
+    root.children.push({
+      id: PREREQUISITES_GROUP_ID,
+      title: labels.prerequisites,
+      column: 1,
+      points: outside,
+      children: [],
     })
   }
-  const root: OutlineBranch = {
-    node: {
-      id: noteNodeId(map.task_id),
-      label: map.title,
-      tone: 'root',
-      x: PAD,
-      y: topLevel.length ? centerY(topLevel) : PAD,
-      width: NODE_W,
-      height: NODE_H,
-    },
-    children: topLevel,
-  }
 
+  const columnX = (column: number): number => PAD + column * (NODE_W + COL_GAP)
+  const pointX = columnX(Math.max(1, maxDepth) + 1)
+  let row = 0
+  const nextRowY = (): number => PAD + row++ * (NODE_H + ROW_GAP)
   const nodes: LayoutNode[] = []
   const edges: LayoutEdge[] = []
-  const walk = (branch: OutlineBranch): void => {
-    nodes.push(branch.node)
-    for (const child of branch.children) {
-      edges.push({
-        id: `tree:${branch.node.id}>${child.node.id}`,
-        from: branch.node.id,
-        to: child.node.id,
-        kind: 'tree',
-        d: elbow(branch.node, child.node),
-      })
-      walk(child)
+  const place = (section: OutlineSection): LayoutNode => {
+    const node: LayoutNode = {
+      id: section.id,
+      label: section.title,
+      tone: section === root ? 'root' : 'section',
+      x: columnX(section.column),
+      y: PAD,
+      width: NODE_W,
+      height: NODE_H,
     }
+    nodes.push(node)
+    const children: LayoutNode[] = section.points.map((point) => ({
+      ...pointNode(point, point.status),
+      x: pointX,
+      y: nextRowY(),
+      badge: countBadge(point),
+    }))
+    nodes.push(...children)
+    for (const child of section.children) children.push(place(child))
+    if (children.length > 0) node.y = centerY(children)
+    else if (section !== root) node.y = nextRowY()
+    for (const child of children) {
+      edges.push({
+        id: `tree:${node.id}>${child.id}`,
+        from: node.id,
+        to: child.id,
+        kind: 'tree',
+        d: elbow(node, child),
+      })
+    }
+    return node
   }
-  walk(root)
+  place(root)
 
   const nodeById = new Map(nodes.map((node) => [node.id, node]))
   // One slot per pair of points, so brackets of different pairs bulge to different depths.
@@ -314,7 +293,8 @@ export function layoutNoteMap(map: NoteMap, labels: { prerequisites: string }): 
   }
 
   const bottom = Math.max(...nodes.map((node) => node.y + node.height))
-  return { width: columnX(pointColumn) + NODE_W + PAD + 48, height: bottom + PAD, nodes, edges }
+  const width = (map.points.length > 0 ? pointX + 48 : columnX(maxDepth)) + NODE_W + PAD
+  return { width, height: bottom + PAD, nodes, edges }
 }
 
 function countBadge(point: NoteMapPoint): string | undefined {
@@ -322,10 +302,9 @@ function countBadge(point: NoteMapPoint): string | undefined {
   return total > 1 ? `×${total}` : undefined
 }
 
-function centerY(children: OutlineBranch[]): number {
-  if (children.length === 0) return PAD
-  const first = children[0].node
-  const last = children[children.length - 1].node
+function centerY(children: LayoutNode[]): number {
+  const first = children[0]
+  const last = children[children.length - 1]
   return (first.y + last.y) / 2
 }
 
@@ -390,7 +369,6 @@ export function layoutCourseMap(map: CourseMap): GraphLayout {
 
 export const USER_NODE_ID = 'user'
 const COURSE_W = 170
-const RING = 160
 const MIN_SPACING = 190
 
 export function layoutGlobalMap(map: GlobalMap, labels: { user: string }): GraphLayout {
@@ -457,14 +435,15 @@ export function layoutGlobalMap(map: GlobalMap, labels: { user: string }): Graph
       const swing =
         inLayer.length === 1 && current > 1 ? (current % 2 === 0 ? 1 : -1) * Math.min(0.35, band.span / 6) : 0
       inLayer.forEach((id, index) => angleOf.set(id, band.start + ((index + 0.5) / inLayer.length) * band.span + swing))
-      const needed = (inLayer.length * MIN_SPACING) / band.span
+      // Half a gap at each sector edge keeps both the shortest chord (182px) and ring gap above the 173px diagonal.
+      const needed = (inLayer.length * MIN_SPACING) / (band.span - 2 * Math.abs(swing))
       radiusByLayer.set(current, Math.max(radiusByLayer.get(current) ?? 0, needed))
     }
   }
   const radius = new Map<number, number>()
   let previous = 0
   for (let current = 1; current <= maxLayer; current += 1) {
-    previous = Math.max(previous + RING, radiusByLayer.get(current) ?? 0)
+    previous = Math.max(previous + MIN_SPACING, radiusByLayer.get(current) ?? 0)
     radius.set(current, previous)
   }
 
@@ -480,7 +459,7 @@ export function layoutGlobalMap(map: GlobalMap, labels: { user: string }): Graph
     },
   ]
   for (const course of map.courses) {
-    const r = radius.get(layerOf.get(course.id) ?? 1) ?? RING
+    const r = radius.get(layerOf.get(course.id) ?? 1) ?? MIN_SPACING
     const a = angleOf.get(course.id) ?? 0
     nodes.push({
       id: course.id,

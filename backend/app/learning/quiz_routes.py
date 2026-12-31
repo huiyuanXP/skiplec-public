@@ -24,8 +24,8 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from app.auth.dependencies import CurrentUser, get_current_user
-from app.cheatsheet.sources import UserNoteSource
 from app.kernel.artifacts import OpContext, write_context
+from app.kernel.note_source import UserNoteSource
 from app.learning.grading import choice_labels, key_unit
 from app.learning.knowledge_backend import get_knowledge_service, get_knowledge_store
 from app.learning.model_call import note_generation_model

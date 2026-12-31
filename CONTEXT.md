@@ -1,79 +1,112 @@
-# Skiplec 领域词汇
+# Skiplec domain glossary
 
-本词汇表定义学习材料、笔记、平台与 Agent、账户与存储的业务含义。实现见[系统架构](docs/project-understanding.md)。
+English · [简体中文](CONTEXT.zh-CN.md)
 
-## 学习材料与笔记
+This glossary defines the business meaning of study materials, notes, the platform and agent, accounts and storage. For the implementation, see [System architecture](docs/project-understanding.md).
 
-**Source Material（原始材料）**：用户提交的课程幻灯片、录音、视频、字幕或论文，是生成与阅读能力的输入。
+## Study materials and notes
 
-**Task Folder（任务材料集）**：一组相互关联的原始材料、解析产物和学习笔记，拥有稳定归属与生命周期。
+**Source Material (原始材料)**: course slides, recordings, videos, subtitles or papers submitted by the user; the input to generation and reading capabilities.
 
-**Runtime Task（处理任务）**：执行一次解析或笔记生成的持久业务工作单元，拥有稳定身份、处理进度与终态。
+**Task Folder (任务材料集)**: a group of related source materials, parsed artifacts and study notes that has stable ownership and a lifecycle.
 
-**Study Note（学习笔记）**：由材料生成或用户编辑的学习内容，正文可关联图像、公式与来源引用。
+**Runtime Task (处理任务)**: a persistent business unit of work that runs one parse or note generation, with a stable identity, processing progress and a terminal state.
 
-**Course（课程）**：用户学习的顶层容器（一门大学课、一本书、一套网课），包含文件夹与学习笔记；未归属任何课程的笔记属于默认的“未分类”。课程之间可设有向的先修关系，先修关系与展示顺序相互独立。
+**Study Note (学习笔记)**: study content generated from materials or edited by the user; its body can link images, formulas and citations.
 
-**Note Folder（笔记文件夹）**：用户对笔记的组织分组，记录分组关系、顺序与展开状态。
+**Course (课程)**: the top-level container for what the user studies (a university course, a book, a set of online lessons), holding folders and study notes; notes that belong to no course sit in the default "Uncategorized". Courses can have directed prerequisite relationships between them; prerequisite relationships are independent of display order.
 
-**Citation（来源引用）**：笔记或回答中指向原始材料具体位置的关联。
+**Note Folder (笔记文件夹)**: a user's organizational group of notes, recording grouping, order and expanded state.
 
-**Shared Note（分享笔记）**：由拥有者授予公开阅读权限的笔记；导入者取得独立归属的副本。
+**Citation (来源引用)**: a link in a note or answer that points to a specific location in a source material.
 
-**Paper Document（论文文档）**：供论文阅读器处理的论文及其结构化内容、译文和关联阅读材料。
+**Shared Note (分享笔记)**: a note whose owner has granted public read access; an importer gets a copy under its own ownership.
 
-**Knowledge Point（知识点）**：用户正在学习的术语，带类型（memory / concept / procedure / design）、0–100 的掌握度、答题证据与复习计划；同一用户下归一化后相同的术语是同一个知识点。
+**Paper Document (论文文档)**: a paper processed by the paper reader, with its structured content, translation and related reading materials.
 
-**Mastery（掌握度）**：由最近作答的加权正确率与长期证据上限算出的分数；100 表示已掌握，此时正文不再高亮，复习到期时也不画高亮，由 `/knowledge` 和 `/review` 提醒。
+**Knowledge Point (知识点)**: a term the user is learning, with a type (memory / concept / procedure / design), a mastery score from 0 to 100, answering evidence and a review schedule; terms that normalize to the same string under one user are the same knowledge point.
 
-**Cheat Sheet（速查表）**：为一篇笔记或一门课程写成的考试与复习速查资料；掌握度低的知识点写得详细，接近 100 的只留提纲与公式触发，复习到期的知识点重新进入；保存为用户命名空间下的 Markdown 文件。
+**Mastery (掌握度)**: a score computed from the recency-weighted accuracy of recent answers and a long-term evidence cap; 100 means mastered, at which point the note body no longer highlights it and due reviews draw no highlight, while `/knowledge` and `/review` remind you.
 
-## 平台与 Agent
+**Cheat Sheet (速查表)**: exam and review reference material written for a note or a course; knowledge points with low mastery are written in detail, those close to 100 keep only an outline and formula triggers, and knowledge points whose review is due re-enter the sheet; saved as a Markdown file in the user's namespace.
 
-术语与 Paseo 对齐。
+## Platform and Agent
 
-**Provider（Agent Harness）**：自带 Agent 循环、工具调用和会话的运行体；内置 `pi` 与 Claude Code、Codex、Antigravity 和任意 ACP Agent 地位相同，外部 Provider 由宿主机上的 `skiplec daemon` 驱动。
+The terms match Paseo.
 
-**Model（模型）**：属于某个 Provider 的模型；每个 Provider 有自己的模型目录，用户可以隐藏或追加。
+**Provider (Agent Harness)**: a runtime with its own agent loop, tool calls and sessions; the built-in `pi` has the same standing as Claude Code, Codex, Antigravity and any ACP Agent, and external providers are driven by `skiplec daemon` on the host machine.
 
-**Mode（权限档位）**：Provider 定义的权限档位，管 Harness 自身的工具（读写文件、执行命令），Skiplec 原样透传。
+**Model (模型)**: a model that belongs to a provider; each provider has its own model catalog, where users can hide models or add their own.
 
-**Write Tier（写入档位）**：Skiplec 自己的权限策略，管 Agent 怎样写 Skiplec 的数据，与 Provider 无关；分只读、提案（写操作生成待确认的修改）和自动（写操作直接生效，可撤销）三档，由 MCP 令牌在一处强制执行。
+**Mode (权限档位)**: a permission mode defined by the provider that governs the harness's own tools (reading and writing files, running commands); Skiplec passes it through unchanged.
 
-**Thinking / Features（推理强度与特性开关）**：每个 Provider 或模型的推理强度和特性开关，原样透传。
+**Write Tier (写入档位)**: Skiplec's own permission policy that governs how an agent writes Skiplec data, independent of the provider; three tiers, read-only, propose (writes produce a change awaiting confirmation) and auto (writes take effect immediately and can be undone), enforced in one place by the MCP token.
 
-**Endpoint（模型连接）**：模型 API 的连接实例，包含 ID、协议、地址、Key 和模型目录。模板预填新建表单，协议决定网关请求格式，实例 ID 标识调用目标。自部署版只内置 OpenRouter。
+**Thinking / Features (推理强度与特性开关)**: the thinking level and feature toggles of each provider or model, passed through unchanged.
 
-**Agent（Agent 会话）**：由 Provider、Model、Mode、Thinking、系统提示和 MCP servers 组成的会话，带时间线；Skiplec 的会话另带一个写入档位。
+**Endpoint (模型连接)**: a connection instance of a model API, with an ID, protocol, address, key and model catalog. Templates prefill the new form, the protocol determines the gateway request format, and the instance ID identifies the call target. The self-hosted edition includes only OpenRouter.
 
-**Chat（Chat 面板）**：Agent 会话时间线的界面；发一条消息就是向这个 Agent 发一个 prompt。
+**Agent (Agent 会话)**: a session made of a provider, Model, Mode, Thinking, system prompt and MCP servers, with a timeline; a Skiplec session also carries a write tier.
 
-**Profile（配置档）**：一组命名的 Provider、Model、Mode、Thinking、系统提示与选项；按用途默认保存的就是 Profile，插件可为自己的用途注册默认 Profile。
+**Chat (Chat 面板)**: the interface for an agent session's timeline; sending a message sends a prompt to this agent.
 
-**Operation（能力）**：内核注册表里的一项能力，声明名字、输入输出 schema、所需权限、副作用级别、是否幂等、撤销方式和执行方式；REST、MCP、插件 SDK 与 CLI 调用同一个实现。
+**Profile (配置档)**: a named set of provider, Model, Mode, Thinking, system prompt and options; the set saved by default for a purpose is a profile, and plugins can register a default profile for their own purposes.
 
-**Base Artifact（基础产物）**：产品功能会读取的产物，包括原始文件、页图、页面解析、帧集合、转写、论文版面与论文译文；每种有唯一验收器，检查 schema 与来源一致性。
+**Operation (能力)**: a capability in the kernel registry that declares its name, input and output schema, required permissions, side-effect level, idempotency, undo method and execution method; REST, MCP, the plugin SDK and the CLI call the same implementation.
 
-**Final Result（最终结果）**：笔记正文和插件注册的最终产物（讲解、学习树、速查表等），经分三层验收后成为 head。
+**Base Artifact (基础产物)**: artifacts that product features read, including source files, page images, page parses, frame sets, transcripts, paper layout and paper translations; each type has a single validator that checks the schema and consistency with the source.
 
-**Intermediate Artifact（中间产物）**：只在推荐流程内部流转的产物（来源索引、大纲、章节草稿、对齐结果等），不验收，交回流程时只检查下一步推荐步骤的输入格式。
+**Final Result (最终结果)**: note bodies and final artifacts registered by plugins (explanations, study trees, cheat sheets and so on), which become the head after three-layer validation.
 
-**Checkpoint（检查点）**：每次写入生成的一条 OpRecord，记录写入者、所属 Run、前后版本与 `group_id`，可就地回溯到任一检查点并撤销同组写入。
+**Intermediate Artifact (中间产物)**: artifacts that flow only inside a recipe (source index, outline, chapter drafts, alignment results and so on); they are not validated, and when handed back to the recipe only the input format of the next recommended step is checked.
 
-**Recipe（推荐流程）**：若干有顺序的步骤，每步包含 prompt、可用工具和输出格式；Runner 可以逐步执行，Agent 也可以照做、跳过、替换或中途交回产物后继续。
+**Checkpoint (检查点)**: an OpRecord created by each write that records the writer, the owning run, the previous and next versions and `group_id`; you can restore in place to any checkpoint and undo the writes in the same group.
 
-**Goal（目标）**：一次 Agent Run 的目标，包含目标产物、可用的基础产物、预算和推荐的 Recipe；验收器由目标产物的类型决定。
+**Recipe (推荐流程)**: an ordered set of steps, each with a prompt, available tools and an output format; a runner can run the steps one step at a time, and an agent can also follow them, skip, replace, or hand back artifacts partway and continue.
 
-**Run（运行）**：Goal 的一次执行，扩展自 `task_jobs`，记录驱动方式、Provider、Profile、预算、检查点序列和用量。
+**Goal (目标)**: the goal of one agent run, containing the target artifact, available base artifacts, a budget and a recommended recipe; the validator is determined by the type of the target artifact.
 
-## 身份与所有权
+**Run (运行)**: one execution of a goal that extends `task_jobs` and records the driver, provider, profile, budget, checkpoint sequence and usage.
 
-**User Account（用户账户）**：承载个人权益、使用活动和材料归属的 Skiplec 账户。
+## Identity and ownership
 
-**Verified Identity（已验证身份）**：签发方、主体和当前主邮箱均经权威身份来源确认的身份。
+**User Account (用户账户)**: a Skiplec account that carries personal entitlements, usage activity and material ownership.
 
-**Verified Primary Email（已验证主邮箱）**：权威身份来源指定且已验证的主邮箱，可作为恢复查找线索。
+**Verified Identity (已验证身份)**: an identity whose issuer, subject and current primary email are all confirmed by an authoritative identity source.
 
-**Storage Owner Key（存储归属标识）**：由服务端控制的稳定命名空间归属标识；当前材料和获准恢复的材料各自保有归属标识。
+**Verified Primary Email (已验证主邮箱)**: a primary email designated and verified by an authoritative identity source, usable as a lookup clue during recovery.
 
-**Upload Session（上传会话）**：对某个账户在其命名空间内上传并确认指定对象的短期单次授权。
+**Storage Owner Key (存储归属标识)**: a stable namespace ownership identifier controlled by the server; current materials and materials approved for restore each keep their own ownership identifier.
+
+**Upload Session (上传会话)**: a short-lived single-use authorization for an account to upload and confirm a specified object in its namespace.
+
+## Translation terms
+
+Use these pairs in both language versions. Lowercase the English terms in running text; interface labels follow `frontend/public/locales/`.
+
+| English | 中文 |
+| --- | --- |
+| study note, note | 学习笔记、笔记 |
+| knowledge map | 知识地图 |
+| study tree | 学习树 |
+| explanation | 讲解 |
+| retelling, follow-up question | 复述、追问 |
+| outline, chapter | 大纲、章节 |
+| chaptered generation | 分章生成 |
+| stepwise regeneration | 分步重新生成 |
+| enrichment | 课后丰富 |
+| Trash | 废纸篓 |
+| version history | 版本历史 |
+| highlight, annotation | 高亮、批注 |
+| workbench, panel, left rail, right rail | 工作台、面板、左栏、右栏 |
+| model gateway | 模型网关 |
+| usage, billing | 用量、计费 |
+| turn, conversation | 回合、会话（聊天记录） |
+| access token, token | 访问令牌、token（模型用量） |
+| proposal | 提案 |
+| lease, heartbeat | 租约、心跳 |
+| retry deduplication | 重发去重 |
+| validation, acceptance | 验收（产物）、验收（测试样本） |
+| page image, frame | 页图、帧 |
+| transcription, transcript | 转写、转写稿 |
+| self-hosted edition, local mode | 自部署版、本地模式 |

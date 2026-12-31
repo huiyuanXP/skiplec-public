@@ -1,48 +1,50 @@
-# Note enrichment（课后丰富）
+# Note enrichment
 
-`note.enrich` 用录音转写为已有 Markdown 笔记逐章补充带时间戳的讲解。单写手与分章笔记都可使用。原笔记是改写依据，已有大纲和课件页提供上下文。
+English · [简体中文](README.zh-CN.md)
 
-## 文件
+`note.enrich` uses a recording transcript to add timestamped explanations to an existing Markdown note chapter by chapter. It works for both single-writer and chaptered notes. The original note is the basis for rewriting, and an existing outline and slide pages provide context.
 
-| 文件 | 职责 |
+## Files
+
+| File | Responsibility |
 | --- | --- |
-| `operations.py` | `note.enrich` 检查笔记和转写，在提交锁内检查重复任务与模型选择，创建 `note_enrichment` 任务，释放锁后派发 |
-| `pipeline.py` | `load_enrich_inputs` 固定来源快照。`record_original` 登记原稿检查点。`enrich_note` 使用传入的原稿快照准备 `RecipeInputs`、执行流程、在写回前调用 `before_save`、保存正文和清单。`enrichment_progress` 转换进度 |
-| `recipe.py` | 登记同名 Recipe 和 Goal，定义四步处理、回复验收、保底结果、`AlignmentCheckpoint` 与 `ChapterCheckpoint`，用 `ChapterEnrichment` 描述章节结果 |
-| `align.py` | `build_align_messages` 构造对齐请求。`repair_alignment` 修整时间段，`proportional_alignment` 按章长分配录音，`segments_in` 取与时间段相交的转写 |
-| `sections.py` | `split_note` 无损切章，`clean_reply` 清理 Markdown，`problems` 检查长度与引用，`assemble_note` 拼回全文，`missing_protected` 核对引用和图片 |
-| `../poml_prompts/enrich_align.poml`、`enrich_chapter.poml`、`enrich_extra.poml` | 对齐、逐章丰富与课堂补充的提示词 |
+| `operations.py` | `note.enrich` checks the note and transcript, checks for duplicate tasks and the model selection under the submit lock, creates a `note_enrichment` task, and dispatches after releasing the lock |
+| `pipeline.py` | `load_enrich_inputs` pins the source snapshot. `record_original` registers the original draft checkpoint. `enrich_note` prepares `RecipeInputs` from the passed original snapshot, runs the pipeline, calls `before_save` before writing back, and saves the note text and manifest. `enrichment_progress` converts progress |
+| `recipe.py` | Registers the same-named recipe and goal, defines the four steps, reply validation, fallback results, `AlignmentCheckpoint` and `ChapterCheckpoint`, and describes chapter results with `ChapterEnrichment` |
+| `align.py` | `build_align_messages` builds the alignment request. `repair_alignment` clamps time ranges, `proportional_alignment` splits the recording across chapters by text length, and `segments_in` returns transcript segments that overlap a time range |
+| `sections.py` | `split_note` splits chapters without loss, `clean_reply` cleans up Markdown, `problems` checks length and citations, `assemble_note` reassembles the full note, and `missing_protected` verifies citations and images |
+| `../poml_prompts/enrich_align.poml`, `enrich_chapter.poml`, `enrich_extra.poml` | Prompts for alignment, per-chapter enrichment and lecture extras |
 
-## 流水线
+## Pipeline
 
-启动前用 `load_enrich_sources(register=False)` 只读检查转写。[任务入口](../../document_parsing/enrichment_job.py)在 `recipe_run` 内调用 `load_enrich_inputs`，读取转写、页面文本和可选大纲。只有文件的旧任务先登记产物。用于识别重复录音的 SHA-256 与本次模型输入取自同一份转写。缺少转写时抛 `TranscriptMissing`。
+Before starting, `load_enrich_sources(register=False)` checks the transcript read-only. The [task entry point](../../document_parsing/enrichment_job.py) calls `load_enrich_inputs` inside `recipe_run` to read the transcript, page text and optional outline. Legacy tasks that only have files register their artifacts first. The SHA-256 used to identify duplicate recordings and this run's model input come from the same transcript. When the transcript is missing, it raises `TranscriptMissing`.
 
-任务入口在同一个 `note_store.note_lock` 内读取正文、文件名和版本，并用 `record_original` 登记原稿，然后把这份快照正文传给 `enrich_note`。缺少正文时以 `NoteMissing` 为失败原因。
+The task entry point reads the note text, filename and version under a single `note_store.note_lock`, registers the original draft with `record_original`, and then passes this snapshot text to `enrich_note`. When the note text is missing, the failure reason is `NoteMissing`.
 
-`enrich_note(run, note_file, *, original, inputs, save_note, recording_files=None, language=None, now=None, checkpoint=True, before_save=None)` 使用传入的 `original` 作为原稿。调用模型前默认经 `record_original` 调用 `note_store.ensure_note_checkpoint_in_folder` 将原稿登记为 `note.final` 检查点，内容与当前 head 一致时复用。登记失败即停止并抛 `EnrichmentFailed`。任务入口在锁内完成登记并传 `checkpoint=False`，独立目录的调用方保持默认登记。语言优先用请求值，其次用 `note_parts/run.json` 记录的语言，缺少记录时按正文中的中文字符占比判断。
+`enrich_note(run, note_file, *, original, inputs, save_note, recording_files=None, language=None, now=None, checkpoint=True, before_save=None)` uses the passed `original` as the original draft. Before calling the model, it by default calls `note_store.ensure_note_checkpoint_in_folder` through `record_original` to register the original draft as a `note.final` checkpoint, reusing the existing one when its content matches the current head. A registration failure stops the run and raises `EnrichmentFailed`. The task entry point registers inside its lock and passes `checkpoint=False`; callers with a standalone directory keep the default registration. Language comes first from the request, then from the language recorded in `note_parts/run.json`, and when no record exists it is detected from the share of Chinese characters in the note text.
 
-切章以代码块外的 H2 为界，保留首章前的全部文字。没有 H2 时，H1 后的正文作为无标题章。大纲按标题匹配，匹配失败且章数相同时按位置匹配。`enrich_note` 将切章和来源组装为 `RecipeInputs` 交给 [Runner](../../kernel/README.md#recipe-与-goal)。`run.execute` 依次执行四步。模型请求已送达上游但结果未知时步骤直接失败，由用户手动重试；明确拒绝按步骤次数退避重试。
+Chapters split at H2 headings outside code blocks, and all text before the first chapter is kept. When there is no H2, the text after the H1 becomes an untitled chapter. The outline matches chapters by title; when matching fails and the chapter counts are equal, it matches by position. `enrich_note` assembles the chapters and sources into `RecipeInputs` and hands them to the [Runner](../../kernel/README.md#recipes-and-goals). `run.execute` runs the four steps in order. When a model request has reached the upstream but its result is unknown, the step fails and the user retries manually; an explicit rejection retries with backoff up to the step's attempt limit.
 
-1. **`align`** 将章节标题、可用的大纲概述、各章开头最多 300 字和整份带时间戳的转写交给模型。`AlignmentDraft` 按章和补充节给出时间段。去掉未知章、无效时间段，按录音时长裁剪，每项最多留 4 段。最多尝试 2 次，末次回复仍不合格时按原章字数比例分配录音。
-2. **`chapters`** 按章并行。每章使用原文、对应时段的转写和大纲或正文引用的课件页。没有对应讲话的章保留原文（`unchanged`）。有讲话时请模型就近插入带时间戳的讲解。去掉回复外层代码围栏，恢复用户的 H2。缺引用或图片、长度不足原章 95% 时要求修订。最多尝试 3 次，末次回复仍不合格时保留原章（`kept`）。
-3. **`extra`** 根据章节标题和单独分给补充节的讲话生成“课堂补充”或“Lecture Extras”。无讲话时跳过。最多尝试 3 次，末次回复仍不合格时返回空串。
-4. **`assemble`** 在本地按原序合并前言、各章和非空补充节。按 `(data-hash, data-page)` 统计引用 span，按目标路径统计图片，原样统计 `*slides-[…]`、`*frames-[…]`、`*ref-[…]`。任何一项数量减少或任一模型调用最终失败都使组装失败，保留原稿。
+1. **`align`** sends the chapter titles, any outline summaries, the first 300 characters of each chapter and the whole timestamped transcript to the model. `AlignmentDraft` gives time ranges per chapter and per extras section. Unknown chapters and invalid time ranges are removed, ranges are clipped to the recording duration, and each chapter and the extras section keeps at most 4 ranges. It tries at most 2 times; when the last reply is still invalid, the recording is allocated in proportion to the original chapter lengths.
+2. **`chapters`** runs chapters in parallel. Each chapter uses its original text, the transcript of its time ranges, and the slide pages referenced by the outline or the note text. Chapters with no matching speech keep their original text (`unchanged`). When there is speech, the model is asked to insert timestamped explanations near the relevant text. The outer code fence is removed from the reply and the user's H2 is restored. A revision is requested when citations or images are missing or the length is below 95% of the original chapter. It tries at most 3 times; when the last reply is still invalid, the original chapter is kept (`kept`).
+3. **`extra`** generates the "课堂补充" or "Lecture Extras" heading from the chapter titles and the speech allocated to the extras section. It skips when there is no speech. It tries at most 3 times; when the last reply is still invalid, it returns an empty string.
+4. **`assemble`** locally merges the preface, all chapters and non-empty extras sections in the original order. It counts citation spans by `(data-hash, data-page)`, images by target path, and `*slides-[…]`, `*frames-[…]` and `*ref-[…]` markers by their exact text. A decrease in any count or a final failure of any model call makes assembly fail and keeps the original draft.
 
-组装成功后调用 `before_save(markdown, manifest)` 记录写回检查点，再调用 `save_note(markdown)`，返回 `EnrichResult(markdown, manifest)`。版本、文件名和取消检查见[任务入口](../../document_parsing/README.md#note-generation-api)。`on_progress(step, done, total)` 经 `enrichment_progress` 映射为 `starting` 1%、`backing_up` 5%、`aligning` 10%、`enriching` 20%–85%（按完成章数更新）、`assembling` 90%、`saving` 95%。任务完成时进度为 100%。
+After assembly succeeds, it calls `before_save(markdown, manifest)` to record the write-back checkpoint, then `save_note(markdown)`, and returns `EnrichResult(markdown, manifest)`. Version, filename and cancellation checks are in the [task entry point](../../document_parsing/README.md#note-generation-api). `on_progress(step, done, total)` maps through `enrichment_progress` to `starting` at 1%, `backing_up` at 5%, `aligning` at 10%, `enriching` at 20%–85% (updated by completed chapters), `assembling` at 90% and `saving` at 95%. Progress is 100% when the task completes.
 
-## 断点与清单
+## Checkpoints and manifests
 
-- `note_parts/enrich/align.json` 保存对齐结果和输入指纹。对齐指纹按 `messages`、`model`、`effort` 的原始键序计算。各章和补充节使用 Runner 默认指纹，正文与元数据分别存为 `ch_NN.md` 和 `ch_NN.meta.json`、`extra.md` 和 `extra.meta.json`。复用时校验指纹和正文摘要。保底原章可复用，跳过项、空补充节与调用失败项跳过写入。读写错误按[断点规则](../../shared/README.md)上抛。
-- `note_parts/enrich.pending.json` 在写回前保存产出它的 `task_id`、操作 `group_id`、原稿与写回版本、笔记文件名、输出正文及其 SHA-256 和已完成清单。写回并记录清单与任务完成后删除。同一任务重投，或对同一录音转写指纹新建任务（未带 `force`）时按它续做：清单已完成则只补任务完成状态；已写回则只补清单与当前任务完成状态，保留其后用户编辑；未写回且笔记版本和文件名仍等于记录值时，先把待写结果转给当前任务再写回一次，随后写清单并完成；未写回且笔记已变时，同一任务重投按保存冲突失败，新任务用当前笔记重新丰富。完成时写入的清单 `job_id` 为完成它的任务。续做路径不再发生模型调用；`force` 为真或转写指纹不同的任务重新丰富，复用已有断点。
-- `note_parts/enrich.json` 是运行清单。`EnrichManifest` 记录任务、起止时间、模型、effort、语言、笔记、录音和转写文件、转写指纹、对齐保底标记、各章与补充节结果、本次用量和错误。章节记录状态、时间段、转写段数、字数变化、尝试次数、用量和错误。复用项保留历史用量，本次总量只计新调用。跳过补充节时 `extra` 为 `null`。
-- 保存成功后记录 `completed`。`enrich_note` 执行或保存失败时记录 `failed` 并抛 `EnrichmentFailed`。原稿登记在任务入口的笔记锁内完成，登记失败时以 `EnrichmentFailed` 使任务失败。清单写入返回失败时记警告，保留正文的保存结果。取消时直接退出，已有断点可供重试。已处于 `completed`、`cancelled`、`failed` 或 `timed_out` 的任务重投直接返回。
+- `note_parts/enrich/align.json` stores the alignment result and input fingerprint. The alignment fingerprint hashes the `messages`, `model` and `effort` fields in that key order. Chapters and the extras section use the runner's default fingerprint, with the text and metadata stored as `ch_NN.md` and `ch_NN.meta.json`, and `extra.md` and `extra.meta.json`. Reuse checks the fingerprint and the text digest. Fallback original chapters are reusable; skipped items, an empty extras section and failed items skip the write. Read and write errors propagate as described in the [checkpoint rules](../../shared/README.md).
+- Before writing back, `note_parts/enrich.pending.json` stores the `task_id` that produced it, the operation `group_id`, the original draft and write-back versions, the note filename, the output text with its SHA-256, and the completed manifest. It is deleted after the write-back, the manifest record and task completion. When the same task is redelivered, or a new task is created for the same recording transcript fingerprint (without `force`), the run continues from it: when the manifest is already completed, it only fills in the task completion status; when the write-back is done, it only writes the manifest and the current task's completion status and keeps later user edits; when the write-back is not done and the note version and filename still equal the recorded values, it transfers the pending result to the current task and writes it back once, then writes the manifest and completes; when the write-back is not done and the note has changed, redelivery of the same task fails as a save conflict, and a new task enriches the current note again. The manifest's `job_id` written on completion is the task that completed it. The continuation path makes no model calls; a task with `force` set or a different transcript fingerprint enriches again and reuses existing checkpoints.
+- `note_parts/enrich.json` is the run manifest. `EnrichManifest` records the task, start and end times, model, effort, language, note, recording and transcript files, transcript fingerprint, alignment fallback flag, results for each chapter and the extras section, usage for this run, and errors. Each chapter records its status, time ranges, transcript segment count, character count change, attempts, usage and error. Reused items keep their historical usage, and this run's total counts only new calls. When the extras section is skipped, `extra` is `null`.
+- On a successful save, it records `completed`. When `enrich_note` fails during execution or saving, it records `failed` and raises `EnrichmentFailed`. Original draft registration runs inside the task entry point's note lock, and a registration failure fails the task with `EnrichmentFailed`. A failed manifest write logs a warning and keeps the note save result. Cancellation exits directly, and existing checkpoints remain available for retry. A redelivered task that is already `completed`, `cancelled`, `failed` or `timed_out` returns immediately.
 
-## 接入
+## Integration
 
-- [录音补充 API](../../document_parsing/README.md#note-generation-api)说明录音上传、模型选择和重复请求。`force=true` 重做时，已有课堂补充节按普通章节处理，有新补充内容时追加到末尾。录音更换后的转写复用见[录音管线](../../document_parsing/README.md#录音管线)。
-- [工作台](../../../../frontend/pages/HtmlNotes/README.md)在工具栏发起补充。[批量脚本](../../../../scripts/README.md)可用 `--force` 重做。笔记文件的识别规则见[笔记存储](../../notes/README.md)。
+- The [recording enrichment API](../../document_parsing/README.md#note-generation-api) describes recording upload, model selection and duplicate requests. On a redo with `force=true`, an existing extras section is handled as an ordinary chapter, and new extra content is appended at the end. Transcript reuse after the recording changes is in [Recording pipeline](../../document_parsing/README.md#recording-pipeline).
+- The [workbench](../../../../frontend/pages/HtmlNotes/README.md) starts enrichment from the toolbar. The [batch script](../../../../scripts/README.md) can redo it with `--force`. Note file detection rules are in [Note storage](../../notes/README.md).
 
-## 验证
+## Verification
 
 ```bash
 scripts/backend-test.sh -q tests/kernel/test_recipe_runner.py tests/kernel/test_recipes.py \
@@ -50,4 +52,4 @@ scripts/backend-test.sh -q tests/kernel/test_recipe_runner.py tests/kernel/test_
   tests/document_parsing/test_enrichment_job.py
 ```
 
-`test_enrichment.py` 用脚本化的 `recipe_runner.complete` 检查切章、对齐、原稿保护、按章补充和断点复用。任务与接口测试覆盖启动检查、重复请求和保存冲突。
+`test_enrichment.py` uses a scripted `recipe_runner.complete` to check chapter splitting, alignment, original draft protection, per-chapter enrichment and checkpoint reuse. Task and API tests cover startup checks, duplicate requests and save conflicts.

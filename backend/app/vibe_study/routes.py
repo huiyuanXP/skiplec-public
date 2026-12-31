@@ -17,12 +17,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ValidationError
 
 from app.auth.dependencies import CurrentUser, get_current_user
+from app.kernel.artifacts import FileArtifactError
 from app.learning.knowledge_backend import get_knowledge_service
 from app.learning.service import KnowledgeService
 from app.llm.purpose_registry import PurposeDefinition, register_purpose
 from app.notes import trash
 from app.vibe_study import deleted_explanations
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts, locked_explanation
+from app.vibe_study.artifacts import VibeArtifacts, locked_explanation
 from app.vibe_study.branches import note_text, open_tree, owned_point
 from app.vibe_study.retell import judge_retell, list_entries
 from app.vibe_study.schemas import (
@@ -106,7 +107,7 @@ def get_explanation(
     text = note_text(current_user.username, task_id)
     try:
         stored = artifacts.read_explanation(task_id)
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if stored is None:
         raise HTTPException(status_code=404, detail="No explanation stored for this note")
@@ -126,7 +127,7 @@ def put_explanation(
         digest = _note_digest(text)
         try:
             existing = artifacts.read_explanation(task_id)
-        except ArtifactError as exc:
+        except FileArtifactError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if body.generation_id is not None and existing is not None and _has_generation(existing, body.generation_id):
             return _explanation_response(existing, digest)
@@ -154,7 +155,7 @@ def put_explanation(
             document["previous"] = previous
         try:
             artifacts.write_explanation(task_id, document)
-        except ArtifactError as exc:
+        except FileArtifactError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
     return _explanation_response(document, digest)
 
@@ -173,7 +174,7 @@ def delete_explanation(
             task_id,
             deleted_explanations.explanation_title(text, task_id),
         )
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if delete_id is None:
         raise HTTPException(status_code=404, detail="Explanation not found")

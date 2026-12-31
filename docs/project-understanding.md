@@ -1,111 +1,113 @@
-# Skiplec 系统架构
+# Skiplec system architecture
 
-本文描述系统机制。阅读入口见[文档导航](README.md)。
+English · [简体中文](project-understanding.zh-CN.md)
 
-## 系统边界
+This document describes how the system works. For where to start reading, see [documentation navigation](README.md).
 
-Skiplec 将用户材料解析成中间产物，再生成笔记；阅读、编辑、引用、问答和导出复用这些产物。前端负责工作台状态、编辑和时间线展示。后端负责身份、材料归属、持久化、任务分派、Chat 回合、模型网关与用量统计。
+## System boundaries
 
-| 边界 | 入口 | 职责 |
+Skiplec parses user material into intermediate artifacts and then generates notes; reading, editing, citations, Q&A and export reuse those artifacts. The frontend owns workbench state, editing and timeline display. The backend owns identity, material ownership, persistence, task dispatch, Chat turns, the model gateway and usage accounting.
+
+| Boundary | Entry point | Responsibility |
 | --- | --- | --- |
-| 应用路由 | `frontend/App.tsx`、`frontend/index.tsx` | 账户加载、权限、页面导航、全局 provider |
-| API | `backend/app/main.py` | 路由聚合、CORS、异常、健康与运行环境 |
-| 持久用户文件 | `backend/app/shared/path_helper.py` | app data root 下的用户/任务文件及对象存储访问 |
-| 产物索引 | `backend/app/kernel/artifacts.py`、`backend/app/persistence/artifacts.py` | 任务目录 workspace 的不可变产物版本、head、内容引用、旧格式迁移与双后端存储 |
-| Agent 会话 | `backend/app/agent_sessions/`、`backend/app/chat/` | 回合派发、事件续读、停止、Chat 上下文和消息树 |
-| 任务执行 | `backend/app/document_parsing/execution.py` | 运行时选择、解析/生成分派、取消与重试 |
-| 数据库 | `backend/app/core/db.py`、`backend/app/persistence/` | SQLAlchemy 与 Data API 适配、事务和用户作用域 |
-| 模型网关 | `backend/app/gateway/` | Endpoint 授权、协议适配、能力检查、`call_id`、兼容端点与调用目录 |
-| 模型配置 | `backend/app/llm/` | Endpoint、Agent Provider 注册表、Profile、按用途默认与 `GPTHandler` 门面 |
+| Application routing | `frontend/App.tsx`, `frontend/index.tsx` | Account loading, permissions, page navigation, global providers |
+| API | `backend/app/main.py` | Route aggregation, CORS, exceptions, health and runtime environment |
+| Persistent user files | `backend/app/shared/path_helper.py` | User/task files under the app data root and object storage access |
+| Artifact index | `backend/app/kernel/artifacts.py`, `backend/app/persistence/artifacts.py` | Immutable artifact versions in the task folder workspace, heads, content references, legacy format migration and dual-backend storage |
+| Agent sessions | `backend/app/agent_sessions/`, `backend/app/chat/` | Turn dispatch, event resume, stop, Chat context and message tree |
+| Task execution | `backend/app/document_parsing/execution.py` | Runtime selection, parse/generate dispatch, cancel and retry |
+| Database | `backend/app/core/db.py`, `backend/app/persistence/` | SQLAlchemy and Data API adapters, transactions and user scoping |
+| Model gateway | `backend/app/gateway/` | Endpoint authorization, protocol adapters, capability checks, `call_id`, compatible endpoints and call catalog |
+| Model configuration | `backend/app/llm/` | Endpoint configuration, the agent provider registry, profiles, per-purpose defaults and the `GPTHandler` facade |
 
-## 交互学习
+## Interactive learning
 
-Vibe Study 的讲解与分支在浏览器中运行 `pi`，通过 `/api/chat/pi/api/stream` 调用模型，经 TypeScript SDK 读取课件。复述和自测由服务端判定。笔记与知识点分别拥有学习树，选区创建分支，追问追加到所属卡片。服务端以用户和树为边界校验版本，完整内容经统一文件服务保存，删除标记存数据库。分支、回收和恢复操作按树串行化。见 [学习树存储](../backend/app/vibe_study/README.md) 和 [模型交互](../frontend/agents/vibeStudy/README.md)。
+Vibe Study explanations and branches run `pi` in the browser, call models through `/api/chat/pi/api/stream`, and read the courseware through the TypeScript SDK. The server judges retellings and self-tests. Notes and knowledge points each own a study tree; a selection creates a branch, and follow-up questions append to their card. The server validates versions within the user and tree boundary, saves full content through the unified file service, and stores deletion markers in the database. Branch, Trash and restore operations are serialized per tree. See [study tree storage](../backend/app/vibe_study/README.md) and [model interaction](../frontend/agents/vibeStudy/README.md).
 
-## 运行时组成
+## Runtime composition
 
-| 环境 | 计算与调度 | 数据 | 权威入口 |
+| Environment | Compute and scheduling | Data | Authoritative entry |
 | --- | --- | --- | --- |
-| 本地个人实例 | Nginx + FastAPI + Celery workers | PostgreSQL、Redis、SeaweedFS | [local Compose](../deploy/docker-compose.local.yml)、[本地模式](local-mode.md) |
-| 隔离测试栈 | `backend-test` 运行 pytest | 独立的 PostgreSQL、Redis 与对象存储 | [test Compose](../deploy/docker-compose.test.yml)、[测试地图](testing.md) |
+| Local personal instance | Nginx + FastAPI + Celery workers | PostgreSQL, Redis, SeaweedFS | [local Compose](../deploy/docker-compose.local.yml), [local mode](local-mode.md) |
+| Isolated test stack | `backend-test` runs pytest | Separate PostgreSQL, Redis and object storage | [test Compose](../deploy/docker-compose.test.yml), [test map](testing.md) |
 
-本地 Compose 使用 `APP_MODE=local`、SQLAlchemy、Celery 和进程内 Agent 回合（`AGENT_TURN_BACKEND=inprocess`）。运行开关定义在 `backend/app/core/config.py`，调用者通过 facade 选择适配器。
+Local Compose uses `APP_MODE=local`, SQLAlchemy, Celery and in-process agent turns (`AGENT_TURN_BACKEND=inprocess`). The runtime switches are defined in `backend/app/core/config.py`; callers select adapters through facades.
 
 
-## 账户与所有权
+## Accounts and ownership
 
-1. `AuthProvider` 在本地构建中使用 `DeveloperAuthProvider`。
-1. `CurrentUser` 将身份、角色与服务端控制的 storage owner 交给路由。持久文件通过用户路径工具和 `UniversalFileHandler` 处理；数据库查询限定账户/owner。
-1. `APP_MODE=local` 使用 `ensure_local_user()` 建立 `local_user`，个人实例免费：网关只写 `usage_events`。
+1. `AuthProvider` uses `DeveloperAuthProvider` in local builds.
+1. `CurrentUser` gives routes the identity, role and server-controlled storage owner. Persistent files go through the user path helper and `UniversalFileHandler`; database queries are scoped to the account/owner.
+1. In `APP_MODE=local`, `ensure_local_user()` creates `local_user`. The personal instance is free: the gateway only writes `usage_events`.
 
-`/api/auth/warmup` 探针固定 `SELECT 1`，返回 `ready` 或 `warming`。`/api/health` 只表示服务健康，数据库就绪由 warmup 探针和业务读操作确认。
+The `/api/auth/warmup` probe runs a fixed `SELECT 1` and returns `ready` or `warming`. `/api/health` only reports service health; the warmup probe and business read operations confirm database readiness.
 
-模块合同见 [auth](../backend/app/auth/README.md)，领域词汇见 [CONTEXT](../CONTEXT.md)。
+Module contracts are in [auth](../backend/app/auth/README.md); domain vocabulary is in [CONTEXT](../CONTEXT.md).
 
-## Operation 调用
+## Operation calls
 
-应用启动时由 `backend/app/operation_catalog.py` 加载各领域的声明。[内核](../backend/app/kernel/README.md#operation)统一校验输入、权限与目标归属。`POST /api/operations/{name}`、已接入的领域路由和 [Skiplec MCP server](../backend/app/mcp_server/README.md) 共用 `execute_operation`。MCP 按个人、Run 或会话令牌的权限提供工具和产物资源。[SDK](../sdk/README.md) 从同一份契约生成 TypeScript 和 Python 调用类型，Vibe Study 的浏览器文档工具与 [skiplec CLI](../scripts/README.md#skiplec-cli) 共用 TypeScript 客户端。CLI 通过该客户端查询任务和翻译论文块，通过笔记正文和文件路由导出完整正文与页面分析。
+At startup, `backend/app/operation_catalog.py` loads each domain's declarations. The [kernel](../backend/app/kernel/README.md#operation) validates input, permissions and target ownership in one place. `POST /api/operations/{name}`, integrated domain routes and the [Skiplec MCP server](../backend/app/mcp_server/README.md) all share `execute_operation`. MCP provides tools and artifact resources according to the permissions of a personal, run or session token. The [SDK](../sdk/README.md) generates TypeScript and Python call types from the same contract, and Vibe Study's browser document tools and the [skiplec CLI](../scripts/README.md#skiplec-cli) share the TypeScript client. The CLI uses that client to query tasks and translate paper blocks, and exports the full note body and page analysis through the note body and file routes.
 
-## 材料 → 解析 → 笔记
+## Material → parsing → notes
 
 ```text
 NewNoteDialog / PaperReaderUploadDialog
-  → 上传会话或上传 API，验证用户与材料
-  → 用户任务目录中的原件、TaskJob
-  → execution facade 按运行时分派
-  → 幻灯片 PDF 页面 / 视频帧 / 音频抽取
-  → 图像分析 / STT / 中间描述
-  → checkpoint 与状态持久化
-  → 笔记生成：POML + 模型流 / 后台生成任务
-  → UniversalFileHandler 保存正文与产物
-  → 前端轮询/流事件、清单刷新、打开笔记
+  → Upload session or upload API validates user and material
+  → Original file and TaskJob in the user's task folder
+  → execution facade dispatches by runtime
+  → Slide PDF pages / video frames / audio extraction
+  → Image analysis / STT / intermediate descriptions
+  → checkpoint and state persistence
+  → Note generation: POML + model stream / background generation task
+  → UniversalFileHandler saves the body and artifacts
+  → Frontend polling/stream events, manifest refresh, open note
 ```
 
-- 解析入口在 `backend/app/document_parsing/`：`slides_processor.py`、`recording_processor.py`、`processors.py` 分别处理幻灯片、录音/视频与笔记生成编排；论文解析由 [paper_reader](../backend/app/paper_reader/README.md) 的 `parse_job.py` 经 [gateway](../backend/app/gateway/README.md) 的 `mineru_batch_parse_pdf` 调用 MinerU。录音任务由 `recording_processor.py` 编排两条独立管线：`screenshot_pipeline.py`（ffmpeg 每 30 秒抽帧 → phash 去重 → 描述保留帧）与 `transcript_pipeline.py`（MP3 转换 → STT 或字幕），请求的 `selected_sources` 决定运行哪几条；每种任务的参数由 `task_specs.py` 定义一次，写入 `result.workflow`，任务执行与重试经同一读取函数取用。
-- 后端通过 `app.shared.pdf` 调用 PDFium（pypdfium2）读取 PDF、提取文字、渲染课件和论文页图。PDFium 打开文件时若报告格式错误，系统会用 pikepdf（qpdf）在内存中重建 PDF，再交给 PDFium 读取。论文导出由 WeasyPrint 和 Pango 将 HTML 排版为 PDF。渲染镜像提供文泉驿微米黑，用于原文未嵌入字体的中日韩文字。许可证见[第三方声明](../backend/THIRD_PARTY_NOTICES.md)。
-- `celery` 后端由 `default_queue`/`video_queue` worker 完成解析和生成。
-- STT 经 `backend/app/transcription/`：自部署版用用户在 Settings → Models → Transcription（设置 → 模型 → 录音转写）选择的连接、模型和语言（存 `transcription_settings`），经 gateway 的 `stt` 能力调用；录像转写按块调用上游，每块成功后保存到任务目录的 `.artifacts/transcript_chunks/`，失败、取消或进程被杀后重试只调用没有结果的块，整段字幕保存后清理；笔记读取时 `chaptered/transcript.py` 把 VTT / SRT / Whisper JSON / 纯文本统一成 `TranscriptSegment`。
-- 图像描述与笔记生成在 `backend/app/note_generation/`，产物可用于断点重试与增量跳过。
-- 各阶段输出同时登记为产物：`app.kernel.artifacts` 的 `ArtifactStore` 以任务目录为 workspace，在 `artifacts` / `artifact_heads` 表记录 version、内容引用、schema 版本、状态（`staged`/`accepted`/`rejected`/`superseded`）、producer、输入血缘与参数哈希；内容经 `UniversalFileHandler` 存到 `.artifacts/structured/`（每次写入新文件）或 `.artifacts/blobs/`（页图/帧按 sha256 去重）；来源文件与 `recording.audio` 以 reference 指向原任务 key 并记录 sha256 与大小，不复制。每次写入是不可变新版本，head 指向当前 accepted 版本，批量写入在一个事务内完成；SQLAlchemy 与 Data API 通过同一接口访问，迁移分别是 Alembic `f1a2b3c4d5e6` 与 `persistence/sql/0037_artifacts.sql`。页图、页面解析（`all_pages.json` 是 head 的镜像，幻灯片解析直接以 PDF hash 页面键写入一个版本）、帧列表、转写、论文版面与译文、章节草稿与修复中间态、大纲与笔记正文（`note.final`）都登记版本和血缘；流水线通过 `app.kernel.pending_outputs` 的 `register_outputs` 为页面与截图描述、转写、来源索引、提纲、章节和修复终稿先写待登记记录，再登记产物。登记失败时，`settle_outputs` 在生成收尾或读取相关输入前按记录补登记。待登记记录写入和产物登记都失败时抛错。可选产物经 `best_effort_record` 登记，失败时只记 warning。保存正文时 `note.final` 登记失败会回滚正文与版本；旧任务目录在没有相关 head 时扫描登记，旧 schema 在读取时迁移。系统保留全部帧文件并给出全部/选中两份列表，只描述、只索引 `selected` 帧。账户导出跳过 `.artifacts/` 派生内容并导出索引数据，彻底删除任务/论文和账户时按 workspace 清理索引行。详情见 [kernel](../backend/app/kernel/README.md)。
-- `taskRecovery.ts` 结合活跃任务与 unfinished folders 恢复状态；生成中的任务继续轮询。
-- 删除任务目录的生命周期与生成保存相协调，文件归属、取消和迟到写入收口由后端完成。
+- Parsing entries live in `backend/app/document_parsing/`: `slides_processor.py`, `recording_processor.py` and `processors.py` handle slides, recording/video and note generation orchestration respectively; paper parsing calls MinerU through `mineru_batch_parse_pdf` in the [gateway](../backend/app/gateway/README.md) from `parse_job.py` in [paper_reader](../backend/app/paper_reader/README.md). Recording tasks are orchestrated by `recording_processor.py` in two independent pipelines: `screenshot_pipeline.py` (ffmpeg extracts a frame every 30 seconds → phash deduplication → describe retained frames) and `transcript_pipeline.py` (MP3 conversion → STT or subtitles). The requested `selected_sources` decides which pipelines run; parameters for each task type are defined once in `task_specs.py` and written to `result.workflow`, and task execution and retry read them through the same reader function.
+- The backend reads PDFs, extracts text and renders slide and paper page images through `app.shared.pdf`, which calls PDFium (pypdfium2). When PDFium reports a format error while opening a file, the system rebuilds the PDF in memory with pikepdf (qpdf) and gives it to PDFium to read. Paper export lays out HTML as PDF with WeasyPrint and Pango. The rendering image provides WenQuanYi Micro Hei for CJK text whose fonts are not embedded in the original. Licenses are in the [third-party notices](../backend/THIRD_PARTY_NOTICES.md).
+- The `celery` backend completes parsing and generation with `default_queue`/`video_queue` workers.
+- STT goes through `backend/app/transcription/`: the self-hosted edition uses the connection, model and language the user selects in Settings → Models → Transcription (stored in `transcription_settings`) and calls the gateway's `stt` operation. Recording transcription calls the upstream in chunks and saves each successful chunk to `.artifacts/transcript_chunks/` in the task folder; after a failure, cancellation or a killed process, a retry calls only chunks without a result, and the full transcript is saved and then the chunks are cleaned up. When a note is read, `chaptered/transcript.py` normalizes VTT, SRT, Whisper JSON and plain text into `TranscriptSegment`.
+- Image description and note generation live in `backend/app/note_generation/`; their artifacts support resume-after-failure retry and incremental skipping.
+- Each stage's output is also registered as an artifact: `ArtifactStore` in `app.kernel.artifacts` uses the task folder as its workspace and records version, content reference, schema version, status (`staged`/`accepted`/`rejected`/`superseded`), producer, input lineage and parameter hash in the `artifacts` / `artifact_heads` tables. Content is stored through `UniversalFileHandler` in `.artifacts/structured/` (a new file per write) or `.artifacts/blobs/` (page images/frames deduplicated by sha256). Source files and `recording.audio` use a reference to the original task key and record sha256 and size without copying. Every write is a new immutable version; the head points to the current accepted version; batch writes happen in one transaction. SQLAlchemy and the Data API use the same interface, with Alembic `f1a2b3c4d5e6` and `persistence/sql/0037_artifacts.sql` as migrations. Page images, page parses (`all_pages.json` is a mirror of the head; slide parsing writes one version directly with PDF hash page keys), frame lists, transcripts, paper layout and translation, chapter drafts and repair intermediate states, outlines and note bodies (`note.final`) all register versions and lineage. Through `register_outputs` in `app.kernel.pending_outputs`, pipelines first write pending registration records and then register artifacts for page and screenshot descriptions, transcripts, source indexes, outlines, chapters and repaired final drafts. When registration fails, `settle_outputs` registers them from the pending records at generation teardown or before reading related inputs. It raises an error when both writing the pending record and registering the artifact fail. Optional artifacts are registered through `best_effort_record`, which only logs a warning on failure. When saving the body, a failed `note.final` registration rolls back the body and version; legacy task folders are scanned and registered when they have no matching head, and legacy schemas migrate on read. The system keeps every frame file and provides both full and selected lists, and describes and indexes only `selected` frames. Account export skips derived content under `.artifacts/` and exports index data; permanently deleting a task/paper and an account cleans index rows by workspace. See [kernel](../backend/app/kernel/README.md) for details.
+- `taskRecovery.ts` restores state from active tasks and unfinished folders; generating tasks continue polling.
+- The lifecycle of deleting a task folder is coordinated with generation saves; the backend owns file ownership, cancellation and settling of late writes.
 
-接口与失败边界见 [document_parsing](../backend/app/document_parsing/README.md)、[note_generation](../backend/app/note_generation/README.md)、[HtmlNotes](../frontend/pages/HtmlNotes/README.md)。
+API and failure boundaries are in [document_parsing](../backend/app/document_parsing/README.md), [note_generation](../backend/app/note_generation/README.md) and [HtmlNotes](../frontend/pages/HtmlNotes/README.md).
 
-## 笔记读写与检索
+## Note reading, writing and search
 
-`notes/routes.py` 聚合笔记清单，`folder_routes.py` 维护文件夹与排序；`crud_routes.py` 读取和保存正文，用 `version` 处理并发编辑（不匹配返回 409）。分享、媒体重连由 `share_routes.py` 承担，文件与导出由 `export_routes.py` 承担。课程（`course_routes.py`）是顶层容器：`courses` 属于用户，`task_jobs.course_id` 与 `note_folders.course_id` 引用它（NULL 为未分类），先修关系存于 `course_prerequisites`，与展示顺序 `sort_order` 分离；`course_store.get_course_store()` 按 `PERSISTENCE_BACKEND` 返回 SQLAlchemy 或 Data API 实现，路由只面对这一个接口，先修边写入在同一事务里锁定用户课程后用 `shared/prerequisite_graph.py` 的 DFS 校验（知识点先修边共用同一份）。模块细节见 [notes](../backend/app/notes/README.md)。
+`notes/routes.py` aggregates the note list, `folder_routes.py` maintains folders and ordering; `crud_routes.py` reads and saves the body and uses `version` for concurrent edits (a mismatch returns 409). `share_routes.py` handles sharing and media reconnection, and `export_routes.py` handles files and export. A course (`course_routes.py`) is the top-level container: `courses` belongs to the user, `task_jobs.course_id` and `note_folders.course_id` reference it (NULL means uncategorized), prerequisite relationships live in `course_prerequisites` and are separate from the display order `sort_order`; `course_store.get_course_store()` returns the SQLAlchemy or Data API implementation according to `PERSISTENCE_BACKEND`, and routes face only that interface. Prerequisite edge writes lock the user's courses in the same transaction and validate with DFS in `shared/prerequisite_graph.py` (knowledge point prerequisite edges share the same code). See [notes](../backend/app/notes/README.md) for module details.
 
-Markdown 在 `NoteContentPanel` 转换后进入 `TiptapEditor`；自动保存、内容切换和卸载刷新由编辑器 hooks 管理。引用、MinerU block、公式、表格和图片路径通过 editor extensions 与 Markdown converter 保持。PDF 和 citation events 连接阅读器及正文。
+Markdown enters `TiptapEditor` after conversion in `NoteContentPanel`; autosave, content switching and flush on unmount are managed by editor hooks. Citations, MinerU blocks, formulas, tables and image paths stay consistent through editor extensions and the Markdown converter. PDF and citation events connect the reader and the note body.
 
-统一搜索由 `components/GlobalSearch` 调用 `/api/search`。服务端在 `unified_search_routes.py` 按用户和筛选条件分派至 `search_sources.py`，各组保留独立游标、状态和重试入口。笔记组与 `/api/html_notes/search` 共用 `search_backfill.py`、`search_index.py` 及用户持久索引。会话组按文档归属解析目标，论文组复用阅读器的可见清单。详见[搜索接口](../backend/app/notes/README.md#搜索)。已有材料分批补建，写入、生成、导入、改名和删除同步更新索引。SQLAlchemy/Alembic 与 Data API SQL 使用各自迁移入口，已应用版本分别记录在 `alembic_version` 与 `schema_migrations` 表。
+Unified search is invoked by `components/GlobalSearch` through `/api/search`. On the server, `unified_search_routes.py` dispatches by user and filter conditions to `search_sources.py`, and each group keeps its own cursor, state and retry entry. The note group and `/api/html_notes/search` share `search_backfill.py`, `search_index.py` and the persistent user index. The conversation group resolves targets by document ownership, and the paper group reuses the reader's visible list. See [search API](../backend/app/notes/README.md#search). Existing material is backfilled in batches; writes, generation, imports, renames and deletions update the index synchronously. SQLAlchemy/Alembic and Data API SQL use their own migration entries, with applied versions recorded in the `alembic_version` and `schema_migrations` tables respectively.
 
-## 知识点与掌握度
+## Knowledge points and mastery
 
-笔记里的术语成为用户的知识点（`backend/app/learning/`）。正文加载时前端把可见文本发给 `/api/knowledge/match`，后端用同一个文本定位核心（`source_match.py`）在用户的知识点里做整词匹配，零模型成本；返回的偏移由前端映回 DOM Range，用 CSS Custom Highlight API 只绘制掌握度低于 100 的术语，完全掌握的词到复习日也不画高亮。新建知识点保留持有同一术语的原知识点，编辑带读到的内容版本，CSV 导入默认保留已有内容；冲突由用户在对话框里决定。作答来自章末小测、Vibe Study 复述与 Operation `knowledge.record_answer`：前两者的题目、答案与判定由服务端持有（选择题与数值题确定性判分，开放题与复述由模型判定、服务端核对引文后得出对错）；后者由调用方给出题目与答案键，选择题与数值题由服务端判分，开放题采用调用方的判定。`KnowledgeService` 用服务器时间计算掌握度与下次复习，并与作答证据在一个事务里写入；`KnowledgeStore` 协议有 SQLAlchemy 与 Data API 两个实现，按 `PERSISTENCE_BACKEND` 选择。模块合同见 [learning](../backend/app/learning/README.md)。
+Terms in a note become the user's knowledge points (`backend/app/learning/`). When the body loads, the frontend sends the visible text to `/api/knowledge/match`, and the backend uses the same text locator (`source_match.py`) to do whole-word matching in the user's knowledge points at zero model cost; the returned offsets are mapped back to DOM Ranges by the frontend, and the CSS Custom Highlight API draws only terms with mastery below 100, so fully mastered terms stay unhighlighted even on review day. Creating a knowledge point keeps the original point holding the same term, editing carries the content version that was read, and CSV import keeps existing content by default; users resolve conflicts in a dialog. Answers come from chapter quizzes, Vibe Study retellings and the `knowledge.record_answer` operation: the server owns the questions, answers and verdicts for the first two (choice and numeric questions are scored deterministically; open questions and retellings are judged by the model and the server verifies the citation before deciding correct or incorrect); for the last, the caller supplies the question and answer key, the server scores choice and numeric questions, and open questions use the caller's verdict. `KnowledgeService` computes mastery and the next review with server time and writes them in one transaction with the answer evidence; the `KnowledgeStore` protocol has SQLAlchemy and Data API implementations, selected by `PERSISTENCE_BACKEND`. See [learning](../backend/app/learning/README.md) for the module contract.
 
-## 流式问答
+## Streaming Q&A
 
-`ChatInterface` 通过 `chatHistoryService.startSessionTurn` 向 `POST /api/conversations/{id}/turns` 提交问题、模型和范围。服务端将问题与回合一起写入数据库，首轮同时创建会话。`ChatTurnKind` 沿消息父链读取历史，组合指令、选区与附件。选择多篇笔记或课程时，服务端预取相关摘录。使用当前文档时，服务端绑定阅读位置与工作区，Node 经 MCP 调用[文档工具](../backend/app/chat/README.md#文档读取)。笔记与论文共用正文、页文字和页图，笔记还可查视频帧与转写。
+`ChatInterface` submits the question, model and scope to `POST /api/conversations/{id}/turns` through `chatHistoryService.startSessionTurn`. The server writes the question and turn to the database together and creates the conversation on the first turn. `ChatTurnKind` reads history along the message parent chain and combines instructions, selections and attachments. When multiple notes or courses are selected, the server prefetches relevant excerpts. When the current document is used, the server binds the reading position and workspace, and Node calls the [document tools](../backend/app/chat/README.md#document-reading) through MCP. Notes and papers share the body, page text and page images; notes can also query video frames and transcripts.
 
-[服务端回合](../backend/app/agent_sessions/README.md)在 `agents/runtime/node/sessionCli.ts` 中运行 `pi`，每轮最多调用模型 8 次。[网关](../backend/app/gateway/README.md)在执行进程内通过回环 HTTP 授权并计量，Endpoint 凭据留在服务端。事件按序号落库，`useChatTurn` 通过 `agentTurns.ts` 订阅 SSE，断线后携带 `after` 续读。切换页面后回合继续，重新打开时从会话详情取得 `active_turn`。完成、失败和停止时，助手消息与回合结果一起提交，分支按 `parent_id` 保存。
+[Server turns](../backend/app/agent_sessions/README.md) run `pi` in `agents/runtime/node/sessionCli.ts`, calling the model at most 8 times per turn. The [gateway](../backend/app/gateway/README.md) authorizes and meters calls inside the execution process over loopback HTTP, and endpoint credentials stay on the server. Events are persisted by sequence number; `useChatTurn` subscribes to SSE through `agentTurns.ts` and resumes with `after` after a disconnect. A turn continues after switching pages, and reopening fetches `active_turn` from the conversation details. On completion, failure or stop, the assistant message and turn result are committed together, and branches are saved by `parent_id`.
 
-[共享层](../agents/README.md) `agents/core` 提供 Agent 构造、步骤映射、模型调用上限与上下文预算。后端 worker 经 `app.shared.agents_bridge.run_agent_stream` 以子进程运行 `agents/runtime/node/cli.ts`，pi-ai 请求只到同进程网关回环地址，使用随机网关令牌；上游 Endpoint 协议与凭据留在后端网关。backend 镜像自带 Node 与 `/app/agents`。笔记渲染检查与定点修复（`note_generation/chaptered/render_check.py`）经 `run_render_check` 调用同目录的 `renderCheckCli.ts` 做 KaTeX 与 Markdown 检查，再把失败块交给带 `render_check`/`edit_block` 工具的 Node agent，该 agent 同样经网关回环环境调用模型。
+[Shared layer](../agents/README.md) `agents/core` provides agent construction, step mapping, model call limits and context budgets. Backend workers run `agents/runtime/node/cli.ts` as a subprocess through `app.shared.agents_bridge.run_agent_stream`; pi-ai requests only reach the in-process gateway loopback address, using a random gateway token, while upstream endpoint protocols and credentials stay in the backend gateway. The backend image includes Node and `/app/agents`. Note rendering checks and targeted repairs (`note_generation/chaptered/render_check.py`) call `renderCheckCli.ts` in the same directory through `run_render_check` to run KaTeX and Markdown checks, then hand failed blocks to a Node agent with `render_check`/`edit_block` tools, which also calls models through the gateway loopback environment.
 
-会话接口与持久化见 [Chat](../backend/app/chat/README.md)。
+Conversation APIs and persistence are in [Chat](../backend/app/chat/README.md).
 
 ## Paper Reader
 
-Paper Reader 上传 PDF 后创建 `paper_parse` 任务，经 execution 门面派发给对应运行时的 worker，后者经网关调用 MinerU 云 API 解析并保存与手动上传相同的结构化文档；PDF + MinerU JSON 同时上传时直接校验并保存。`PaperReader` 组合 PDF/正文、选择工具栏、Lens 与聊天；Lens 工作区按用户与论文存服务端并带版本号的乐观并发；翻译接口按用户/任务保存并复用译文，翻译优先使用手动选择的模型与 Endpoint，其次使用服务端为 `translation` 解析的默认值。成果导出复用任务文件与翻译服务。笔记与论文是两个独立子系统：`shared/document_ownership.py` 以 `paper_reader_metadata.json` 判定已上传论文，笔记只包含任务目录根下的 Markdown/HTML 文件；论文库清单、文件路由与 Lens 只处理已上传论文，笔记清单、笔记搜索、课程中的笔记列表、进度和知识地图只处理笔记。
+Paper Reader creates a `paper_parse` task after a PDF upload and dispatches it through the execution facade to the worker of the matching runtime. The worker calls the MinerU cloud API through the gateway, parses, and saves the same structured document as a manual upload; when a PDF and MinerU JSON are uploaded together, it validates and saves them directly. `PaperReader` combines the PDF/body, the selection toolbar, Lens and chat; Lens workspaces are stored on the server per user and paper with versioned optimistic concurrency; the translation API stores and reuses translations per user/task, and translation prefers the manually chosen model and endpoint, falling back to the default the server resolves for `translation`. Result export reuses the task files and the translation service. Notes and papers are two independent subsystems: `shared/document_ownership.py` identifies uploaded papers by `paper_reader_metadata.json`, and notes include only Markdown/HTML files at the root of the task folder; the paper library list, file routes and Lens handle only uploaded papers, while the note list, note search, note lists in courses, progress and the knowledge map handle only notes.
 
-解析产物和访问边界见 [paper_reader](../backend/app/paper_reader/README.md)，界面契约见 [pages](../frontend/pages/README.md)。
+Parse artifacts and access boundaries are in [paper_reader](../backend/app/paper_reader/README.md); UI contracts are in [pages](../frontend/pages/README.md).
 
-## 用量与配置
+## Usage and configuration
 
-网关为每次调用写入 `usage_events`，本地实例记录用量，金额为 0。见 [billing](../backend/app/billing/README.md)。
+The gateway writes a `usage_events` row for every call. On a local instance, usage is recorded with an amount of 0. See [billing](../backend/app/billing/README.md).
 
-`EndpointConfigContext` 调用 Endpoint 配置 API；后端按用户保存 Endpoint 连接、密钥和模型列表，列表响应使用脱敏信息。`ProfilesContext` 读取 Agent Provider 目录与 Profile：Agent Provider 是 `pi` 或宿主机 daemon 报告的外部 Harness，Profile 是命名的 Provider、Endpoint（仅 `pi`）、模型、Mode、Thinking 与系统提示，按用途默认保存 Profile 引用并在失效时报告原因。所有使用 Endpoint 的模型、STT 与 MinerU 调用经 [gateway](../backend/app/gateway/README.md)：`get_endpoint_config` 授权，模型 Endpoint 的 `driver` 选择 `openai_chat` 或 `openai_responses` 协议，STT 使用 `openai_audio` 或 `mistral_audio` 协议，论文解析的 MinerU 批量端点使用 `mineru_batch` 协议，能力检查拒绝不匹配请求，每次调用记录 `call_id`。兼容 HTTP 端点提供 OpenAI Chat Completions、Anthropic Messages 与 Responses 三种协议，请求校验、用量记录与流总时长上限见 [gateway](../backend/app/gateway/README.md)。Endpoint、Agent Provider 与 Profile 配置见 [llm](../backend/app/llm/README.md)。
+`EndpointConfigContext` calls the endpoint configuration API. The backend stores endpoint connections, keys and model lists per user, and list responses return redacted information. `ProfilesContext` reads the agent provider catalog and profiles: an agent provider is `pi` or an external harness reported by the host daemon, and a profile is a named provider, endpoint (`pi` only), model, mode, thinking level and system prompt. Purpose defaults store a profile reference and report the reason when it is invalid. All model, STT and MinerU calls that use an endpoint go through the [gateway](../backend/app/gateway/README.md): `get_endpoint_config` authorizes it; the `driver` of a model endpoint selects the `openai_chat` or `openai_responses` protocol; STT uses the `openai_audio` or `mistral_audio` protocol; the MinerU batch endpoint for paper parsing uses the `mineru_batch` protocol; capability checks reject mismatched requests; and every call records a `call_id`. Compatible HTTP endpoints offer the OpenAI Chat Completions, Anthropic Messages and Responses protocols. See the [gateway](../backend/app/gateway/README.md) for request validation, usage recording and the total stream duration cap. See [llm](../backend/app/llm/README.md) for endpoint, agent provider and profile configuration.
 
-## 扩展与验证
+## Extensions and verification
 
-每个模块目录的 `README.md` 提供职责、关键文件、public seam、失败边界和测试入口。新增能力沿用户、存储、任务、Agent Provider、Endpoint 和用量统计边界接入。测试由 `scripts/ci.sh` 阶段统一接入，命令和隔离边界见[测试地图](testing.md)。
+Each module directory's `README.md` covers responsibilities, key files, public seams, failure boundaries and test entry points. New operations plug in at the user, storage, task, agent provider, endpoint and usage-statistics boundaries. Tests are wired in through the stages of `scripts/ci.sh`; the [test map](testing.md) lists the commands and isolation boundaries.

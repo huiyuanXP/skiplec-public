@@ -218,6 +218,20 @@ describe('TrashDialog', () => {
     )
   })
 
+  it('shows a trashed plugin document with its type and restores it', async () => {
+    api.listTrash.mockResolvedValueOnce([entry('plugin_document', 'doc-1', 'Entropy card', 5)]).mockResolvedValueOnce([])
+    api.restoreTrashItem.mockResolvedValue({ success: true })
+    const { onRestored } = renderDialog()
+
+    const row = (await screen.findByText('Entropy card')).closest('li') as HTMLElement
+    expect(within(row).getByText(/^Plugin document · Deleted /)).toBeInTheDocument()
+    await userEvent.click(within(row).getByRole('button', { name: 'Restore: Entropy card' }))
+
+    expect(api.restoreTrashItem).toHaveBeenCalledWith('plugin_document', 'doc-1')
+    await waitFor(() => expect(onRestored).toHaveBeenCalledWith('plugin_document'))
+    await waitFor(() => expect(screen.queryByText('Entropy card')).not.toBeInTheDocument())
+  })
+
   it('shows a trashed paper title and restores it as a paper', async () => {
     api.listTrash.mockResolvedValueOnce([paper]).mockResolvedValueOnce([])
     api.restoreTrashItem.mockResolvedValue({ success: true })

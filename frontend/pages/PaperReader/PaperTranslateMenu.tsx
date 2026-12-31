@@ -29,6 +29,7 @@ export interface PaperTranslation {
   showFullTextCommand: boolean
   canStartTranslation: boolean
   running: boolean
+  canStop: boolean
   complete: boolean
   partial: boolean
   translatedCount: number
@@ -244,15 +245,7 @@ export function usePaperTranslateMenu(translation: PaperTranslation): MenuEntry[
     onSelect: translation.onToggleTranslateTool,
   })
 
-  if (translation.running) {
-    entries.push({
-      id: 'stop-translation',
-      label: t('Stop translation'),
-      icon: <X aria-hidden="true" />,
-      hint: progressLabel,
-      onSelect: translation.onStopTranslation,
-    })
-  } else if (translation.showFullTextCommand && !translation.complete) {
+  if (!translation.running && translation.showFullTextCommand && !translation.complete) {
     entries.push({
       id: 'full-text-translation',
       label: t(translation.partial ? 'Continue translation' : 'Full-text translation'),
@@ -260,6 +253,15 @@ export function usePaperTranslateMenu(translation: PaperTranslation): MenuEntry[
       hint: progressLabel,
       disabled: !translation.canStartTranslation,
       onSelect: translation.onStartTranslation,
+    })
+  }
+  if (translation.canStop) {
+    entries.push({
+      id: 'stop-translation',
+      label: t('Stop translation'),
+      icon: <X aria-hidden="true" />,
+      hint: progressLabel,
+      onSelect: translation.onStopTranslation,
     })
   }
 

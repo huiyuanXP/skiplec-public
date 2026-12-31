@@ -134,6 +134,23 @@ describe('NoteMapPanel states', () => {
     expect(await screen.findByText('No knowledge points in this note yet')).toBeInTheDocument()
   })
 
+  it('shows the heading tree and a hint when the note has headings but no points', async () => {
+    api.getNoteMap.mockResolvedValue({ ...noteMapFixture(), points: [], edges: [] })
+    renderHost()
+
+    expect(await screen.findByRole('button', { name: 'Spectra' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Eigenvalues' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Terms you add as knowledge points show up here once they appear in the note.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('No knowledge points in this note yet')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Find relations/ })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Spectra' }))
+
+    expect(params().sec).toBe('spectra')
+  })
+
   it('links to the course map and says when earlier notes were not all read', async () => {
     api.getNoteMap.mockResolvedValue({ ...noteMapFixture(), earlier_truncated: true })
     renderHost()

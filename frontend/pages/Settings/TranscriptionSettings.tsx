@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
@@ -7,6 +7,7 @@ import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
 import { isEndpointEnabled } from '../../lib/endpointState'
 import { explainError } from '@/lib/providerErrors'
 import { apiService } from '../../services/api'
+import { ApiError } from '../../services/api/client'
 import type {
   EndpointConfig,
   TranscriptionIssue,
@@ -36,6 +37,13 @@ interface TranscriptionDraft {
   chunkSeconds: string
   parallel: string
 }
+
+interface FormState {
+  draft: TranscriptionDraft
+  conflict: { mine: TranscriptionDraft; base: TranscriptionDraft } | 'reload-failed' | null
+}
+
+type RequestFields = Omit<TranscriptionSettingsUpdateRequest, 'base_updated_at'>
 
 type Outcome =
   | {
@@ -71,7 +79,7 @@ function optionalNumber(raw: string): number | null {
   return Number.isFinite(value) ? value : null
 }
 
-function requestFromDraft(draft: TranscriptionDraft): TranscriptionSettingsUpdateRequest {
+function requestFromDraft(draft: TranscriptionDraft): RequestFields {
   return {
     endpoint_id: draft.endpointId,
     model: draft.model.trim(),
@@ -81,17 +89,7 @@ function requestFromDraft(draft: TranscriptionDraft): TranscriptionSettingsUpdat
   }
 }
 
-function requestFromSettings(settings: TranscriptionSettings): TranscriptionSettingsUpdateRequest {
-  return {
-    endpoint_id: settings.endpoint_id,
-    model: settings.model,
-    language: settings.language,
-    chunk_seconds: settings.chunk_seconds,
-    parallel: settings.parallel,
-  }
-}
-
-function sameRequest(a: TranscriptionSettingsUpdateRequest, b: TranscriptionSettingsUpdateRequest): boolean {
+function sameRequest(a: RequestFields, b: RequestFields): boolean {
   return (
     a.endpoint_id === b.endpoint_id &&
     a.model === b.model &&
@@ -106,27 +104,17 @@ function selectionKey(endpointId: string, model: string, language: string): stri
 }
 
 function mergeSavedDraft(
-  current: TranscriptionDraft,
-  submitted: TranscriptionDraft,
-  saved: TranscriptionSettings | null,
+  mine: TranscriptionDraft,
+  base: TranscriptionDraft,
+  latest: TranscriptionDraft,
 ): TranscriptionDraft {
-  if (!saved) return current
+  const selectionChanged = mine.endpointId !== base.endpointId || mine.model !== base.model
   return {
-    endpointId: current.endpointId === submitted.endpointId ? saved.endpoint_id : current.endpointId,
-    model: current.model === submitted.model ? saved.model : current.model,
-    language: current.language === submitted.language ? saved.language : current.language,
-    chunkSeconds:
-      current.chunkSeconds === submitted.chunkSeconds
-        ? saved.chunk_seconds == null
-          ? ''
-          : String(saved.chunk_seconds)
-        : current.chunkSeconds,
-    parallel:
-      current.parallel === submitted.parallel
-        ? saved.parallel == null
-          ? ''
-          : String(saved.parallel)
-        : current.parallel,
+    endpointId: selectionChanged ? mine.endpointId : latest.endpointId,
+    model: selectionChanged ? mine.model : latest.model,
+    language: mine.language !== base.language ? mine.language : latest.language,
+    chunkSeconds: mine.chunkSeconds !== base.chunkSeconds ? mine.chunkSeconds : latest.chunkSeconds,
+    parallel: mine.parallel !== base.parallel ? mine.parallel : latest.parallel,
   }
 }
 
@@ -160,11 +148,35 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
   const [isLoading, setIsLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [draft, setDraft] = useState<TranscriptionDraft>(emptyDraft)
+  const [{ draft, conflict }, setForm] = useState<FormState>(() => ({
+    draft: emptyDraft(),
+    conflict: null,
+  }))
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
   const baseDraftRef = useRef<TranscriptionDraft>(emptyDraft())
+
+  const mergeResponse = useCallback(
+    (response: TranscriptionSettingsResponse, submitted?: TranscriptionDraft) => {
+      const base = submitted ?? baseDraftRef.current
+      const latest = draftFromSettings(response.settings)
+      if (response.settings) baseDraftRef.current = latest
+      setServer(response)
+      setForm((current) => {
+        const conflict = submitted || current.conflict === 'reload-failed' ? null : current.conflict
+        if (!response.settings) return { ...current, conflict }
+        const merged = mergeSavedDraft(current.draft, base, latest)
+        // The merge result depends on which side wins only when both changed the same field.
+        const theirs = mergeSavedDraft(latest, base, current.draft)
+        if (!submitted && !sameRequest(requestFromDraft(merged), requestFromDraft(theirs))) {
+          return { draft: latest, conflict: { mine: current.draft, base } }
+        }
+        return { draft: merged, conflict }
+      })
+    },
+    [],
+  )
 
   useEffect(() => {
     if (hostedEdition || !active) return
@@ -175,10 +187,7 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
       .getTranscriptionSettings()
       .then((response) => {
         if (cancelled) return
-        const base = baseDraftRef.current
-        baseDraftRef.current = draftFromSettings(response.settings)
-        setServer(response)
-        setDraft((current) => mergeSavedDraft(current, base, response.settings))
+        mergeResponse(response)
         setLoaded(true)
       })
       .catch(() => {
@@ -190,7 +199,7 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
     return () => {
       cancelled = true
     }
-  }, [hostedEdition, active, loadAttempt])
+  }, [hostedEdition, active, loadAttempt, mergeResponse])
 
   useEffect(() => {
     if (!loaded || loadFailed || draft.endpointId) return
@@ -199,12 +208,18 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
     const first =
       candidates.find((endpoint) => endpoint.api_key_configured || isPrivateAddress(endpoint.base_url)) ??
       candidates[0]
-    setDraft((current) => {
-      if (current.endpointId) return current
+    const model = transcriptionModelSuggestions(first)[0] ?? ''
+    // Automatic choices are the starting point, so only the user's own edits count as changes.
+    baseDraftRef.current = { ...baseDraftRef.current, endpointId: first.endpoint_id, model }
+    setForm((current) => {
+      if (current.draft.endpointId) return current
       return {
         ...current,
-        endpointId: first.endpoint_id,
-        model: current.model || (transcriptionModelSuggestions(first)[0] ?? ''),
+        draft: {
+          ...current.draft,
+          endpointId: first.endpoint_id,
+          model: current.draft.model || model,
+        },
       }
     })
   }, [loaded, loadFailed, draft.endpointId, endpoints])
@@ -212,9 +227,12 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
   if (!active || hostedEdition) return null
 
   const saved = server?.settings ?? null
-  const savedRequest = saved ? requestFromSettings(saved) : null
   const draftRequest = requestFromDraft(draft)
-  const dirty = !savedRequest || !sameRequest(draftRequest, savedRequest)
+  const dirty = !saved || !sameRequest(draftRequest, saved)
+  const reappliedDraft =
+    conflict && conflict !== 'reload-failed' && (!saved || !sameRequest(requestFromDraft(conflict.mine), saved))
+      ? mergeSavedDraft(conflict.mine, conflict.base, draft)
+      : null
   const currentKey = selectionKey(draft.endpointId, draft.model, draft.language)
   const savedSelectionMatches = Boolean(
     saved && saved.endpoint_id === draft.endpointId && saved.model === draft.model.trim(),
@@ -232,25 +250,17 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
     listed.add(endpoint.endpoint_id)
     connectionOptions.push({ endpointId: endpoint.endpoint_id, label: endpoint.display_name })
   }
-  if (saved && !listed.has(saved.endpoint_id)) {
-    const endpoint = endpointById(saved.endpoint_id)
-    if (endpoint) {
-      connectionOptions.push({
-        endpointId: saved.endpoint_id,
-        label: t('{{name}} ({{status}})', {
-          name: endpoint.display_name,
-          status: t('Disabled'),
-        }),
-      })
-    } else {
-      connectionOptions.push({
-        endpointId: saved.endpoint_id,
-        label: t('{{name}} ({{status}})', {
-          name: saved.endpoint_id,
-          status: t('Removed'),
-        }),
-      })
-    }
+  for (const endpointId of [saved?.endpoint_id, draft.endpointId]) {
+    if (!endpointId || listed.has(endpointId)) continue
+    listed.add(endpointId)
+    const endpoint = endpointById(endpointId)
+    connectionOptions.push({
+      endpointId,
+      label: t('{{name}} ({{status}})', {
+        name: endpoint?.display_name ?? endpointId,
+        status: endpoint ? t('Disabled') : t('Removed'),
+      }),
+    })
   }
 
   const usableConnections = endpoints.filter(
@@ -271,6 +281,7 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
     outcome && (outcome.kind === 'save-failed' || outcome.key === currentKey) ? outcome : null
   const failed =
     loadFailed ||
+    conflict !== null ||
     visibleIssue !== null ||
     visibleOutcome?.kind === 'save-failed' ||
     (visibleOutcome?.kind === 'test' && !visibleOutcome.success)
@@ -291,46 +302,60 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
     const previous = selectedEndpoint
     const next = endpointById(nextId)
     const nextSuggestions = transcriptionModelSuggestions(next)
-    setOutcome(null)
-    setDraft((current) => ({
-      ...current,
+    updateDraft({
       endpointId: nextId,
       model: modelAfterEndpointChange(
         transcriptionModelSuggestions(previous),
         nextSuggestions,
-        current.model,
+        draft.model,
       ),
-    }))
+    })
   }
 
   function updateDraft(patch: Partial<TranscriptionDraft>): void {
     setOutcome(null)
-    setDraft((current) => ({ ...current, ...patch }))
+    setForm((current) => ({ ...current, draft: { ...current.draft, ...patch } }))
+  }
+
+  async function reloadConflict(base: TranscriptionDraft): Promise<void> {
+    try {
+      const response = await apiService.getTranscriptionSettings()
+      const latest = draftFromSettings(response.settings)
+      baseDraftRef.current = latest
+      setServer(response)
+      setForm(({ draft: mine }) => ({ draft: latest, conflict: { mine, base } }))
+    } catch {
+      setForm((current) => ({ ...current, conflict: 'reload-failed' }))
+    }
   }
 
   async function handleSubmit(): Promise<void> {
-    if (submittingRef.current) return
-    const submitted = draft
-    const request = requestFromDraft(submitted)
-    if (!request.endpoint_id || !request.model) return
-    const submittedKey = selectionKey(request.endpoint_id, request.model, request.language)
-    const baseUrl = endpointById(request.endpoint_id)?.base_url ?? ''
-    const needsSave = !savedRequest || !sameRequest(request, savedRequest)
+    if (submittingRef.current || !canSubmit) return
+    const request = draftRequest
+    const submittedKey = currentKey
+    const baseUrl = selectedEndpoint?.base_url ?? ''
+    const needsSave = dirty
     submittingRef.current = true
     setSubmitting(true)
     setOutcome(null)
     try {
       if (needsSave) {
+        const base = baseDraftRef.current
         let savedResponse: TranscriptionSettingsResponse
         try {
-          savedResponse = await apiService.saveTranscriptionSettings(request)
+          savedResponse = await apiService.saveTranscriptionSettings({
+            ...request,
+            base_updated_at: server?.settings?.updated_at ?? null,
+          })
         } catch (cause) {
-          setOutcome({ kind: 'save-failed', cause })
+          if (cause instanceof ApiError && cause.statusCode === 409) {
+            await reloadConflict(base)
+          } else {
+            setOutcome({ kind: 'save-failed', cause })
+          }
           return
         }
-        setServer(savedResponse)
-        setDraft((current) => mergeSavedDraft(current, submitted, savedResponse.settings))
-        baseDraftRef.current = draftFromSettings(savedResponse.settings)
+        mergeResponse(savedResponse, draft)
       }
       try {
         const response = await apiService.testTranscription({
@@ -348,11 +373,7 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
             timestamps: response.timestamps,
           })
           try {
-            const refreshed = await apiService.getTranscriptionSettings()
-            const base = baseDraftRef.current
-            baseDraftRef.current = draftFromSettings(refreshed.settings)
-            setServer(refreshed)
-            setDraft((current) => mergeSavedDraft(current, base, refreshed.settings))
+            mergeResponse(await apiService.getTranscriptionSettings())
           } catch {
             // A successful test keeps its result when the settings refresh fails.
           }
@@ -409,6 +430,27 @@ export function TranscriptionSettings({ active = true }: { active?: boolean } = 
         </div>
       ) : (
         <>
+          {conflict && (
+            <div role="alert" className="flex flex-wrap items-center gap-row text-sm text-destructive">
+              <span>
+                {conflict === 'reload-failed'
+                  ? t('These settings were changed in another tab. The latest version could not be loaded. Try again.')
+                  : t('These settings were changed in another tab. The latest version is shown.')}
+              </span>
+              {reappliedDraft && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOutcome(null)
+                    setForm({ draft: reappliedDraft, conflict: null })
+                  }}
+                  className={controlButton}
+                >
+                  {t('Reapply my changes')}
+                </button>
+              )}
+            </div>
+          )}
           {visibleIssue && (
             <p role="alert" className="text-sm text-destructive">
               {explainError(visibleIssue.message, t)}

@@ -1010,6 +1010,7 @@ describe('NewNoteDialog', () => {
     chunk_seconds: 90,
     parallel: null,
     timestamps: 'text' as const,
+    updated_at: '2026-12-30T10:00:00Z',
   }
 
   it('warns when transcription is not set up, blocks a transcript recording and admits a subtitle file', async () => {

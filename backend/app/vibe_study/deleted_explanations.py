@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 
+from app.kernel.artifacts import FileArtifactError
 from app.notes.trash_store import _WITHIN_RETENTION, TrashStore, _transaction, get_trash_store
 from app.shared.logger import get_logger
 from app.shared.path_helper import UniversalFileHandler
@@ -21,7 +22,6 @@ from app.vibe_study.artifacts import (
     DELETED_EXPLANATION_ID,
     ROOT_DIR,
     TASK_ID,
-    ArtifactError,
     VibeArtifacts,
     deleted_explanation_task_id,
     locked_explanation,
@@ -64,13 +64,13 @@ def delete(username: str, clerk_user_id: str, task_id: str, name: str) -> str | 
             recorded = store.trash(clerk_user_id, "explanation", delete_id, name=name)
         except Exception as exc:
             _discard_snapshot(artifacts, delete_id)
-            raise ArtifactError("Failed to record the deleted explanation") from exc
+            raise FileArtifactError("Failed to record the deleted explanation") from exc
         if not recorded:
             _discard_snapshot(artifacts, delete_id)
-            raise ArtifactError("Failed to record the deleted explanation")
+            raise FileArtifactError("Failed to record the deleted explanation")
         try:
             artifacts.delete_explanation(task_id)
-        except ArtifactError:
+        except FileArtifactError:
             _discard_marker(store, clerk_user_id, delete_id)
             _discard_snapshot(artifacts, delete_id)
             raise
@@ -95,7 +95,7 @@ def restore(username: str, clerk_user_id: str, delete_id: str) -> bool:
             return False
         snapshot = artifacts.read_deleted_explanation(delete_id)
         if snapshot is None:
-            raise ArtifactError("Failed to read the deleted Vibe Study explanation")
+            raise FileArtifactError("Failed to read the deleted Vibe Study explanation")
         current = artifacts.read_explanation(task_id)
         displaced_id: str | None = None
         if current is not None:
@@ -110,13 +110,13 @@ def restore(username: str, clerk_user_id: str, delete_id: str) -> bool:
                 )
             except Exception as exc:
                 _discard_snapshot(artifacts, displaced_id)
-                raise ArtifactError("Failed to preserve the current explanation") from exc
+                raise FileArtifactError("Failed to preserve the current explanation") from exc
             if not recorded:
                 _discard_snapshot(artifacts, displaced_id)
-                raise ArtifactError("Failed to preserve the current explanation")
+                raise FileArtifactError("Failed to preserve the current explanation")
         try:
             artifacts.write_explanation(task_id, snapshot)
-        except ArtifactError:
+        except FileArtifactError:
             if displaced_id is not None:
                 _discard_marker(store, clerk_user_id, displaced_id)
                 _discard_snapshot(artifacts, displaced_id)
@@ -125,10 +125,10 @@ def restore(username: str, clerk_user_id: str, delete_id: str) -> bool:
             restored = store.restore(clerk_user_id, "explanation", delete_id)
         except Exception as exc:
             _undo_restored_current(artifacts, store, clerk_user_id, task_id, current, displaced_id)
-            raise ArtifactError("Failed to restore the deleted explanation") from exc
+            raise FileArtifactError("Failed to restore the deleted explanation") from exc
         if not restored:
             _undo_restored_current(artifacts, store, clerk_user_id, task_id, current, displaced_id)
-            raise ArtifactError("Failed to restore the deleted explanation")
+            raise FileArtifactError("Failed to restore the deleted explanation")
         _discard_snapshot(artifacts, delete_id)
     return True
 
@@ -147,7 +147,7 @@ def _undo_restored_current(
             artifacts.write_explanation(task_id, current)
         else:
             artifacts.delete_explanation(task_id)
-    except ArtifactError:
+    except FileArtifactError:
         logger.warning(
             "Could not put the current explanation back after a failed restore",
             exc_info=True,
@@ -191,7 +191,7 @@ def purge_all_of_note(username: str, clerk_user_id: str, task_id: str) -> None:
             if DELETED_EXPLANATION_ID.fullmatch(delete_id):
                 artifacts.delete_deleted_explanation(delete_id)
             elif not UniversalFileHandler.remove(path, strict=True):
-                raise ArtifactError("Failed to delete the deleted Vibe Study explanation")
+                raise FileArtifactError("Failed to delete the deleted Vibe Study explanation")
         for delete_id in store.trashed_ids(clerk_user_id, "explanation"):
             if not delete_id.startswith(prefix):
                 continue
@@ -232,5 +232,5 @@ def _discard_marker(store: TrashStore, clerk_user_id: str, delete_id: str) -> No
 def _discard_snapshot(artifacts: VibeArtifacts, delete_id: str) -> None:
     try:
         artifacts.delete_deleted_explanation(delete_id)
-    except ArtifactError:
+    except FileArtifactError:
         logger.warning("Could not remove a deleted explanation snapshot", exc_info=True, extra=_SNAPSHOT_EVENT)

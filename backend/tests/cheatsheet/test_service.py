@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.cheatsheet.artifacts import ArtifactError, SheetArtifacts
+from app.cheatsheet.artifacts import SheetArtifacts
 from app.cheatsheet.planner import build_plan, load_evidence
 from app.cheatsheet.service import (
     MAX_NOTE_CHARS,
@@ -18,7 +18,8 @@ from app.cheatsheet.service import (
     ScopeNotFoundError,
     ScopeType,
 )
-from app.cheatsheet.sources import UserNoteSource
+from app.kernel.artifacts import FileArtifactError
+from app.kernel.note_source import UserNoteSource
 from app.learning.knowledge_backend import get_suggestion_store
 from app.learning.models import ErrorCause
 from app.learning.service import KnowledgeService
@@ -278,7 +279,7 @@ def test_a_failed_metadata_write_leaves_no_half_written_sheet(make_service, lear
 
     monkeypatch.setattr(UniversalFileHandler, "write_file", staticmethod(fail_sidecar))
 
-    with pytest.raises(ArtifactError):
+    with pytest.raises(FileArtifactError):
         generate(service, learner)
 
     assert service.list_sheets() == []

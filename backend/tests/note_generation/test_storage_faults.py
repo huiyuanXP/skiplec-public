@@ -16,7 +16,10 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from sqlmodel import Session, delete
 
+from app.core.db import engine
+from app.core.db_models import TaskJob
 from app.document_parsing import celery_tasks, helpers, note_routes, processors
 from app.document_parsing.helpers import download_artifacts_from_s3
 from app.document_parsing.streaming import SyncStreamingResponse
@@ -44,6 +47,7 @@ from app.shared.path_helper import (
 )
 from app.shared.s3_service import S3Service
 from app.shared.user_paths import get_user_app_dir
+from tests.conftest import UNIFIED_TEST_USER_CLERK_ID
 from tests.note_generation import test_enrichment as enrichment_fixtures
 from tests.note_generation.test_chaptered_writer import (
     PADDING_KEYS,
@@ -326,6 +330,7 @@ def _assert_previous_chapter_is_kept(folder: Path, previous: dict[Path, str]) ->
     assert "unseen" not in result.markdown
 
 
+@pytest.mark.usefixtures("configured_platform_provider")
 def test_a_disconnect_terminates_the_repair_agent_and_keeps_the_previous_chapter(folder):
     task_folder = _chaptered_note(folder)
     previous = {path: _stored(path) for path in (folder / "note_parts").glob("ch_02.*")}
@@ -333,6 +338,7 @@ def test_a_disconnect_terminates_the_repair_agent_and_keeps_the_previous_chapter
     started, terminated = threading.Event(), threading.Event()
     cancel_events: list[threading.Event] = []
     workers: list[threading.Thread] = []
+    task_ids: list[str] = []
 
     def repair(payload, *, cancel_event=None, **_kwargs):
         workers.append(threading.current_thread())
@@ -355,11 +361,14 @@ def test_a_disconnect_terminates_the_repair_agent_and_keeps_the_previous_chapter
             chapter_title="Graphs",
             chapter_index=None,
             headings="",
-            model="m",
+            model="gpt-6-luna",
             language="中文",
             provider="builtin",
-            current_user=SimpleNamespace(username="u", clerk_user_id="", effective_role="admin"),
+            current_user=SimpleNamespace(
+                username="u", clerk_user_id=UNIFIED_TEST_USER_CLERK_ID, effective_role="admin"
+            ),
         )
+        task_ids.append(response.headers["X-Task-Id"])
         await response({"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}}, receive, send)
 
     with (
@@ -372,6 +381,12 @@ def test_a_disconnect_terminates_the_repair_agent_and_keeps_the_previous_chapter
         asyncio.run(serve())
         workers[0].join(60)
 
+    try:
+        assert task_manager.get_task(task_ids[0]).status == TaskStatus.CANCELLED
+    finally:
+        with Session(engine) as session:
+            session.exec(delete(TaskJob).where(TaskJob.id == task_ids[0]))
+            session.commit()
     assert terminated.is_set()
     assert [event.is_set() for event in cancel_events] == [True]
     assert not workers[0].is_alive()

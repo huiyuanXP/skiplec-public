@@ -9,6 +9,7 @@ import app.document_parsing.submission_kinds  # noqa: F401
 import app.kernel.acceptance_operations  # noqa: F401
 import app.kernel.artifact_operations  # noqa: F401
 import app.kernel.checkpoint_operations  # noqa: F401
+import app.kernel.plugin_document_operations  # noqa: F401
 import app.kernel.proposal_operations  # noqa: F401
 import app.kernel.recipe_operations  # noqa: F401
 import app.learning.knowledge_change_operations  # noqa: F401

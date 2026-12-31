@@ -40,6 +40,7 @@ from app.kernel.artifacts import (
     _parse_datetime,
     _validate_status,
     _workspace_lock_key,
+    _WriteGuard,
     require_unrestricted_write,
     resolve_op_context,
 )
@@ -473,6 +474,7 @@ class DataApiArtifactStore(BaseArtifactStore):
         prepared: Sequence[PreparedArtifact],
         *,
         op: OpContext | None = None,
+        guard: _WriteGuard | None = None,
     ) -> list[Artifact]:
         items = list(prepared)
         if not items:
@@ -495,6 +497,8 @@ class DataApiArtifactStore(BaseArtifactStore):
         try:
             with self._locked_transaction(workspace) as transaction:
                 _check_reused_content(transaction, workspace, items)
+                if guard is not None:
+                    guard(transaction)
                 existing_rows = transaction.query(
                     _MAX_VERSIONS_SQL,
                     {"workspace": workspace, "keys": _dump_json(keys)},

@@ -625,7 +625,7 @@ def test_chapter_regeneration_passes_the_editor_headings(tmp_path, monkeypatch, 
         patch.object(note_routes, "check_negative_balance"),
         patch.object(note_routes, "regenerate_chapter_stream_sse", return_value=iter([])) as stream,
     ):
-        note_routes.regenerate_note_chapter(
+        response = note_routes.regenerate_note_chapter(
             task_folder="task-1",
             chapter_title="Graphs",
             chapter_index=2,
@@ -641,6 +641,7 @@ def test_chapter_regeneration_passes_the_editor_headings(tmp_path, monkeypatch, 
     assert resolve.call_args.args[1:] == (str(folder), "Graphs", 2, expected)
     assert resolve.call_args.kwargs == {"note_markdown": "# Saved note"}
     assert stream.call_args.kwargs["chapter"] is target
+    assert response.headers["X-Task-Id"] == stream.call_args.kwargs["task_id"]
 
 
 @pytest.mark.parametrize("headings", ["not json", '{"a": 1}', '["Intro", 3]'])

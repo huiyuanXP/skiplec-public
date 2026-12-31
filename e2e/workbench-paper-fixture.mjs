@@ -400,16 +400,6 @@ export function paperFixture(api, { seed = [], secondPaper = false, pageHeight =
         return modelCall('retranslate', [request.postDataJSON().block], retranslationOf, taskId)
       }
     }
-    if (method === 'GET' && path === '/api/paper_reader/settings/translation-options') {
-      return {
-        json: {
-          translate_tables: true,
-          translate_mineru_non_translatable_text: true,
-          table_skip_word_threshold: 3,
-          force_translate_table_header_edges: true,
-        },
-      }
-    }
   })
   return state
 }

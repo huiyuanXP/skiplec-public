@@ -23,6 +23,10 @@ TIMESTAMPS_VALUES = ("segment", "text")
 _LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
 
 
+class TranscriptionSettingsConflict(RuntimeError):
+    """Another save changed the settings since the caller loaded them."""
+
+
 @dataclass(frozen=True)
 class TranscriptionSettings:
     endpoint_id: str
@@ -31,6 +35,7 @@ class TranscriptionSettings:
     chunk_seconds: int | None = None
     parallel: int | None = None
     timestamps: str | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,7 @@ def _row_settings(row: TranscriptionSettingsRow) -> TranscriptionSettings:
         chunk_seconds=row.chunk_seconds,
         parallel=row.parallel,
         timestamps=row.timestamps,
+        updated_at=row.updated_at,
     )
 
 
@@ -141,8 +147,15 @@ def read_settings(clerk_user_id: str) -> TranscriptionSettings | None:
         return _row_settings(row) if row is not None else None
 
 
-def save_settings(clerk_user_id: str, value: TranscriptionSettings) -> TranscriptionSettings:
-    """Validate and store one user's settings, clearing the measured timestamp mode when connection or model changes."""
+def save_settings(
+    clerk_user_id: str,
+    value: TranscriptionSettings,
+    *,
+    base_updated_at: datetime | None,
+) -> TranscriptionSettings:
+    """Save against the loaded version, accepting retries of an already applied change."""
+    if base_updated_at is not None and base_updated_at.tzinfo is not None:
+        base_updated_at = base_updated_at.astimezone(timezone.utc).replace(tzinfo=None)
     cleaned = _validate(value)
     get_endpoint_config(clerk_user_id, cleaned.endpoint_id)
     for attempt in range(2):
@@ -165,6 +178,18 @@ def save_settings(clerk_user_id: str, value: TranscriptionSettings) -> Transcrip
                         updated_at=_utc_now(),
                     )
                     session.add(row)
+                elif row.updated_at != base_updated_at:
+                    if (
+                        row.endpoint_id == cleaned.endpoint_id
+                        and row.model == cleaned.model
+                        and row.language == cleaned.language
+                        and row.chunk_seconds == cleaned.chunk_seconds
+                        and row.parallel == cleaned.parallel
+                    ):
+                        return _row_settings(row)
+                    raise TranscriptionSettingsConflict(
+                        "Transcription settings changed since they were loaded; load them again and retry"
+                    )
                 else:
                     if row.endpoint_id != cleaned.endpoint_id or row.model != cleaned.model:
                         row.timestamps = None
@@ -174,10 +199,11 @@ def save_settings(clerk_user_id: str, value: TranscriptionSettings) -> Transcrip
                     row.chunk_seconds = cleaned.chunk_seconds
                     row.parallel = cleaned.parallel
                     row.updated_at = _utc_now()
+                saved = _row_settings(row)
                 session.commit()
-                return _row_settings(row)
+                return saved
         except IntegrityError:
-            # A concurrent first save inserted the row; the later write applies to the winner's row.
+            # A concurrent first save can win the insert. Recheck its version under the row lock.
             if attempt == 1:
                 raise
     raise AssertionError("unreachable")
@@ -195,6 +221,7 @@ def record_timestamps(clerk_user_id: str, endpoint_id: str, model: str, timestam
                 col(TranscriptionSettingsRow.endpoint_id) == endpoint_id,
                 col(TranscriptionSettingsRow.model) == model,
             )
-            .values(timestamps=timestamps, updated_at=_utc_now())
+            # A connection test in another tab must keep the user's loaded version valid.
+            .values(timestamps=timestamps)
         )
         session.commit()

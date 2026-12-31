@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.auth.dependencies import CurrentUser
-from app.cheatsheet.artifacts import ArtifactError, SheetArtifacts, SheetMeta, new_sheet_id
+from app.cheatsheet.artifacts import SheetArtifacts, SheetMeta, new_sheet_id
 from app.cheatsheet.service import (
     CheatSheetService,
     EmptyScopeError,
@@ -27,11 +27,12 @@ from app.cheatsheet.service import (
     ScopeNotFoundError,
     ScopeType,
 )
-from app.cheatsheet.sources import UserNoteSource
 from app.core.errors import capture_error
 from app.document_parsing.helpers import get_username_by_clerk_id
 from app.document_parsing.task_service import TERMINAL_STATUSES, Task, TaskStatus, TaskType, task_manager
 from app.gateway.errors import AgentProviderError, GatewayNotFoundError
+from app.kernel.artifacts import FileArtifactError
+from app.kernel.note_source import UserNoteSource
 from app.llm.endpoint_config_service import EndpointNotFoundError
 from app.persistence.locking import held_lock
 from app.shared.logger import get_logger
@@ -91,7 +92,7 @@ def _failure_message(exc: Exception) -> str:
         return "Note or course not found"
     if isinstance(exc, _USER_FACING):
         return str(exc)[:1000]
-    if isinstance(exc, (ArtifactError, StorageReadError)):
+    if isinstance(exc, (FileArtifactError, StorageReadError)):
         return "Cheat sheet storage is temporarily unavailable"
     return "Cheat sheet generation failed"
 

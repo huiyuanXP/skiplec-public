@@ -23,12 +23,12 @@ from pydantic import BaseModel, Field
 
 from app.auth.dependencies import CurrentUser, get_current_user
 from app.core.errors import capture_error
+from app.kernel.artifacts import FileArtifactError
 from app.kernel.trash_registry import UnknownTrashKind, require_trash_kind
 from app.notes import trash
 from app.notes.trash_kinds import register_builtin_trash_kinds
 from app.notes.trash_store import Kind
 from app.shared.logger import get_logger
-from app.vibe_study.artifacts import ArtifactError
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -115,7 +115,7 @@ def delete_item_permanently(
         purged = trash.purge_item(current_user, kind, item_id)
     except HTTPException:
         raise
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         capture_error(exc, context="trash-delete-permanently")
@@ -139,7 +139,7 @@ def empty_trash(
         purged, note_ids = trash.empty_trash(current_user)
     except HTTPException:
         raise
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         capture_error(exc, context="trash-empty")

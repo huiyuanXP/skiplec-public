@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass
 
 # Bumped whenever the archive layout or manifest shape changes.
-ACCOUNT_EXPORT_MANIFEST_VERSION = 1
+ACCOUNT_EXPORT_MANIFEST_VERSION = 2
 
 # Object-storage prefixes map to logical export paths; legacy prefixes live per-owner without
 # the canonical `users/` root.
@@ -165,6 +165,39 @@ ACCOUNT_DATA_SCOPE: tuple[DataScopeSection, ...] = (
             " OR substr(workspace, 1, length(:user_workspace) + 1) = :user_workspace || '/'"
             " OR workspace = :legacy_workspace"
             " OR substr(workspace, 1, length(:legacy_workspace) + 1) = :legacy_workspace || '/'",
+        ),
+    ),
+    DataScopeSection(
+        key="plugin_documents",
+        label="插件文档",
+        description="插件文档的 Markdown 正文、结构化数据及其与笔记、知识点和课程的链接。",
+        export_format="markdown+json",
+        archive_paths=(
+            "data/plugin_documents.json",
+            "plugin_documents/<plugin>/<collection>/<key>.md",
+            "plugin_documents/<plugin>/<collection>/<key>.json",
+        ),
+        export_queries=(
+            ScopeQuery(
+                table="plugin_documents",
+                document="data/plugin_documents.json",
+                field="documents",
+                count_key="plugin_documents",
+                order_by="kind, key",
+            ),
+            ScopeQuery(
+                table="plugin_document_links",
+                document="data/plugin_documents.json",
+                field="links",
+                count_key="plugin_document_links",
+                order_by="document_id, target_type, target_id",
+                where="document_id IN (SELECT id FROM plugin_documents WHERE clerk_user_id = :subject)",
+            ),
+        ),
+        deletion_statements=(
+            "DELETE FROM plugin_document_links WHERE document_id IN "
+            "(SELECT id FROM plugin_documents WHERE clerk_user_id = :subject)",
+            "DELETE FROM plugin_documents WHERE clerk_user_id = :subject",
         ),
     ),
     DataScopeSection(

@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from app.cheatsheet.sources import NoteText
+from app.kernel.note_source import NoteText
 from app.learning.models import MatchPoint
 from app.learning.relations import MAX_QUOTE_CHARS, Relation, RelationKey, RelationKind, RelationSource, RelationState
 from app.learning.service import PointNames

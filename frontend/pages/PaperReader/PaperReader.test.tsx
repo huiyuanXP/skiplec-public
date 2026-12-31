@@ -21,6 +21,7 @@ import {
   createPaperReaderTranslationRun,
   paperReaderTranslationRunStorageKey,
   readPaperReaderTranslationRun,
+  writePaperReaderTranslationRun,
   type PaperReaderTranslationRun,
 } from '../../lib/paperReaderTranslationRun'
 import { resetPaperReaderTranslationRunHostForTest } from '../../lib/paperReaderTranslationRunHost'
@@ -8858,6 +8859,165 @@ describe('PaperReader', () => {
     )
     expect(savedLensWorkspace().board.some((item: { blockId?: string }) => item.blockId === 'p1-fig-a')).toBe(false)
   })
+
+  describe('translation shared by two pages of one paper', () => {
+    beforeEach(() => {
+      vi.stubEnv('VITE_AUTH_MODE', 'local')
+    })
+
+    function deferredTranslations() {
+      let answer: (translations: Record<string, string>) => void = () => undefined
+      const promise = new Promise<{ translations: Record<string, string> }>((resolve) => {
+        answer = (translations) => resolve({ translations })
+      })
+      return {
+        promise,
+        answer: (translations: Record<string, string> = {}) => act(async () => answer(translations)),
+      }
+    }
+
+    it('stops the remaining cells of a named table translation and offers Full-text at the same time', async () => {
+      mockGetPaperReaderMineruLayout.mockResolvedValue({
+        pages: [
+          {
+            pageIndex: 0,
+            width: 100,
+            height: 100,
+            blocks: [
+              {
+                id: 'p1-table',
+                pageIndex: 0,
+                type: 'table',
+                bbox: [0, 0, 100, 100],
+                text: 'Table result',
+                html: `<table>
+                  <tr><td>Alpha beta gamma delta</td><td>Epsilon zeta eta theta</td></tr>
+                  <tr><td>Iota kappa lambda mu</td><td>Nu xi omicron pi</td></tr>
+                </table>`,
+              },
+            ],
+          },
+        ],
+        source_file: null,
+      })
+      const pending: Array<() => void> = []
+      mockGeneratePaperReaderTranslations.mockImplementation(
+        (_taskId: string, request: { blocks: Array<{ id: string }> }) => {
+          const blockId = request.blocks[0].id
+          return new Promise((resolve) => {
+            pending.push(() => resolve({ translations: { [blockId]: `译文 ${blockId}` } }))
+          })
+        },
+      )
+      const user = userEvent.setup()
+      renderPaperReader()
+      await user.click(await screen.findByText('Table result'))
+      await user.click(getButton(await screen.findByRole('toolbar', { name: 'Table tools' }), 'Translate table'))
+      await waitFor(() => expect(mockGeneratePaperReaderTranslations).toHaveBeenCalledTimes(3))
+      const sent = mockGeneratePaperReaderTranslations.mock.calls.length
+
+      const menu = openTranslationMenu()
+      expect(menuItem(menu, 'Full-text translation')).toBeInTheDocument()
+      await user.click(requireMenuItem(menu, 'Stop translation'))
+      await waitFor(() => expect(queryTranslationMenuItem('Stop translation')).toBeNull())
+
+      await act(async () => {
+        pending.forEach((resolve) => resolve())
+        await Promise.resolve()
+      })
+      expect(mockGeneratePaperReaderTranslations).toHaveBeenCalledTimes(sent)
+    })
+
+    it('stops another page’s named queue from the translation menu', async () => {
+      const user = userEvent.setup()
+      renderPaperReader()
+      await screen.findByTestId('markdown-renderer')
+      const key = `paper-reader-translation-queue:other-page:${DEFAULT_PAPER_DOCUMENT_ID}`
+      window.localStorage.setItem(key, '1')
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key }))
+      })
+
+      await user.click(await findTranslationMenuItem('Stop translation'))
+
+      await waitFor(() => expect(window.localStorage.getItem(key)).toBeNull())
+      await waitFor(() => expect(queryTranslationMenuItem('Stop translation')).toBeNull())
+    })
+
+    it('leaves out a paragraph that failed on another page while the full-text run prepares', async () => {
+      const read = deferredTranslations()
+      mockGetPaperReaderTranslations
+        .mockResolvedValueOnce({ translations: {} })
+        .mockReturnValueOnce(read.promise)
+      mockGeneratePaperReaderTranslations.mockImplementation(
+        async (_taskId: string, request: { blocks: Array<{ id: string }> }) => ({
+          translations: { [request.blocks[0].id]: `译文 ${request.blocks[0].id}` },
+        }),
+      )
+      const user = userEvent.setup()
+      renderPaperReader()
+      await screen.findByTestId('markdown-renderer')
+      await user.click(await findTranslationMenuItem('Full-text translation'))
+      await waitFor(() => expect(mockGetPaperReaderTranslations).toHaveBeenCalledTimes(2))
+      const run = readPaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID)
+      if (!run) throw new Error('Expected a translation run record while preparing')
+      writePaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID, {
+        ...run,
+        failures: { 'p1-b2': { key: 'Translation model refused to translate' } },
+      })
+
+      await read.answer()
+      await waitFor(() => expect(mockGeneratePaperReaderTranslations).toHaveBeenCalled())
+      await waitFor(() => expect(readPaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID)).toBeNull())
+
+      const requestedIds = mockGeneratePaperReaderTranslations.mock.calls.flatMap(([, request]) =>
+        (request as { blocks: Array<{ id: string }> }).blocks.map((block) => block.id),
+      )
+      expect(requestedIds).toEqual(['p1-b1'])
+    })
+
+    it('shows a paragraph retried on another page without requesting it again', async () => {
+      mockGeneratePaperReaderTranslations.mockImplementation(
+        (_taskId: string, request: { blocks: Array<{ id: string }> }) => {
+          const blockId = request.blocks[0].id
+          if (blockId === 'p1-b2') {
+            return Promise.resolve({
+              translations: {},
+              failures: { 'p1-b2': 'Translation model refused to translate' },
+            })
+          }
+          return new Promise(() => undefined)
+        },
+      )
+      const user = userEvent.setup()
+      renderPaperReader()
+      await screen.findByTestId('markdown-renderer')
+      await user.click(await findTranslationMenuItem('Full-text translation'))
+
+      expect(await screen.findByTestId('failed-translation-p1-b2')).toHaveTextContent(
+        'Translation model refused to translate',
+      )
+      await waitFor(() =>
+        expect(readPaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID)?.failures).toHaveProperty('p1-b2'),
+      )
+      const run = readPaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID)
+      if (!run) throw new Error('Expected a translation run record while running')
+      mockGetPaperReaderTranslations.mockResolvedValue({ translations: { 'p1-b2': '另一页重试译文' } })
+      writePaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID, { ...run, failures: {} })
+      const key = paperReaderTranslationRunStorageKey(DEFAULT_PAPER_DOCUMENT_ID)
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key }))
+      })
+
+      expect(await screen.findByTestId('mock-translation-2')).toHaveTextContent('另一页重试译文')
+      await waitFor(() => expect(screen.queryByTestId('failed-translation-p1-b2')).toBeNull())
+      const blockTwoRequests = mockGeneratePaperReaderTranslations.mock.calls.filter(
+        ([, request]) => (request as { blocks: Array<{ id: string }> }).blocks[0].id === 'p1-b2',
+      )
+      expect(blockTwoRequests).toHaveLength(1)
+    })
+  })
+
   describe('document find', () => {
     function stubFindHighlights() {
       const registry = new Map<string, { ranges: Range[] }>()

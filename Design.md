@@ -1,132 +1,134 @@
-# Skiplec 界面设计约定
+# Skiplec interface design conventions
 
-设计依据为 `frontend/styles/tokens.css` 的 Veil tokens 与 `frontend/components/` 组件。实现入口见 [frontend](frontend/README.md)。
+English · [简体中文](Design.zh-CN.md)
 
-## 布局规则
+The design follows the Veil tokens in `frontend/styles/tokens.css` and the components in `frontend/components/`. See [frontend](frontend/README.md) for the implementation entry point.
 
-用户长时间读正文，常驻控件越少，越容易找到目标。按顺序定位置：
+## Layout rules
 
-1. 单条操作跟着对象走，支持直接拖动、双击和行内菜单。
-2. 重要内容排最前，每屏只突出一个主操作，`controlPrimaryButton` 位置固定。
-3. 高频且重要的操作用明显按钮或下拉框。常用辅助操作、偶用操作和低频但重要的操作（如找回误删）用小图标。列表填满后仍需直达的操作保留图标。
-4. 阅读状态附在标题行下沿、目录或列表行，悬停或点开看细节。
-5. 其余低频操作进所属面板的“…”、筛选弹层或设置。
+Readers spend long stretches in the body text, so the fewer persistent controls, the easier it is to find the target. Decide positions in this order:
 
-| 规则 | 因为用户…… | 怎样检查 |
+1. Per-item actions follow the item, with direct drag, double-click and an inline menu.
+2. Important content comes first, each screen highlights only one primary action, and the `controlPrimaryButton` position stays fixed.
+3. Frequent, important actions use a clear button or dropdown. Common secondary actions, occasional actions, and low-frequency but important actions (such as recovering a mistaken delete) use small icons. Actions that still need one-click access once the list is full keep their icon.
+4. Reading status attaches to the lower edge of the title row, the outline, or the list row; hover or click to see details.
+5. Other low-frequency actions go into the owning panel's "…", the filter popover, or Settings.
+
+| Rule | Because the user… | How to check |
 |---|---|---|
-| 正文最大 | ……大部分时间在读 | 1440 与 1280 宽下正文至少 560px；侧栏固定横排最多两条，正文上方一条 |
-| 操作跟着对象走 | ……眼睛已经在那一条上 | 右键、“…”、Shift+F10 打开同一份 `MenuEntry[]` |
-| 显眼程度由频率和重要性决定 | ……第一眼只能看见几样东西 | 逐项列使用场合和误操作代价，核对常用操作改前和改后的点击次数 |
-| 同一件事一个入口 | ……看到两个入口会猜它们有什么不同 | 每项操作只有一个可见按钮，快捷键和右键同一功能；去掉入口前确认留下的能力更全 |
-| 收起的东西说得清状态 | ……看不见就会忘记 | 筛选与排序生效时反色，可一步清除。已选来源显示数量，失败项显示原因 |
-| 位置不变 | ……靠肌肉记忆找按钮 | 展开、收起、多选、加载时按钮位置不动；用不了的变灰并说明原因 |
-| 拖动直接生效，位置可恢复 | ……移动时可能放错位置 | 整行拖动笔记、论文或文件夹，保存后可点“撤销”。拖动图标或标题可将面板拖回原位，也可用“重置布局”恢复默认，重置可撤销。键盘和触屏同样可操作 |
-| 先看见，再决定 | ……对着文字想象不出界面 | 实现前用户已确认按真实数据量制作的可点击 demo |
+| Largest body text | …spends most of the time reading | Body text is at least 560px wide at both 1440 and 1280 widths; the side rail holds at most two fixed horizontal rows, and the strip above the body holds one |
+| Actions follow the item | …already has their eye on that row | Right-click, "…" and Shift+F10 open the same `MenuEntry[]` |
+| Prominence follows frequency and importance | …can only take in a few things at first glance | List each action's use case and cost of a mistake, and compare clicks before and after for common actions |
+| One entry point per task | …wonders how two entry points differ when seeing both | Each action has one visible button; keyboard shortcuts and right-click do the same thing; before removing an entry point, confirm the remaining one is more complete |
+| Collapsed things state their status | …forgets what is out of sight | Filters and sorting invert color when active and clear in one step. Selected sources show a count; failed items show the reason |
+| Fixed positions | …finds buttons by muscle memory | Buttons stay put when expanding, collapsing, multi-selecting or loading; disabled ones turn grey and state why |
+| Drag takes effect at once and positions can be restored | …may drop something in the wrong place while moving it | Drag a note, paper or folder by its whole row, then click "Undo" after it saves. Drag a panel by its icon or title back to its place, or restore defaults with "Reset layout", which can be undone. Keyboard and touch work the same way |
+| See it before deciding | …cannot picture an interface from text | Before implementation, the user has approved a clickable demo built with realistic data volume |
 
-## 取舍规则
+## Tradeoff rules
 
-- 说明与标签：说明只写不可撤销或付费、数据去向、出错原因与下一步、难预见的规则；只标需要注意的例外（到期、失败、新卡），每行都有的属性用次要文字、图标或单独一列。
-- 折叠：多个设置模块点整行标题折叠，保留标题、描述和箭头，按需标“有未保存的修改”或“需要处理”；单模块页始终展开。
-- 文案与空状态：文案写清处境和下一步，按钮写明动作，界面只用文字。`EmptyState` 给标题、获得首条内容的方法和主操作；搜索、筛选、表头、翻页、统计有内容时才出现，筛选为空保留条件并给“清除筛选”。
-- 加载与出错：首屏只显示标题和一行文字，筛选等控件随数据出现；刷新保留已有内容，出错在原位置写明原因并提供“重试”。
-- 分隔、卡片与图形：同类条目用 `rowList` 分隔线、对齐与缩进表达归属；卡片（`bg-card` 加 `ring-border`）只给独立突出的对象，内部用留白和线分组，并列按重要性分配空间。进度、掌握度、分布用环、条、格子、连线，数字放旁边或提示里；少于六个用分段控件或 `controlChip`，六个及以上用下拉框；数字与插图来自真实数据，缺数据时收起整个区块。
-- 阴影、圆角与间距：浮层（菜单、对话框、通知、拖动项）用 `shadow-lg`、`bg-popover` 与 `ring-border`；贴页内容用留白、分隔线或 `ring-border`，表面纯色，图形无光晕。圆角 `rounded-sm`/`md`/`lg`/`full` 依次给标签与选项、按钮与输入、菜单与卡片、头像与进度类；间距取 `tokens.css`，页面用 `controls.ts` 的 `pageFrame`、`pageTitle`。
+- Help text and labels: help text covers only irreversible or paid actions, where data goes, the cause of an error and the next step, and hard-to-predict rules; mark only exceptions that need attention (expiry, failure, a new card), and show attributes every row shares with secondary text, an icon or a separate column.
+- Collapsing: in a page with multiple settings modules, clicking a whole title row collapses it; keep the title, description and arrow, and mark "Unsaved changes" or "Needs attention" when needed; a single-module page stays expanded.
+- Copy and empty states: copy states the situation and the next step, buttons name the action, and the interface uses text only. `EmptyState` gives a title, how to get the first item, and the primary action; search, filters, table headers, pagination and statistics appear only when there is content; an empty filter result keeps the conditions and offers "Clear filters".
+- Loading and errors: the first screen shows only the title and one line of text, and controls such as filters appear with the data; refresh keeps existing content, and an error states its cause in place and offers "Retry".
+- Dividers, cards and graphics: use `rowList` dividers, alignment and indentation to show what belongs together; cards (`bg-card` plus `ring-border`) are only for objects that stand out on their own, grouped inside with whitespace and lines, while side-by-side items share space by importance. Progress, mastery and distribution use rings, bars, cells and lines, with numbers beside them or in a tooltip; fewer than six options use a segmented control or `controlChip`, six or more use a dropdown; numbers and illustrations come from real data, and the whole block collapses when data is missing.
+- Shadows, radii and spacing: overlays (menus, dialogs, notifications, dragged items) use `shadow-lg`, `bg-popover` and `ring-border`; content attached to the page uses whitespace, dividers or `ring-border`, with solid surfaces and no glow on graphics. Radii `rounded-sm`/`md`/`lg`/`full` go in order to tags and options, buttons and inputs, menus and cards, avatars and progress indicators; spacing comes from `tokens.css`, and pages use `pageFrame` and `pageTitle` from `controls.ts`.
 
-## 视觉与布局
+## Visuals and layout
 
-- 色彩、边框与明暗主题复用全局 CSS tokens。圆角、阴影和间距遵循[取舍规则](#取舍规则)。
+- Colors, borders and light/dark themes reuse global CSS tokens. Radii, shadows and spacing follow the [tradeoff rules](#tradeoff-rules).
 
-### 字体
+### Fonts
 
-- 字体列表来源是 `frontend/styles/fontStacks.css`：西文正文 Inter、西文衬线 Crimson Pro、中文正文思源黑体简体、衬线标题思源宋体简体；笔记 `.prose` 标题用衬线（`frontend/index.css`）。字体随项目打包（`fontFaces.css`、`chineseFontFaces.css`），按 `unicode-range` 分片加载。
-- 内容区按内容语言标注 `lang`（`lib/contentLanguage.ts`），日文、韩文、繁体按 `lang` 选系统字体；界面文字用 `lib/interfaceLanguage.ts` 标注（该 `lang` 随引用和复制剥除），译文和引文按 `contentLanguage` 标注。
-- 正文按段落或插入块选字形，讲解图按 SVG 文字标签选字形：段内含简体专用字用简体；外语例词略过成对的引号与书名号内容后判断，引号外无文字看原段；依次按假名、谚文、繁体专用字判断日文、韩文、繁体，否则沿用整篇语言。整篇按换行、块级结束标签和 `<br>` 分段，取中日韩字数最多的语言，简体并列第一或无法判断时用简体；拉丁词数超过中日韩字数两倍时按英语朗读。
-- 多段纯文本用 `ContentText` 并标整篇语言；独立标题和名称按单篇内容用 `lib/contentLabel.ts` 标注；带 `lang` 的输入框按自己的语言选字体。差异预览（版本对比、Chat 改写）整体用界面语言字形，增删片段不标语言。
-- 新增界面用 `font-sans`、`font-serif`、`font-mono` 类或对应的 CSS 变量。导出文件用 `lang` 加字体名列表指定字形。
+- The font lists come from `frontend/styles/fontStacks.css`: Inter for Latin body text, Crimson Pro for Latin serif, Noto Sans SC for Chinese body text, and Noto Serif SC for serif headings; note `.prose` headings use the serif face (`frontend/index.css`). Fonts are bundled with the project (`fontFaces.css`, `chineseFontFaces.css`) and load in slices by `unicode-range`.
+- Content areas mark `lang` by content language (`lib/contentLanguage.ts`), and Japanese, Korean and Traditional Chinese pick system fonts by `lang`; interface text is marked with `lib/interfaceLanguage.ts` (that `lang` is stripped when quoting or copying), while translations and quotations are marked by `contentLanguage`.
+- Body text picks its glyphs by paragraph or inserted block, and explanation diagrams pick glyphs by SVG text label: a paragraph with Simplified-only characters uses Simplified; foreign example words are judged after skipping the contents of paired quotes and book-title marks, and when no text sits outside the quotes the original paragraph decides; then kana, Hangul and Traditional-only characters decide Japanese, Korean and Traditional Chinese in order, otherwise the whole-document language applies. The whole document splits into paragraphs at newlines, block end tags and `<br>`, and takes the language with the most CJK characters, using Simplified when Simplified ties for first or the language cannot be decided; when the Latin word count exceeds twice the CJK character count, it is read aloud as English.
+- Multi-paragraph plain text uses `ContentText` and marks the whole-document language; standalone titles and names are marked per piece of content with `lib/contentLabel.ts`; inputs that carry `lang` pick fonts by their own language. Diff previews (version comparison, Chat rewrites) use the interface language's glyphs throughout, and added or removed fragments carry no language mark.
+- New interface code uses the `font-sans`, `font-serif` and `font-mono` classes or the matching CSS variables. Exported files specify glyphs with `lang` plus a font-name list.
 
-### 控件与提示
+### Controls and tooltips
 
-- 下拉框、对话框、通知和工具栏复用 `frontend/components/` 与 `frontend/components/ui/` 的组件。`/html-notes` 与 `/paper-reader` 自行管理滚动，布局保持 `min-h-0`，长正文和 PDF 在各自区域滚动。
-- 控件通过形态表达用途：独立操作用 `controlButton`/`controlIconButton`，次要文字用 `controlQuietButton`，危险操作用 `controlDangerButton`，组内与行内图标操作用 `controlBandButton`（选中态 `aria-pressed`、`aria-selected` 或 `data-active`）；输入用 `controlField`/`controlFieldShell`/`controlFieldInner`，筛选触发器用 `controlChip`；面板标题条与底栏用 `panelBand`、`panelFooter`。
-- 可点击控件用 `ui/Tooltip` 包住。提示第一行取 `aria-label`，其次取可见文字；`hint` 补充说明并写入 `aria-description`；快捷键写进提示。悬停短延迟、键盘聚焦立即出现，Escape 与指针按下隐藏，触屏不出现，提示不接收点击。原生 `title` 只保留在重复被截断文字完整值的地方。
-- 面板、头部和分区边界用 `border-border`/`ring-border`；暗色下 `bg-muted` 等于页面背景，控件表面用 `bg-card` 或 `bg-foreground/[0.06]`。
+- Dropdowns, dialogs, notifications and toolbars reuse components from `frontend/components/` and `frontend/components/ui/`. `/html-notes` and `/paper-reader` manage their own scrolling: layouts keep `min-h-0`, and long body text and PDFs scroll in their own areas.
+- Controls express their purpose through form: standalone actions use `controlButton`/`controlIconButton`, quiet secondary text uses `controlQuietButton`, destructive actions use `controlDangerButton`, and in-group or inline icon actions use `controlBandButton` (the selected state uses `aria-pressed`, `aria-selected` or `data-active`); inputs use `controlField`/`controlFieldShell`/`controlFieldInner`, filter triggers use `controlChip`, and panel title bars and footers use `panelBand` and `panelFooter`.
+- Clickable controls are wrapped in `ui/Tooltip`. The first tooltip line takes `aria-label`, then the visible text; `hint` adds a description and is written to `aria-description`; keyboard shortcuts go into the tooltip. It appears after a short hover delay or immediately on keyboard focus, hides on Escape or pointer down, does not appear on touch screens, and does not take clicks. A native `title` remains only where truncated text needs its full value repeated.
+- Panel, header and section boundaries use `border-border`/`ring-border`; in dark mode `bg-muted` equals the page background, and control surfaces use `bg-card` or `bg-foreground/[0.06]`.
 
-### 工作台与面板
+### Workbench and panels
 
-- `/html-notes` 与 `/paper-reader` 共用 `components/Workbench`。桌面左右两侧各一条 44px `IconRail`（`controlBandButton`，可见面板 `aria-pressed`），左栏顶部收起/展开左栏，右栏顶部收起/展开右栏、底部“重置布局”（可撤销）。没有 PDF 或视频的图标变灰并悬停说明原因。点图标单独显示该面板，再点一次收起该侧；Shift+点击分屏。图标可拖到另一侧或已显示面板的上/下半边叠放，目标栏用底色与预览条标出，Esc 取消；键盘用 Alt+Shift+L/R/T 移动，Alt+Shift+方向键排序，焦点跟随图标。
-- 顶部图标栏在正文上方，收起时笔记页将它嵌入标题行，论文页保留原位。点展开按钮一步恢复原面板和分屏比例。一个位置显示两个面板时，两者之间是分屏线；面板不画自己的分界边框。拖动面板经过已显示面板时，两半落点用 `bg-foreground/[0.07]` 加 1px `ring-foreground/30` 标出。
-- 分界线共用 `ui/Divider`：1px 线加宽命中区，不占布局宽度；拖动或方向键/Home/End 调整，双击恢复默认。外侧分界线拖到最小尺寸一半以下松手或按 Enter 收起该栏，分屏线按 Enter 恢复等分。悬停、聚焦与拖动时加深，指针为 `col-resize`/`row-resize`。
-- 面板第一行用 `Workbench/PanelHeader`（`panelBand` 加 `data-panel-handle`），按住标题行拖动面板，按在按钮上保持按钮操作。面板声明 `ownHeader` 时自己渲染 `PanelHeader`，`Workbench` 不再加自动标题行。
-- 侧栏与面板中的内容按面板能力显示：没有材料的面板保持图标位置并显示原因，不把入口藏起来。
+- `/html-notes` and `/paper-reader` share `components/Workbench`. On desktop, each side has a 44px `IconRail` (`controlBandButton`, with `aria-pressed` for shown panels); the top of the left rail collapses or expands the left rail, and the top of the right rail collapses or expands the right rail, with "Reset layout" at the bottom (undoable). Icons for panels with no PDF or video turn grey and explain why on hover. Clicking an icon shows that panel alone, and clicking again collapses that side; Shift+click splits the view. Icons drag to the other side or onto the upper or lower half of a shown panel to stack, the target rail is marked with a background color and preview bar, and Esc cancels; the keyboard moves panels with Alt+Shift+L/R/T, reorders with Alt+Shift+arrows, and focus follows the icon.
+- The top icon strip sits above the body text; when collapsed, the notes page embeds it in the title row while the papers page keeps it in place. Clicking expand restores the previous panel and split ratio in one step. When one place shows two panels, a split line sits between them and panels draw no boundary border of their own. While dragging a panel over a shown panel, the two drop halves are marked with `bg-foreground/[0.07]` plus a 1px `ring-foreground/30`.
+- Dividers share `ui/Divider`: a 1px line with a wider hit area that takes no layout width; drag or use the arrow keys, Home and End to adjust, and double-click to restore the default. Releasing an outer divider below half its minimum size, or pressing Enter, collapses that rail; pressing Enter on a split line restores equal halves. The line darkens on hover, focus and drag, with a `col-resize`/`row-resize` cursor.
+- A panel's first row uses `Workbench/PanelHeader` (`panelBand` plus `data-panel-handle`); hold the title row to drag the panel, while pressing a button keeps the button action. A panel that declares `ownHeader` renders `PanelHeader` itself, and `Workbench` adds no automatic title row.
+- Content in the rails and panels appears according to each panel's capability: a panel with no material keeps its icon in place and states why, leaving the entry visible.
 
-### 标题行与阅读工具
+### Title row and reading tools
 
-- 笔记正文上方只有一行（`panelBand`）。左侧是 `PanelToolbar` 工具组：先选工具（高亮、知识点、Vibe Study 等按能力显示）再点击或拖内容，`aria-pressed` 同时只有一个激活项，Esc、`V` 或再次点击回到选择状态；高亮激活时组旁展开五色色板与橡皮擦。右侧依次是搜索、保存、格式与字号弹层、下载、更多操作“…”；笔记不放翻译按钮，标题用 `sr-only` 的 `h1` 供读屏。窄屏下载收进“…”，640–560px 正文宽下仍是一行。
-- 论文正文上方同样只有一行：左侧工具组（高亮、批注、添加到对话）与选中图/表时出现的上下文组，右侧依次是翻译按钮、搜索、字号弹层、下载、更多操作“…”。翻译按钮左半切换“点一段翻译”工具，右半打开菜单：点一段翻译、翻译全文/继续翻译/停止（带进度）、隐藏/显示译文、翻译模型子菜单、翻译设置、删除译文；进行中与失败状态写在按钮和菜单里。论文标题与文件名不占标题行，只在 `sr-only` 的 `h1` 或正文缺少标题时显示文档名。
-- `PanelToolbar` 按实测宽度依次保留文字、只显示图标（提示带快捷键）或把次要动作收进“更多工具”；`role="toolbar"` 用 roving tabindex，方向键与 Home/End 移动焦点。笔记与论文的顶部工具、选区浮动条 `ReadingSelectionToolbar`、图片预览 `ImagePreviewDialog` 都从 `lib/actions/registry.ts` 的动作声明取名称、短名、图标、快捷键、位置、对象、`isEnabled` 与 `run`；笔记图片只打开预览，论文图片另有加入看板。
-- `ToolbarPreferences`（顶部与浮动条顺序、显示和隐藏项，带版本迁移）由 `useToolbarPreferences` 经 `/api/settings/toolbar-preferences` 读写；设置页 `ToolbarSettings` 提供预览、开关、拖拽/键盘排序、钉到顶部和恢复默认。浮动条末尾常驻“…”菜单，首项直达 `/setting?section=reading#toolbars`。
-- 笔记与论文的正文查找共用 `DocumentFind`：页面任意位置按 Ctrl/Cmd+F 打开，PDF 面板和模态对话框保留自己的快捷键；输入框、当前/总数（无结果显示“没找到”）、上一处、下一处、“搜索全部”和关闭，编辑模式还可展开替换。命中全部用 CSS Custom Highlight 绘制，当前命中滚到正文上沿附近；“搜索全部”带着关键词进入统一搜索。
-- 统一搜索只有一个入口：笔记页与论文页标题行的放大镜和 Cmd/Ctrl+K 打开同一个 `GlobalSearch` 面板。支持跨笔记、文件夹、课程、知识点、会话、论文搜索，按类型、课程、文件夹、修改时间筛选，分组独立翻页与重试；当前正文有符合条件的命中时首组是“本篇”，选中后跳到该处并进入查找条。空查询列最近笔记、搜索词与常用页面。
+- The notes page has a single row above the body text (`panelBand`). On the left is the `PanelToolbar` tool group: pick a tool first (Highlight, Knowledge point, Vibe Study and others appear by capability), then click or drag over content; only one item has `aria-pressed` at a time, and Esc, `V` or clicking again returns to the select state. When Highlight is active, a five-color palette and eraser open beside the group. On the right, in order, are search, save, the Formatting popover, download, and more actions "…"; notes have no translation button, and the title uses an `sr-only` `h1` for screen readers. On narrow screens download folds into "…", and the row stays a single row at 640–560px body width.
+- The papers page likewise has a single row above the body text: on the left, the tool group (Highlight, Annotate, Add to chat) and a context group that appears when an image or table is selected; on the right, in order, are the translation button, search, the font-size popover, download and more actions "…". The left half of the translation button toggles the "Translate on click" tool, and the right half opens a menu: Translate on click, Full-text translation, Continue translation, Stop translation (with progress), Hide translation, Show translation, the Translation model submenu, Translation settings…, and Delete translation; running and failed states appear in the button and the menu. The paper title and file name take no space in the title row; the document name shows only in the `sr-only` `h1` or when the body lacks a title.
+- At its measured width, `PanelToolbar` keeps labels, switches to icons only (with shortcuts in tooltips), or folds secondary actions into "More tools", in that order; `role="toolbar"` uses a roving tabindex, with arrow keys and Home/End moving focus. The notes and papers top toolbars, the selection floating bar `ReadingSelectionToolbar` and the image preview `ImagePreviewDialog` all take their name, short name, icon, shortcut, position, target, `isEnabled` and `run` from the action declarations in `lib/actions/registry.ts`; a note image only opens the preview, while a paper image also has Add to board.
+- `ToolbarPreferences` (order, shown and hidden items for the top bar and floating bar, with version migration) is read and written by `useToolbarPreferences` through `/api/settings/toolbar-preferences`; the settings page's `ToolbarSettings` offers a preview, toggles, drag and keyboard reordering, pinning to the top and restore defaults. The end of the floating bar always holds a "…" menu whose first item goes straight to `/setting?section=reading#toolbars`.
+- Body search in notes and papers shares `DocumentFind`: press Ctrl/Cmd+F anywhere on the page to open it, while the PDF panel and modal dialogs keep their own shortcuts; it holds the input, the current/total count (shows "No matches" when there are no results), previous, next, "Search all notes and papers" and close, and edit mode can also expand replace. All matches are drawn with CSS Custom Highlight, the current match scrolls near the top edge of the body, and "Search all notes and papers" enters the unified search with the keyword.
+- Unified search has one entry point: the magnifier in the title row of the notes and papers pages, and Cmd/Ctrl+K, open the same `GlobalSearch` panel. It searches across notes, folders, courses, knowledge points, sessions and papers, filters by type, course, folder and modification time, and paginates and retries each group independently; when the current body has matching hits, the first group is "This document", and selecting one jumps there and opens the find bar. An empty query lists recent notes, search terms and common pages.
 
-### 目录、进度与小测
+### Outline, progress and quizzes
 
-- 正文读到的位置画在工具栏下沿的 `ReadingBar`：2px 细线横贯正文区、不占高度、不挡工具栏和选字；指针靠近时加粗到 6px 并显示百分比，移开恢复，打开菜单或对话框、触屏时保持静止，减少动态效果的系统设置下不做动画。笔记与论文共用这一条，数值来自各自的阅读进度。
-- 正文左侧章节目录（`TiptapEditor/HeadingRail`）平时是一列短横线，悬停、键盘聚焦或触屏点按展开；顶部一行显示“已读 x/y 章”和“小测 x/y”。各章行显示阅读状态与百分比、小测状态（未做、进行中、做完与得分、失败、生成中、正文改动后为旧题）；点标题跳转，点小测状态打开该章小测。只有一个小标题或无标题的笔记用一行“全文”进入目录与小测。
-- 章末小测（`QuickCheck`）从目录打开，在正文该章末尾展开；收起后不留痕迹。没有小测时点开按设置生成并提示用量，失败、取消、保存和正文改动都有对应状态；正文章末不再另放常驻卡片。
-- 列表行悬停或聚焦约 500ms 后在列表外侧显示学习状态卡片（`Library/StudyCard`）：笔记用两个 `ProgressRing` 显示已读章数、小测进度、得分与最后读到的章节；论文只有一个阅读环，解析中与失败显示原因。点击、拖动、右键、多选、改名、菜单打开和列表滚动时收起，不挡住相邻行；打开的笔记显示实时阅读进度。
+- The position reached in the body is drawn on `ReadingBar` along the lower edge of the toolbar: a 2px line across the body area that takes no height and blocks neither the toolbar nor text selection; as the pointer nears, it thickens to 6px and shows the percentage, and returns when the pointer leaves; it stays still when a menu or dialog is open and on touch screens, and skips animation under the system's reduced-motion setting. Notes and papers share this bar, with values from their own reading progress.
+- The chapter outline on the left of the body (`TiptapEditor/HeadingRail`) is a column of short dashes at rest and expands on hover, keyboard focus or touch tap; its top row shows "Read x/y chapters" and "Quizzes x/y". Each chapter row shows reading status and percentage, and quiz status (Not done, Done x/y, Score x/y, Not generated, Writing questions, or Text changed after the body changes); clicking the title jumps there, and clicking quiz status opens that chapter's quiz. A note with one heading or none shows a single row to open the outline and quiz: the row shows the heading text when there is one heading, and a note without headings labels it "Full text".
+- The chapter quiz (`QuickCheck`) opens from the outline and expands at the end of that chapter in the body; collapsing it leaves no trace. When no quiz exists, opening it generates one according to settings and notes that it counts toward usage; failure, cancellation, saving and body changes each have a state; the end of the body has no persistent card of its own.
+- After a list row is hovered or focused for about 500ms, a study status card (`Library/StudyCard`) shows outside the list: a note uses two `ProgressRing`s to show read chapters, quiz progress, score and the last chapter reached; a paper has only one reading ring, and parsing or failure states show the reason. It collapses on click, drag, right-click, multi-select, rename, an open menu or list scrolling, and does not cover neighboring rows; an open note shows live reading progress.
 
-### 侧栏列表
+### Side rail lists
 
-- 两页共用 `components/Library`。首行名称菜单显示数量，“筛选和搜索”弹层自动聚焦搜索框。有输入时按 Esc 清空文字并保留排序和课程，再按 Esc 关闭弹层。搜索词、非默认排序或论文课程筛选生效时，按钮反色，点旁边的 × 或弹层内“全部清除”重置条件。
-- 笔记页用课程名菜单切换工作范围，清除筛选保留当前课程。论文页用“论文库”菜单管理列表（多选、刷新），在筛选弹层选课程。
-- 两页的侧栏使用同一套文件夹操作：新建文件夹图标常驻首行，也可右键空白处新建；文件夹行显示名称与数量，论文文件夹在名称后以小字显示所属课程。文件夹行按住整行拖动排序，双击或 F2 改名，右键或“…”打开同一份文件夹菜单（改名、在里面新建/上传、删除），单击标题行展开或收起；论文页拖入 PDF 到文件夹上时高亮该文件夹并直接上传到其中。
-- 列表行按住整行即可拖动，单击打开，双击或 F2 改名，悬停、聚焦或触屏时显示行尾“…”；右键、Shift+F10、菜单键和“…”打开同一份 `MenuEntry[]`。单篇行菜单的“阅读进度”可打开学习状态卡片，触屏也可用。右键“多选”或 Ctrl/Cmd 点击逐条选择。按住 Shift 点击行或复选框，只连选可见行。聚焦复选框时也可按 Shift+空格。已选行的菜单作用于全部选中项，底栏显示数量、选中操作“…”与“完成”。行可拖到文件夹上放入（笔记移到文件夹，论文经 `paper.move` 放进文件夹）；列表填满时底部保留空白区用于右键菜单。文件夹版本冲突时显示提示并重载最新版本。
-- 最后一行固定在底部：主按钮是笔记页“新建笔记”、论文页“上传 PDF”，旁边是废纸篓小图标；上传对话框在论文页提供“放到文件夹”文件夹选择。解析中与解析失败用标题下方的小字显示，未完成任务收成带数量的展开入口。
+- Both pages share `components/Library`. The name menu in the first row shows counts, and the "Filter and search" popover focuses the search box automatically. With input present, Esc clears the text while keeping sorting and course, and a second Esc closes the popover. When a search term, non-default sort or paper course filter is active, the button inverts color; click the × beside it or "Clear all" in the popover to reset the conditions.
+- The notes page switches its working scope with the course name menu, and clearing the filter keeps the current course. The papers page manages its list with the "Paper library" menu (Select multiple, Refresh), and chooses a course in the filter popover.
+- Both pages' side rails use the same folder actions: a New Folder icon always sits in the first row, and right-clicking empty space also creates a folder; a folder row shows its name and count, and a paper folder shows its course in small text after the name. Hold a whole folder row to drag and reorder it, double-click or press F2 to rename, and right-click or "…" opens the same folder menu (Rename, New note in folder / Upload PDF here, Delete Folder); clicking the title row expands or collapses it. Dragging a PDF onto a folder on the papers page highlights that folder and uploads directly into it.
+- Hold a whole list row to drag it; click to open, double-click or press F2 to rename, and a row-end "…" appears on hover, focus or touch; right-click, Shift+F10, the Menu key and "…" open the same `MenuEntry[]`. A single row's "Reading progress" menu item opens the study status card, on touch too. Right-click "Select multiple" or Ctrl/Cmd+click selects items one by one. Shift+clicking a row or checkbox selects only visible rows in a range. With a checkbox focused, Shift+Space also selects. The selected rows' menu applies to all selected items, and the bottom bar shows the count, a selected-actions "…" and "Done". Rows drag onto folders to drop (a note moves to the folder, a paper goes into it through `paper.move`); when the list is full, a blank area stays at the bottom for the context menu. A folder version conflict shows a notice and reloads the latest version.
+- The last row stays at the bottom: the primary button is "New Note" on the notes page and "Upload PDF" on the papers page, with a small Trash icon beside it; the upload dialog offers a "Save to folder" folder picker on the papers page. Parsing and parse failures show in small text under the title, and unfinished tasks fold into an expandable entry with a count.
 
-### 菜单与输入区
+### Menus and composer
 
-- 全站菜单只用 `components/ui/Menu`（`Menu`、`MenuButton`、`useContextMenu`、`OverflowMenu`）：按钮菜单、右键菜单、行内“…”和多级子菜单共用一份实现。带箭头的项悬停展开下一级，点击后固定；未固定时移到别项收起；斜向下一级途中经过相邻项不收起（`menuAim`）。靠窗口边缘时下一级改向左或向上，内容多时内部滚动。普通按键留在菜单内。用方向键、Home/End 或字母跳转，右方向键或 Enter 进入下一级，左方向键或 Esc 退回，最外层 Esc 关闭并回焦。Ctrl/Cmd+K、Ctrl/Cmd+F 等快捷键交给页面，焦点移到搜索框时菜单随之关闭。输入框和选区保留浏览器右键菜单。
-- Chat 与 Vibe Study 共用 `ComposerShell`，输入区下方从左到右放紧凑的“模型”“思考强度”按钮，只有 Chat 再显示“来源”，右端是发送/停止。生成时 Chat 的发送按钮变为停止。
-- 模型下拉按来源分组，顺序为默认 Endpoint、其余 Endpoint、外部 Agent；组头显示来源名，默认 Endpoint 带“默认”徽标；自部署版在组头标“按 API 用量计费”（Endpoint）或“用登录额度”（外部 Agent），线上版不标；不可用的来源或模型置灰并写明原因，外部 Agent 不可用时提供“重新检查”。面板有搜索框，模型名可换行，底部放“设为默认”和“管理模型”。
-- “思考强度”按钮显示当前级别或“默认”；菜单列出“默认”与模型支持的级别（关闭、极低、低、中、高、很高、最高），模型没有可选级别时按钮禁用并说明“这个模型没有可调的思考强度”。选择只作用于当前会话或草稿，点“设为默认”才保存。
-- Chat 面板标题行只留会话菜单与“…”更多操作，其余会话操作在输入框和菜单内。
+- Site-wide menus use only `components/ui/Menu` (`Menu`, `MenuButton`, `useContextMenu`, `OverflowMenu`): button menus, context menus, inline "…" and multi-level submenus share one implementation. Items with arrows open the next level on hover and stay open after a click; until pinned, moving to another item collapses them; moving diagonally toward the next level across a neighboring item does not collapse it (`menuAim`). Near a window edge, the next level opens left or up instead, and long content scrolls inside. Plain keys stay inside the menu. Arrow keys, Home/End or letters jump, Right or Enter enters the next level, Left or Esc goes back, and Esc at the outermost level closes and returns focus. Shortcuts such as Ctrl/Cmd+K and Ctrl/Cmd+F go to the page, and the menu closes as focus moves to the search box. Inputs and selections keep the browser context menu.
+- Chat and Vibe Study share `ComposerShell`: below the input, compact "Model" and "Thinking effort" buttons sit from left to right, only Chat also shows "Sources", and send/stop sits at the right end. While generating, Chat's send button becomes stop.
+- The model dropdown groups by source, in the order default endpoint, other endpoints, external agents; a group header shows the source name, and the default endpoint carries a "Default" badge; the self-hosted edition marks "Billed by API usage" (endpoint) or "Uses login quota" (external agent) in the group header; unavailable sources or models turn grey and state why, and an unavailable external agent offers "Check again". The panel has a search box, model names wrap, and "Set as default" and "Manage models" sit at the bottom.
+- The "Thinking effort" button shows the current level or "Default"; the menu lists "Default" and the levels the model supports (Off, Very low, Low, Medium, High, Very high, Max), and when the model has no selectable levels the button is disabled and states "This model has no adjustable thinking effort". A choice applies only to the current session or draft; saving happens on "Set as default".
+- The Chat panel title row keeps only the conversation menu and "…" more actions; other conversation actions sit in the composer and menus.
 
-### 应用栏与页面
+### App bar and pages
 
-- 全局应用栏（`AppBar`）在每个登录后路由顶部：桌面（≥1024px）为 40px 单行，左侧主导航依次是课程、知识点、笔记、论文（资源管理归课程项），右侧是设置、主题、语言与账户，当前页用 `aria-current=page`、浅底与底边 2px 指示条。移动端（<1024px）用同一数据源的底部标签栏，主题、语言、用量入口收进账户菜单；小屏面板切换在抽屉顶部图标条。
-- 对话框用 `ModalFrame`：标题下直接是内容，并列条目用 `rowList`，页脚一个主按钮；写入进行中锁定关闭，加载时可离开。打印预览自定版式。用户起的名称用 `lib/contentLabel` 标注，动作反馈经 `NotificationSystem`。
+- The global app bar (`AppBar`) sits at the top of every signed-in route: on desktop (≥1024px) it is a single 40px row, with the main navigation on the left in the order courses, knowledge points, notes, papers (resource management lives under courses) and settings, theme, language and account on the right; the current page uses `aria-current=page`, a light background and a 2px bottom indicator. On mobile (<1024px), a bottom tab bar uses the same data source, theme, language and usage entries move into the account menu, and panel switching on small screens sits in an icon strip at the top of the drawer.
+- Dialogs use `ModalFrame`: content sits right under the title, parallel items use `rowList`, and the footer has one primary button; closing is locked while a write is running, and you can leave while loading. Print preview sets its own layout. Names entered by the user are marked with `lib/contentLabel`, and action feedback goes through `NotificationSystem`.
 
-## 可编辑列表排序
+## Editable list reordering
 
-适用于侧栏列表和课程、知识点、资源管理等可排序列表。
+Applies to side rail lists and other reorderable lists such as courses, knowledge points and resources.
 
-- 按住整行起拖，跟随指针的是完整条目。鼠标移动 6px 或触屏长按 400ms（容差 8px）起拖；输入框、按钮、链接、勾选框和行内操作保留自己的手势。单击打开，双击或 F2 改名，右键、Shift+F10、菜单键与行内“…”打开同一份菜单。
-- 拖动中相邻行实时让位，预览与松手共用落点规则，以松手位置为准；Esc 或在列表外松手保留原序，松手后的 click 不打开条目。指定位置后按当前排序建立手动顺序，可撤销。保存失败时显示实际保存的位置和原因。
-- 键盘用 Alt+↑/↓ 移动并由 `aria-live` 读出位置，触屏长按同理；不可拖区域统一在 `hooks/rowDragSensors.ts`。验收拖动中画面与松手顺序、内容归属、取消和文本编辑。
+- Hold a whole row to start dragging, and the full item follows the pointer. A drag starts after 6px of pointer movement or a 400ms touch press (8px tolerance); inputs, buttons, links, checkboxes and inline actions keep their own gestures. Click to open, double-click or press F2 to rename, and right-click, Shift+F10, the Menu key and inline "…" open the same menu.
+- Neighboring rows make room live while dragging, the preview and the drop share the same target rule, and the release position decides; Esc or releasing outside the list keeps the original order, and the click after release opens no item. Placing an item at a position creates a manual order from the current sort, which can be undone. A failed save shows the position actually saved and the reason.
+- The keyboard moves items with Alt+↑/↓ and announces the position through `aria-live`, and touch press works the same way; non-draggable areas are defined in `hooks/rowDragSensors.ts`. Acceptance covers the visual state during a drag, drop order, content ownership, cancel and text editing.
 
-## 笔记正文里的知识点
+## Knowledge points in note body text
 
-- 正式知识点用点状下划线和淡底色标出每次出现的位置，完全掌握后恢复普通正文。建议只用较浅的点状下划线，底色透明。每个建议在每个可见二级标题（`h2`）小节里只标一次：标正文里的第一次出现，首个标题前的正文单独计算。整篇只在标题里出现的词标在第一个标题上。没有二级标题时整篇只标一次。匹配范围是笔记可见正文，章末小测独立显示。
-- 悬停、点击、触屏轻点和 `Alt+K` 共用画出来的位置，键盘按正文顺序轮换。建议沿用知识点弹层的锚点与焦点规则，依次展示名称、其他叫法、可展开的定义、来源和操作。“加入知识点”是主操作，加入后原位显示正式卡片并保留焦点。“忽略”关闭卡片，提示里可撤销，撤销失败后仍能重试。
-- 两种卡片都在定义下方用一行小字注明笔记来源或 Wikipedia 署名和条目链接。用户撰写的定义只显示正文。
+- Formal knowledge points mark every occurrence with a dotted underline and a light background, and return to plain text once fully mastered. Suggestions use only a lighter dotted underline with a transparent background. Each suggestion is marked once in each visible second-level heading (`h2`) section: at its first occurrence in the body, counting body text before the first heading separately. A term that appears only in headings is marked on the first heading. With no second-level headings, the whole note is marked once. The match range is the note's visible body text; the chapter quiz displays separately.
+- Hover, click, touch tap and `Alt+K` use the drawn positions, and the keyboard cycles in body order. Suggestions follow the knowledge point popover's anchor and focus rules, showing the name, alternate names, expandable definition, source and actions in order. "Add to knowledge points" is the primary action; after adding, the formal card appears in place and keeps focus. "Ignore" closes the card, a notification offers Undo, and a failed undo can still be retried.
+- Both kinds of card show one line of small text under the definition with the note source or the Wikipedia attribution and article link. A definition written by the user shows only the text.
 
 ## Chat
 
-- 空会话在输入框上方列出建议提问：自定义在前，再由当前笔记或论文章节拼出自动提问（不调用模型，可单独关闭）；都没有时不占位置，取不到章节时只列自定义。
-- 输入框是输入区唯一外框，附件和引用在框内；底部一行与面板标题行见[菜单与输入区](#菜单与输入区)。
+- An empty conversation lists suggested questions above the input: custom ones first, then automatic questions assembled from the current note or paper chapters (which calls no model and can be turned off separately); with neither, the space stays empty, and when no chapters are available only custom ones are listed.
+- The input box is the composer's only frame, with attachments and citations inside it; for the bottom row and panel title row, see [Menus and composer](#menus-and-composer).
 
 ## Vibe Study
 
-- 还没有讲解时，用这篇笔记的章节列表预告会得到什么，配一个“讲解这篇笔记”按钮和一句用量说明。
-- 知识点可以直接点击。窄栏对密集图形使用编号和文字索引，原图可展开平移和缩放。白板按当前步骤揭示内容，单图可按术语顺序浏览。
-- 选区卡片保留原文出处。卡片内追问按时间排列，划词深入形成下级分支。原文、展开阅读和分支地图共享同一条学习路径。
-- 复述对照保持概念位置一致。错误有红色标注和更正文字，遗漏有虚线与说明，纠正图高亮发生变化的部分。
+- When no explanation exists yet, show what you will get from this note's chapter list, with an "Explain this note" button and one sentence on usage.
+- Knowledge points can be clicked directly. In a narrow column, dense graphics use numbers and a text index, and the original image expands for panning and zooming. A whiteboard reveals content for the current step, and a single image can be browsed in term order.
+- A selection card keeps the original source. Follow-up questions in the card are ordered by time, and selecting text to go deeper creates a child branch. The original text, expanded reading and branch map share one learning path.
+- Retelling comparison keeps concepts in the same positions. Errors have red marks and correction text, omissions have dashed lines and explanations, and the corrected diagram highlights what changed.
 
-## 编辑与反馈
+## Editing and feedback
 
-- Paper Reader Lens 笔记输入按内容显示一至三行（`PaperReaderLensPanel`），保留手动纵向调整（`resize-y`）。
-- 笔记编辑区域使用 Tiptap 的自动保存、保存状态和版本冲突反馈（`useAutoSave`）。
-- 任务进度通过 `NotificationSystem` 与各面板反馈，保留用户当前阅读与编辑状态。加载、出错和重试遵循[取舍规则](#取舍规则)。
-- 引用、图片和 PDF 跳转保持空间关联。
+- The Paper Reader Lens note input shows one to three rows based on content (`PaperReaderLensPanel`) and keeps manual vertical resizing (`resize-y`).
+- The note editing area uses Tiptap autosave, save status and version-conflict feedback (`useAutoSave`).
+- Task progress is reported through `NotificationSystem` and each panel, preserving your current reading and editing state. Loading, errors and retries follow the [tradeoff rules](#tradeoff-rules).
+- Citations, images and PDF jumps keep their spatial association.
 
-视觉变更以构建结果和有代表性的页面状态验证；行为变更按[测试地图](docs/testing.md)覆盖。
+Visual changes are verified with build results and representative page states. Behavior changes are covered by the [testing map](docs/testing.md).

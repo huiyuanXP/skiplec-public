@@ -1,7 +1,12 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from app.auth.dependencies import CurrentUser, get_current_user
+from app.persistence.outage import is_database_outage
+from app.shared.logger import get_logger
 
 from .mineru_client import MinerUNotConfiguredError
 from .parse_tasks import (
@@ -22,6 +27,7 @@ from .storage_service import (
 from .upload_identity import upload_slot
 from .upload_schemas import PaperReaderDocumentItem, PaperReaderUploadResponse
 
+logger = get_logger(__name__)
 router = APIRouter()
 
 MAX_PAPER_PDF_BYTES = 200 * 1024 * 1024
@@ -73,6 +79,25 @@ def _create_paper_reader_upload(
         )
 
 
+@contextmanager
+def _upload_availability() -> Iterator[None]:
+    try:
+        yield
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if is_database_outage(exc):
+            logger.warning("Database unavailable during paper upload", exc_info=True)
+            detail = "Paper storage is temporarily unavailable"
+        elif isinstance(exc, PaperParseDispatchError):
+            detail = str(exc)
+        elif isinstance(exc, PaperReaderRemotePersistenceError):
+            detail = "Paper could not be persisted to object storage"
+        else:
+            raise
+        raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": "2"}) from exc
+
+
 @router.post("/upload", response_model=PaperReaderUploadResponse)
 async def upload_paper_reader_document(
     pdf_file: UploadFile = File(...),
@@ -100,42 +125,53 @@ async def upload_paper_reader_document(
     if b"%PDF-" not in pdf_data[:1024]:
         raise HTTPException(status_code=422, detail="Invalid PDF file")
 
-    if json_upload is not None:
-        json_data = await _read_upload_bounded(json_upload, limit=MAX_PAPER_JSON_BYTES, label="JSON")
-        try:
-            item = await run_in_threadpool(
-                _create_paper_reader_upload,
-                username=current_user.username,
-                clerk_user_id=current_user.clerk_user_id,
-                pdf_name=pdf_name,
-                pdf_data=pdf_data,
-                json_name=json_upload.filename or "paper.json",
-                json_data=json_data,
-                display_name=display_name,
-                folder_id=folder_id,
-                course_id=course_id,
-            )
-        except PaperReaderNameMismatchError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "reason": "file_name_mismatch",
-                    "pdf_base_name": exc.pdf_base_name,
-                    "json_base_name": exc.json_base_name,
-                    "suggestions": [exc.pdf_base_name, exc.json_base_name],
-                },
-            ) from exc
-        except PaperReaderRemotePersistenceError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="Paper could not be persisted to object storage",
-            ) from exc
-        except PaperReaderLocalPersistenceError as exc:
-            raise HTTPException(status_code=500, detail="Paper could not be persisted") from exc
-        except PaperReaderStorageError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        with _upload_availability():
+            if json_upload is not None:
+                json_data = await _read_upload_bounded(json_upload, limit=MAX_PAPER_JSON_BYTES, label="JSON")
+                item = await run_in_threadpool(
+                    _create_paper_reader_upload,
+                    username=current_user.username,
+                    clerk_user_id=current_user.clerk_user_id,
+                    pdf_name=pdf_name,
+                    pdf_data=pdf_data,
+                    json_name=json_upload.filename or "paper.json",
+                    json_data=json_data,
+                    display_name=display_name,
+                    folder_id=folder_id,
+                    course_id=course_id,
+                )
+            else:
+                task, item = await run_in_threadpool(
+                    start_paper_parse_upload,
+                    current_user=current_user,
+                    pdf_name=pdf_name,
+                    pdf_data=pdf_data,
+                    display_name=display_name,
+                    folder_id=folder_id,
+                    course_id=course_id,
+                )
+            await run_in_threadpool(hide_unknown_containers, current_user.clerk_user_id, [item])
+    except MinerUNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail="MinerU 未配置") from exc
+    except PaperParseConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PaperReaderNameMismatchError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "file_name_mismatch",
+                "pdf_base_name": exc.pdf_base_name,
+                "json_base_name": exc.json_base_name,
+                "suggestions": [exc.pdf_base_name, exc.json_base_name],
+            },
+        ) from exc
+    except PaperReaderLocalPersistenceError as exc:
+        raise HTTPException(status_code=500, detail="Paper could not be persisted") from exc
+    except PaperReaderStorageError as exc:
+        raise HTTPException(status_code=400 if json_upload is not None else 422, detail=str(exc)) from exc
 
-        await run_in_threadpool(hide_unknown_containers, current_user.clerk_user_id, [item])
+    if json_upload is not None:
         return PaperReaderUploadResponse(
             **item.model_dump(),
             document_id=item.task_id,
@@ -143,33 +179,6 @@ async def upload_paper_reader_document(
             status="completed",
         )
 
-    try:
-        task, item = await run_in_threadpool(
-            start_paper_parse_upload,
-            current_user=current_user,
-            pdf_name=pdf_name,
-            pdf_data=pdf_data,
-            display_name=display_name,
-            folder_id=folder_id,
-            course_id=course_id,
-        )
-    except MinerUNotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail="MinerU 未配置") from exc
-    except PaperParseConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PaperParseDispatchError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except PaperReaderRemotePersistenceError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Paper could not be persisted to object storage",
-        ) from exc
-    except PaperReaderLocalPersistenceError as exc:
-        raise HTTPException(status_code=500, detail="Paper could not be persisted") from exc
-    except PaperReaderStorageError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    await run_in_threadpool(hide_unknown_containers, current_user.clerk_user_id, [item])
     payload = item.model_dump()
     if task is None:
         payload.update(

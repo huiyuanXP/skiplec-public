@@ -76,6 +76,16 @@ def _value(**fields):
     return TranscriptionSettings(**values)
 
 
+def _save(user: str = "u", **fields):
+    """Save against the version currently stored, like a client that just loaded it."""
+    stored = read_settings(user)
+    return save_settings(
+        user,
+        _value(**fields),
+        base_updated_at=stored.updated_at if stored is not None else None,
+    )
+
+
 def test_read_settings_returns_none_before_save(engine):
     assert read_settings("missing") is None
 
@@ -83,26 +93,24 @@ def test_read_settings_returns_none_before_save(engine):
 def test_save_settings_stores_trimmed_values_and_clears_incoming_timestamps(engine):
     _endpoint(engine)
 
-    saved = save_settings(
-        "u",
-        _value(model="  whisper-custom  ", language=" zh ", chunk_seconds=120, parallel=4, timestamps="segment"),
-    )
+    saved = _save(model="  whisper-custom  ", language=" zh ", chunk_seconds=120, parallel=4, timestamps="segment")
 
-    assert saved == TranscriptionSettings(
-        endpoint_id="ep",
-        model="whisper-custom",
-        language="zh",
-        chunk_seconds=120,
-        parallel=4,
-        timestamps=None,
-    )
+    assert saved.updated_at is not None
+    assert (
+        saved.endpoint_id,
+        saved.model,
+        saved.language,
+        saved.chunk_seconds,
+        saved.parallel,
+        saved.timestamps,
+    ) == ("ep", "whisper-custom", "zh", 120, 4, None)
     assert read_settings("u") == saved
 
 
 def test_save_settings_allows_automatic_chunking_and_detection(engine):
     _endpoint(engine)
 
-    saved = save_settings("u", _value(language="", chunk_seconds=None, parallel=None))
+    saved = _save(language="", chunk_seconds=None, parallel=None)
 
     assert saved.language == "" and saved.chunk_seconds is None and saved.parallel is None
 
@@ -110,27 +118,33 @@ def test_save_settings_allows_automatic_chunking_and_detection(engine):
 def test_changing_model_or_endpoint_clears_timestamps_and_language_only_keeps_them(engine):
     _endpoint(engine, "ep")
     _endpoint(engine, "ep2")
-    save_settings("u", _value(model="m1"))
+    first = save_settings("u", _value(model="m1"), base_updated_at=None)
     record_timestamps("u", "ep", "m1", "segment")
     assert read_settings("u").timestamps == "segment"
 
-    kept = save_settings("u", _value(model="m1", language="en", chunk_seconds=90, parallel=2, timestamps="text"))
+    kept = save_settings(
+        "u",
+        _value(model="m1", language="en", chunk_seconds=90, parallel=2, timestamps="text"),
+        base_updated_at=first.updated_at,
+    )
     assert kept.timestamps == "segment"
     assert (kept.language, kept.chunk_seconds, kept.parallel) == ("en", 90, 2)
 
-    changed_endpoint = save_settings("u", _value(endpoint_id="ep2", model="m1"))
+    changed_endpoint = save_settings("u", _value(endpoint_id="ep2", model="m1"), base_updated_at=kept.updated_at)
     assert changed_endpoint.timestamps is None
     assert read_settings("u").timestamps is None
 
     record_timestamps("u", "ep2", "m1", "segment")
-    changed_model = save_settings("u", _value(endpoint_id="ep2", model="m2"))
+    changed_model = save_settings(
+        "u", _value(endpoint_id="ep2", model="m2"), base_updated_at=changed_endpoint.updated_at
+    )
     assert changed_model.timestamps is None
     assert read_settings("u").timestamps is None
 
 
 def test_record_timestamps_updates_only_the_matching_row(engine):
     _endpoint(engine)
-    save_settings("u", _value(model="m1"))
+    _save(model="m1")
 
     record_timestamps("u", "other-endpoint", "m1", "segment")
     record_timestamps("u", "ep", "other-model", "segment")
@@ -146,12 +160,23 @@ def test_record_timestamps_updates_only_the_matching_row(engine):
 
 def test_record_timestamps_rejects_unknown_modes(engine):
     _endpoint(engine)
-    save_settings("u", _value(model="m1"))
+    _save(model="m1")
 
     with pytest.raises(ValueError):
         record_timestamps("u", "ep", "m1", "word")
 
     assert read_settings("u").timestamps is None
+
+
+def test_record_timestamps_keeps_the_saved_version(engine):
+    _endpoint(engine)
+    saved = save_settings("u", _value(model="m1"), base_updated_at=None)
+    record_timestamps("u", "ep", "m1", "segment")
+
+    assert read_settings("u").updated_at == saved.updated_at
+    kept = save_settings("u", _value(model="m1", language="en"), base_updated_at=saved.updated_at)
+    assert kept.timestamps == "segment"
+    assert kept.language == "en"
 
 
 @pytest.mark.parametrize(
@@ -178,7 +203,7 @@ def test_save_settings_rejects_invalid_values(engine, fields, message):
     _endpoint(engine)
 
     with pytest.raises(ValueError, match=message):
-        save_settings("u", _value(**fields))
+        save_settings("u", _value(**fields), base_updated_at=None)
 
     assert read_settings("u") is None
 
@@ -186,7 +211,7 @@ def test_save_settings_rejects_invalid_values(engine, fields, message):
 def test_save_settings_accepts_valid_language_codes(engine):
     _endpoint(engine)
     for language in ("en", "yue", "zh-CN", "pt-BR", "es-MX"):
-        saved = save_settings("u", _value(language=language))
+        saved = _save(language=language)
         assert saved.language == language
 
 
@@ -196,13 +221,13 @@ def test_save_settings_requires_an_enabled_endpoint_owned_by_the_user(engine):
     _endpoint(engine, "other-user", user="other")
 
     with pytest.raises(EndpointNotFoundError):
-        save_settings("u", _value(endpoint_id="missing"))
+        save_settings("u", _value(endpoint_id="missing"), base_updated_at=None)
     with pytest.raises(EndpointNotFoundError):
-        save_settings("u", _value(endpoint_id="disabled"))
+        save_settings("u", _value(endpoint_id="disabled"), base_updated_at=None)
     with pytest.raises(EndpointNotFoundError):
-        save_settings("u", _value(endpoint_id="trashed"))
+        save_settings("u", _value(endpoint_id="trashed"), base_updated_at=None)
     with pytest.raises(EndpointNotFoundError):
-        save_settings("u", _value(endpoint_id="other-user"))
+        save_settings("u", _value(endpoint_id="other-user"), base_updated_at=None)
 
     assert read_settings("u") is None
     assert read_settings("other") is None

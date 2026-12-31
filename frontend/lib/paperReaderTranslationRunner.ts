@@ -62,6 +62,8 @@ export interface PaperReaderTranslationRunnerSnapshot {
   translations: Record<string, string>
   /** True only while a full-text run is going; requested blocks report through `busyBlockIds`. */
   isTranslating: boolean
+  /** Requested blocks are waiting or in flight without a full-text run. */
+  isTranslatingBlocks: boolean
   queueCount: number
   activeCount: number
   activeBlockIds: string[]
@@ -202,6 +204,7 @@ export class PaperReaderTranslationRunner {
         documentId: null,
         translations: {},
         isTranslating: false,
+        isTranslatingBlocks: false,
         queueCount: 0,
         activeCount: 0,
         activeBlockIds: [],
@@ -263,6 +266,25 @@ export class PaperReaderTranslationRunner {
     state.backgroundQueue = missingIds.filter((blockId) => !priorityIds.has(blockId))
 
     this.notify(state)
+    this.pump(state)
+  }
+
+  /** A block that failed on another page waits for the reader's retry instead of going out again here. */
+  adoptFailures(documentId: string, failures: Record<string, PaperReaderTranslationError>): void {
+    const state = this.states.get(documentId)
+    if (!state?.running || state.scope !== 'document') return
+
+    const adopted = new Set<string>()
+    for (const [blockId, failure] of Object.entries(failures)) {
+      if (!state.blockMap.has(blockId) || state.translations[blockId]?.trim()) continue
+      if (state.failures.has(blockId) || state.activeIds.has(blockId) || state.requestedIds.has(blockId)) continue
+      state.failures.set(blockId, failure)
+      adopted.add(blockId)
+    }
+    if (adopted.size === 0) return
+    state.priorityQueue = state.priorityQueue.filter((id) => !adopted.has(id))
+    state.backgroundQueue = state.backgroundQueue.filter((id) => !adopted.has(id))
+    this.refreshDocumentFailureSummary(state)
     this.pump(state)
   }
 
@@ -758,6 +780,7 @@ export class PaperReaderTranslationRunner {
       documentId: state.document.id,
       translations: state.translations,
       isTranslating: state.running && state.scope === 'document',
+      isTranslatingBlocks: state.running && state.scope === 'blocks',
       queueCount: state.priorityQueue.length + state.backgroundQueue.length,
       activeCount: state.activeIds.size,
       activeBlockIds: [...state.activeIds],

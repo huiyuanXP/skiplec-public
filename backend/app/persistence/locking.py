@@ -37,8 +37,8 @@ _active_lock_timeout: ContextVar[int | None] = ContextVar("active_named_lock_tim
 _in_process_locks: dict[str, threading.RLock] = {}
 _in_process_locks_guard = threading.Lock()
 _logged_fallback_dialects: set[str] = set()
-_held_lock_engine: Engine | None = None
-_held_lock_engine_guard = threading.Lock()
+_dedicated_lock_engine: Engine | None = None
+_dedicated_lock_engine_guard = threading.Lock()
 
 
 WRITER_LOCK_MAX_ATTEMPTS = 3
@@ -74,17 +74,17 @@ def _dialect_name() -> str:
     return str(getattr(getattr(engine, "dialect", None), "name", "") or "unknown")
 
 
-def _held_lock_bind() -> Engine | None:
-    global _held_lock_engine
+def dedicated_lock_engine() -> Engine | None:
+    global _dedicated_lock_engine
     if _data_api_backend() or _dialect_name() != "postgresql":
         return None
-    if _held_lock_engine is None:
-        with _held_lock_engine_guard:
-            if _held_lock_engine is None:
-                # A held lock keeps its connection while the paid call runs, so a separate pool
-                # keeps it from starving the application pool.
-                _held_lock_engine = create_engine(engine.url, poolclass=NullPool, hide_parameters=True)
-    return _held_lock_engine
+    if _dedicated_lock_engine is None:
+        with _dedicated_lock_engine_guard:
+            if _dedicated_lock_engine is None:
+                # Long-running locks need their own connections because work inside them
+                # may still need to borrow from the application pool.
+                _dedicated_lock_engine = create_engine(engine.url, poolclass=NullPool, hide_parameters=True)
+    return _dedicated_lock_engine
 
 
 def _is_lock_timeout(exc: BaseException) -> bool:
@@ -325,7 +325,7 @@ def held_lock(
         logger.warning("Held lock lost; continuing the running work", extra=extra)
 
     def hold() -> None:
-        bind = _held_lock_bind()
+        bind = dedicated_lock_engine()
         lost = False
         while not stop.is_set():
             recovering = lost

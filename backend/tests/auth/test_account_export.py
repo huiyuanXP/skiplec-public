@@ -19,6 +19,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy import delete as sql_delete
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import Session as SQLModelSession
 from sqlmodel import select
@@ -30,6 +31,7 @@ from app.auth.account_store import AccountExportRecord, SqlAlchemyAccountStore, 
 from app.auth.dependencies import CurrentUser
 from app.auth.service import create_access_token
 from app.core.config import settings
+from app.core.db import engine
 from app.core.db_models import (
     AccessTokenRow,
     AccountExport,
@@ -57,6 +59,8 @@ from app.core.db_models import (
     NoteFolder,
     NoteReadingProgressRow,
     NoteShare,
+    PluginDocumentLinkRow,
+    PluginDocumentRow,
     PurposeDefaultRow,
     QuizQuestionRow,
     QuizSetRow,
@@ -66,6 +70,8 @@ from app.core.db_models import (
     UsageEvent,
 )
 from app.document_parsing import job_operations, task_service
+from app.kernel import plugin_documents
+from app.kernel.artifacts import get_artifact_store
 from app.main import app
 from app.persistence.data_api import DataApiResponseTooLargeError
 from app.shared.path_helper import UniversalFileHandler, get_data_dir
@@ -798,6 +804,92 @@ def test_export_archive_contains_only_owner_data_and_redacts_provider_keys(
     assert "profile-b" not in archive_text
     assert "bob-hidden" not in archive_text
     assert "codex" not in archive_text
+
+
+def test_export_archive_includes_plugin_documents_without_internal_artifact_files(
+    accounts_env: ExportEnv,
+) -> None:
+    alice = accounts_env.alice
+    username = alice.storage_owner_key
+    _write_user_file(username, "task-a", "note.md", b"# Alice note\n")
+    with SQLModelSession(engine) as session:
+        session.add(
+            AuthUser(
+                clerk_user_id=alice.subject,
+                username=username,
+                email=None,
+                role="user",
+                token_balance=0,
+            )
+        )
+        session.commit()
+    user = CurrentUser(clerk_user_id=alice.subject, username=username, role="user")
+    document = plugin_documents.put(
+        user,
+        "plugin.puzzle.cards",
+        "entropy",
+        {"title": "Entropy card", "markdown": "# Entropy\n\nBody\n", "data": {"review": 1}},
+        ["note:task-a"],
+        0,
+    )
+    with SQLModelSession(accounts_env.sqlite_engine) as session:
+        session.add(
+            PluginDocumentRow(
+                id=document["id"],
+                clerk_user_id=alice.subject,
+                kind="plugin.puzzle.cards",
+                key="entropy",
+                name="Entropy card",
+            )
+        )
+        session.flush()
+        session.add(
+            PluginDocumentLinkRow(
+                document_id=document["id"], target_type="note", target_id="task-a"
+            )
+        )
+        session.commit()
+    try:
+        built = account_export.build_export_archive(alice, export_id="export-plugin-doc")
+        data = _built_bytes(built)
+    finally:
+        get_artifact_store().delete_workspaces([f"users/{username}/plugin_documents"])
+        with SQLModelSession(engine) as session:
+            session.execute(
+                sql_delete(PluginDocumentLinkRow).where(
+                    PluginDocumentLinkRow.document_id == document["id"]
+                )
+            )
+            session.execute(sql_delete(PluginDocumentRow).where(PluginDocumentRow.id == document["id"]))
+            session.execute(sql_delete(AuthUser).where(AuthUser.clerk_user_id == alice.subject))
+            session.commit()
+
+    names = _zip_names(data)
+    plugin_paths = {name for name in names if name.startswith("plugin_documents/")}
+    assert plugin_paths == {
+        "plugin_documents/puzzle/cards/entropy.md",
+        "plugin_documents/puzzle/cards/entropy.json",
+    }
+    assert not any(".artifacts" in name for name in names)
+    assert not any(name.startswith("files/plugin_documents/") for name in names)
+    assert _zip_read(data, "plugin_documents/puzzle/cards/entropy.md") == b"# Entropy\n\nBody\n"
+    exported_json = json.loads(_zip_read(data, "plugin_documents/puzzle/cards/entropy.json"))
+    assert exported_json == {
+        "title": "Entropy card",
+        "markdown": "# Entropy\n\nBody\n",
+        "data": {"review": 1},
+        "links": ["note:task-a"],
+        "deleted": False,
+    }
+    manifest = json.loads(_zip_read(data, "manifest.json"))
+    assert manifest["counts"]["plugin_documents"] == 1
+    assert manifest["counts"]["plugin_document_links"] == 1
+    assert manifest["counts"]["plugin_document_files"] == 2
+    stored = json.loads(_zip_read(data, "data/plugin_documents.json"))
+    assert [row["id"] for row in stored["documents"]] == [document["id"]]
+    assert [
+        (row["document_id"], row["target_type"], row["target_id"]) for row in stored["links"]
+    ] == [(document["id"], "note", "task-a")]
 
 
 def test_export_route_flow_reuses_in_flight_task_and_consumes_link_once(

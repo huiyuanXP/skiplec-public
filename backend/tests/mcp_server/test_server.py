@@ -135,7 +135,7 @@ def test_protocol_and_registry(api, user, workspace, version, monkeypatch):
         init = rpc(api, token, "server/discover", version=version)
     assert "source.list" in init["instructions"]
     registry = tools(api, token, version=version)
-    catalog = ops.describe_operations()
+    catalog = [op for op in ops.describe_operations() if not op["plugin_only"]]
     assert set(registry) == {op["name"] for op in catalog}
     for op in catalog:
         tool = registry[op["name"]]
@@ -242,6 +242,16 @@ def test_mcp_token_rejected_by_operations_route(api, user):
         "/api/operations/source.list", json={}, headers={"Authorization": f"Bearer {personal(user)}"}
     )
     assert response.status_code == 401
+
+
+def test_plugin_only_operations_are_hidden_from_normal_tokens(api, user):
+    hidden = {op["name"] for op in ops.describe_operations() if op["plugin_only"]}
+    assert {"plugin_document.put", "plugin_document.rewind"} <= hidden
+    for token in (personal(user), personal(user, "propose")):
+        listed = tools(api, token)
+        assert hidden.isdisjoint(listed)
+        assert "plugin_document.list" in listed
+    call(api, personal(user), "plugin_document.put", {}, error=403)
 
 
 @pytest.fixture

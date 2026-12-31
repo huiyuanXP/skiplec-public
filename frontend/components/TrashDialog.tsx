@@ -13,6 +13,7 @@ import {
   NotebookText,
   Paperclip,
   Plug,
+  Puzzle,
   RotateCcw,
   ScrollText,
   Sparkles,
@@ -44,6 +45,7 @@ interface TrashDialogProps {
 const KIND_ICON = {
   endpoint: Plug,
   note: FileText,
+  plugin_document: Puzzle,
   paper: ScrollText,
   folder: Folder,
   paper_folder: Folder,
@@ -61,6 +63,7 @@ const KIND_ICON = {
 const KIND_LABEL: Record<TrashKind, string> = {
   endpoint: 'Endpoint',
   note: 'Note',
+  plugin_document: 'Plugin document',
   paper: 'Paper',
   folder: 'Folder',
   paper_folder: 'Paper folder',

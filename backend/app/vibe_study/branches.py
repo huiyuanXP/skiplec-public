@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.kernel.artifacts import FileArtifactError
 from app.learning.models import KnowledgePoint
 from app.learning.service import KnowledgeService, PointNotFoundError
 from app.notes.note_helpers import _get_task_lock
@@ -17,7 +18,6 @@ from app.notes.share_helpers import find_note_file
 from app.notes.trash_store import _WITHIN_RETENTION, _transaction
 from app.vibe_study.artifacts import (
     TASK_ID,
-    ArtifactError,
     TreeScope,
     VibeArtifacts,
     locked_explanation,
@@ -80,7 +80,7 @@ class StudyTree:
         try:
             snapshot = self.schema(base_version=stored["version"], nodes=stored["nodes"])
         except (KeyError, TypeError, ValidationError) as exc:
-            raise ArtifactError("Invalid stored study tree") from exc
+            raise FileArtifactError("Invalid stored study tree") from exc
         self.version = snapshot.base_version
         self.nodes = snapshot.nodes
         rows = tx.query(
@@ -90,7 +90,7 @@ class StudyTree:
         )
         self.markers = {row["node_id"]: row["id"] for row in rows}
         if not self.markers.keys() <= {node.id for node in self.nodes}:
-            raise ArtifactError("Stored study tree is missing a trashed branch")
+            raise FileArtifactError("Stored study tree is missing a trashed branch")
 
     @property
     def visible(self) -> list[BranchNode]:
@@ -187,7 +187,7 @@ def open_tree(username: str, clerk_user_id: str, scope: TreeScope, key: str, *, 
             if scope == "note" and not purging:
                 note_text(username, key)
             yield StudyTree(tx, VibeArtifacts(username), clerk_user_id, scope, key)
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

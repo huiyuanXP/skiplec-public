@@ -8,9 +8,19 @@ import pytest
 
 from app.auth.local_mode import ensure_local_user
 from app.document_parsing import upload_routes
-from app.transcription.settings_service import TranscriptionSettings, save_settings
+from app.transcription.settings_service import TranscriptionSettings, read_settings, save_settings
 
 pytestmark = pytest.mark.usefixtures("configured_platform_provider")
+
+
+def _save_transcription_settings(clerk_user_id: str, endpoint_id: str, model: str = "whisper-1") -> None:
+    """Save against the version currently stored, like a client that just loaded it."""
+    stored = read_settings(clerk_user_id)
+    save_settings(
+        clerk_user_id,
+        TranscriptionSettings(endpoint_id=endpoint_id, model=model),
+        base_updated_at=stored.updated_at if stored is not None else None,
+    )
 
 
 def _generated_save(file_name: str = "note.md", *_rest):
@@ -355,7 +365,7 @@ class TestCombinedParsing:
 
         uid = ensure_local_user().clerk_user_id
         store_endpoint(uid, "combined", model_ids=["slides"], is_active=True)
-        save_settings(uid, TranscriptionSettings(endpoint_id="combined", model="whisper-1"))
+        _save_transcription_settings(uid, "combined")
         with (
             patch.object(routes, "dispatch_combined_workflow") as dispatch,
             patch.object(routes, "note_base_version", return_value=3),
@@ -1243,7 +1253,7 @@ class TestNoteProviderSelection:
         selected = f"parse-{endpoint}"
         store_endpoint(uid, selected, model_ids=["gpt-6-luna", "gpt-4o-mini"])
         set_active_endpoint(uid, selected)
-        save_settings(uid, TranscriptionSettings(endpoint_id=selected, model="whisper-1"))
+        _save_transcription_settings(uid, selected)
         response, manager, _ = self._upload(client, endpoint, provider="", note_provider=None)
         assert response.status_code == 200, response.text
         workflow = next(

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from app.cheatsheet.sources import NoteText
+from app.kernel.note_source import NoteText
 from app.knowledge_map import relation_job, relation_search
 from app.knowledge_map.relation_job import RelationSearchError
 from app.knowledge_map.relation_search import (

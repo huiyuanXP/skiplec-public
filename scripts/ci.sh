@@ -36,7 +36,7 @@ CONTRACT_JOBS=(
 BUILD_JOBS=(build_app)
 CONTAINER_JOBS=(stage_container_support container_backend container_frontend)
 CONTAINER_SUPPORT_JOBS=(container_compose_config container_secret_scan)
-BACKEND_JOBS=(backend_pytest backend_ruff backend_mypy backend_pip_check backend_worker_smoke)
+BACKEND_JOBS=(backend_pytest backend_ruff backend_mypy backend_boundaries backend_pip_check backend_worker_smoke)
 FRONTEND_TARGET=app
 FRONTEND_DOCKERFILE=Dockerfile.frontend
 
@@ -288,6 +288,11 @@ backend_ruff() {
 backend_mypy() {
   test_compose run --rm --no-deps \
     --entrypoint "" backend-test python scripts/check_mypy_baseline.py
+}
+
+backend_boundaries() {
+  test_compose run --rm --no-deps \
+    --entrypoint "" backend-test lint-imports --no-cache
 }
 
 backend_pip_check() {

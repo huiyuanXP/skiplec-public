@@ -90,18 +90,6 @@ function preferenceResponse({ method, path: pathname, request, token }) {
   return null
 }
 
-function readingSettingsResponse({ method, path: pathname }) {
-  if (method === 'GET' && pathname === '/api/paper_reader/settings/translation-options') {
-    return json({
-      translate_tables: true,
-      translate_mineru_non_translatable_text: true,
-      table_skip_word_threshold: 3,
-      force_translate_table_header_edges: true,
-    })
-  }
-  return null
-}
-
 async function actualAppEvidence(browser, baseURL) {
   await mkdir(outDir, { recursive: true })
   const context = await browser.newContext({
@@ -125,7 +113,7 @@ async function actualAppEvidence(browser, baseURL) {
         if (!url.pathname.startsWith('/api/')) return route.continue()
         const token = (request.headers().authorization ?? '').replace(/^Bearer /, '')
         const input = { path: url.pathname, method, request, url, token }
-        let response = authResponse(input) ?? preferenceResponse(input) ?? readingSettingsResponse(input)
+        let response = authResponse(input) ?? preferenceResponse(input)
         if (
           !response &&
           method === 'GET' &&

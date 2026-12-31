@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.auth.dependencies import CurrentUser
-from app.cheatsheet.sources import NoteText, UserNoteSource
+from app.kernel.note_source import NoteText, UserNoteSource
 from app.learning.source_match import normalize_key
 from app.notes import search_backfill, search_index
 from app.notes.routes import list_user_notes

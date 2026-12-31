@@ -10,7 +10,7 @@ FAKE_BIN="$TMP_DIR/bin"
 mkdir -p "$FAKE_BIN"
 LOG_FILE="$TMP_DIR/docker.log"
 compose="${1:-docker-compose.local.yml}"
-minimum="${2:-5}"
+minimum="${2:-10}"
 export STARTUP_CHECK="${3:-}"
 
 # The upgrade example chains git pull and compose up on one line.
@@ -71,7 +71,8 @@ def startup_lines(lines, source, index):
 
 
 cases = []
-for source_name in ("README.md", "deploy/README.md"):
+# Internal stacks are documented in the Chinese version only.
+for source_name in ("README.md", "README.zh-CN.md", "deploy/README.md", "deploy/README.zh-CN.md"):
     text = (root / source_name).read_text()
     for index, block in enumerate(blocks(text)):
         selected = startup_lines(block.replace("\\\n", " ").splitlines(), source_name, index)

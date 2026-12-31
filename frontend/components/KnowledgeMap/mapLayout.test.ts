@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { courseMapFixture, globalMapFixture, noteMapFixture, requires } from './mapFixtures'
+import { courseMapFixture, globalMapFixture, noteMapFixture, notePoint, requires } from './mapFixtures'
 import {
   layoutCourseMap,
   layoutGlobalMap,
@@ -11,7 +11,7 @@ import {
   USER_NODE_ID,
   type GraphLayout,
 } from './mapLayout'
-import type { MapEdge } from '../../services/api/knowledgeMapApi'
+import type { MapEdge, MapSection, NoteMap, NoteMapPoint } from '../../services/api/knowledgeMapApi'
 
 function overlaps(layout: GraphLayout): string[] {
   const clashes: string[] = []
@@ -56,6 +56,42 @@ describe('truncateLabel', () => {
 describe('layoutNoteMap', () => {
   const layout = layoutNoteMap(noteMapFixture(), { prerequisites: 'Prerequisites' })
   const byId = new Map(layout.nodes.map((node) => [node.id, node]))
+  const heading = (id: string, level: number, parent_id: string | null = null): MapSection => ({
+    id,
+    title: id,
+    level,
+    parent_id,
+  })
+  const pointIn = (id: string, section_id: string): NoteMapPoint =>
+    notePoint({ id, term: id, occurrences: [{ task_id: 'task-2', section_id, count: 1 }] })
+  const mapOf = (sections: MapSection[], points: NoteMapPoint[] = []): NoteMap => ({
+    ...noteMapFixture(),
+    sections,
+    points,
+    edges: [],
+  })
+  const branchingSections = (): MapSection[] => {
+    const sections: MapSection[] = []
+    for (let index = 1; index <= 8; index += 1) {
+      sections.push(heading(`s${index}`, 2))
+      if (index === 2 || index === 5) {
+        for (let child = 1; child <= 3; child += 1) sections.push(heading(`s${index}-${child}`, 3, `s${index}`))
+      }
+    }
+    return sections
+  }
+  const deepSections = (): MapSection[] => [
+    heading('a', 2),
+    heading('a3', 3, 'a'),
+    heading('a4', 4, 'a3'),
+    heading('a5', 5, 'a4'),
+    heading('a4b', 4, 'a'),
+    heading('b', 2),
+    heading('b3', 3, 'b'),
+    heading('b4a', 4, 'b3'),
+    heading('b4b', 4, 'b3'),
+    heading('b5', 5, 'b4b'),
+  ]
 
   it('lays out the note, its sections and its points with the API ids', () => {
     expect([...byId.keys()].sort()).toEqual(
@@ -141,6 +177,60 @@ describe('layoutNoteMap', () => {
     const flat = layoutNoteMap(map, { prerequisites: 'Prerequisites' })
 
     expect(flat.nodes.map((node) => node.id).sort()).toEqual([noteNodeId('task-2'), 'p-eigen'].sort())
+  })
+
+  it.each([
+    [
+      'sections with a few points',
+      () => mapOf(branchingSections(), [pointIn('p-branch', 's2-1'), pointIn('p-leaf', 's4')]),
+    ],
+    ['sections without points', () => mapOf(branchingSections())],
+    ['four heading levels with a skipped one', () => mapOf(deepSections(), [pointIn('p-deep', 'a5')])],
+  ])('lays out %s without overlap and inside the canvas', (_, make) => {
+    const result = layoutNoteMap(make(), { prerequisites: 'Prerequisites' })
+
+    expect(overlaps(result)).toEqual([])
+    expect(inside(result)).toBe(true)
+  })
+
+  it('orders leaf sections like the headings, centers parents on their children and joins tree edges at midpoints', () => {
+    const sections = branchingSections()
+    const result = layoutNoteMap(mapOf(sections), { prerequisites: 'Prerequisites' })
+    const nodes = new Map(result.nodes.map((node) => [node.id, node]))
+    const childrenOf = (id: string) => sections.filter((section) => section.parent_id === id)
+    const leaves = sections.filter((section) => childrenOf(section.id).length === 0)
+
+    const leafY = leaves.map((section) => nodes.get(sectionNodeId(section.id))!.y)
+    expect(leafY).toEqual([...leafY].sort((a, b) => a - b))
+    expect(new Set(leafY).size).toBe(leafY.length)
+
+    for (const parent of sections.filter((section) => childrenOf(section.id).length > 0)) {
+      const children = childrenOf(parent.id)
+      const first = nodes.get(sectionNodeId(children[0].id))!
+      const last = nodes.get(sectionNodeId(children[children.length - 1].id))!
+      expect(nodes.get(sectionNodeId(parent.id))!.y).toBeCloseTo((first.y + last.y) / 2, 5)
+    }
+
+    const tree = result.edges.filter((edge) => edge.kind === 'tree')
+    expect(tree.length).toBeGreaterThan(0)
+    for (const edge of tree) {
+      const from = nodes.get(edge.from)!
+      const to = nodes.get(edge.to)!
+      const coords = edge.d.match(/-?[\d.]+/g)!.map(Number)
+      expect(coords[0]).toBeCloseTo(from.x + from.width, 1)
+      expect(coords[1]).toBeCloseTo(from.y + from.height / 2, 1)
+      expect(coords[6]).toBeCloseTo(to.x, 1)
+      expect(coords[7]).toBeCloseTo(to.y + to.height / 2, 1)
+    }
+  })
+
+  it('returns one point node and no overlap when two headings share a slug', () => {
+    const sections = [heading('示例', 2), heading('示例-1', 2), heading('示例-1', 3, '示例-1')]
+
+    const result = layoutNoteMap(mapOf(sections, [pointIn('p-one', '示例-1')]), { prerequisites: 'Prerequisites' })
+
+    expect(result.nodes.filter((node) => node.id === 'p-one')).toHaveLength(1)
+    expect(overlaps(result)).toEqual([])
   })
 })
 
@@ -314,5 +404,24 @@ describe('layoutGlobalMap', () => {
       uncategorized_note_count: 0,
     }
     expect(layoutGlobalMap(map, { user: 'You' }).nodes).toHaveLength(3)
+  })
+
+  it('lays out two parallel prerequisite chains without overlap', () => {
+    const map = {
+      courses: [
+        { id: 'c0', name: 'Course 0', note_count: 0, prerequisite_ids: [] },
+        { id: 'c1', name: 'Course 1', note_count: 0, prerequisite_ids: [] },
+        { id: 'c2', name: 'Course 2', note_count: 0, prerequisite_ids: ['c1'] },
+        { id: 'c3', name: 'Course 3', note_count: 0, prerequisite_ids: ['c0', 'c1'] },
+      ],
+      edges: [
+        { from_id: 'c1', to_id: 'c2' },
+        { from_id: 'c0', to_id: 'c3' },
+        { from_id: 'c1', to_id: 'c3' },
+      ],
+      uncategorized_note_count: 0,
+    }
+
+    expect(overlaps(layoutGlobalMap(map, { user: 'You' }))).toEqual([])
   })
 })

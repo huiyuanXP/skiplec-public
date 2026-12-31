@@ -19,9 +19,9 @@ from uuid import uuid4
 
 import pytest
 
-from app.cheatsheet.sources import NoteText
 from app.kernel import retention
 from app.kernel.artifacts import get_artifact_store
+from app.kernel.note_source import NoteText
 from app.learning.explanations import ExplanationUnavailableError, NoEarlierExplanationError, PointExplanations
 from app.learning.model_call import ModelChoice, ModelReplyError
 from app.learning.models import KnowledgeKind, KnowledgePoint, MasterySource

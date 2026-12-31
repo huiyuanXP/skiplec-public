@@ -47,6 +47,7 @@ from app.core.errors import capture_error
 from app.document_parsing.execution import dispatch_account_export
 from app.document_parsing.helpers import get_username_by_clerk_id
 from app.document_parsing.task_service import Task, TaskStatus, TaskType, task_manager
+from app.kernel import plugin_documents
 from app.kernel.retention import RETENTION_DAYS
 from app.notes.note_helpers import NOTE_EXTENSIONS
 from app.persistence.data_api import DataApiResponseTooLargeError
@@ -350,6 +351,8 @@ def _skipped_logical(logical: str) -> bool:
     parts = logical.split("/")
     if parts[0] == "exports":
         return True
+    if parts[0] == "plugin_documents" and ".artifacts" in parts[1:]:
+        return True
     if parts[0] == "tasks" and {".artifacts", ".regenerate", ".note_steps"}.intersection(parts[1:]):
         return True
     if parts[0] == "tasks" and parts[2:4] == ["slides_img", "previous_decks"]:
@@ -553,6 +556,7 @@ def build_export_archive(
     counts = {
         "account": 1,
         "notes": 0,
+        "plugin_document_files": 0,
         "files": 0,
         "chat_attachments": 0,
         **collected["row_counts"],
@@ -596,6 +600,13 @@ def build_export_archive(
                         on_chunk=on_chunk,
                     )
             report_progress("archiving_files", 88)
+            for path, content in plugin_documents.export_files(account.storage_owner_key, account.subject):
+                total_source_size += len(content.encode("utf-8"))
+                if total_source_size > MAX_EXPORT_SOURCE_BYTES:
+                    raise ExportTooLargeError(EXPORT_TOO_LARGE_MESSAGE)
+                archive.writestr(path, _scrub_text(content, secrets_to_scrub).encode("utf-8"))
+                counts["plugin_document_files"] += 1
+                report_progress("archiving_files", 88)
             for path, document in sorted(collected["documents"].items()):
                 encoded = json.dumps(
                     document,

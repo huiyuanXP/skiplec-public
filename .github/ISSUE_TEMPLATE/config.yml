@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Report a vulnerability
+  - name: Report a vulnerability · 报告安全漏洞
     url: https://github.com/huiyuanXP/skiplec-public/security/advisories/new
-    about: Share security issues privately with the maintainers.
+    about: Share security issues privately with the maintainers. 把安全问题私下告诉维护者。

@@ -1313,6 +1313,43 @@ class ArtifactHeadRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utc_now, nullable=False)
 
 
+class PluginDocumentRow(SQLModel, table=True):
+    """One user's index entry for a plugin artifact whose links determine inherited trash state."""
+
+    __tablename__ = "plugin_documents"
+    __table_args__ = (
+        UniqueConstraint("clerk_user_id", "kind", "key", name="uq_plugin_documents_user_kind_key"),
+    )
+
+    id: str = Field(default_factory=lambda: uuid4().hex, primary_key=True, sa_type=Text)
+    clerk_user_id: str = Field(sa_type=Text, foreign_key="auth_users.clerk_user_id", ondelete="CASCADE")
+    kind: str = Field(max_length=128)
+    key: str = Field(max_length=128)
+    name: str = Field(max_length=256)
+    created_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    )
+    updated_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    )
+    deleted_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), index=True))
+
+
+class PluginDocumentLinkRow(SQLModel, table=True):
+    """A link records its source point when a merge creates it so undo can remove it selectively."""
+
+    __tablename__ = "plugin_document_links"
+    __table_args__ = (
+        CheckConstraint("target_type IN ('note', 'point', 'course')", name="plugin_document_links_target_type_check"),
+        Index("ix_plugin_document_links_target", "target_type", "target_id"),
+    )
+
+    document_id: str = Field(primary_key=True, sa_type=Text, foreign_key="plugin_documents.id", ondelete="CASCADE")
+    target_type: str = Field(primary_key=True, max_length=16)
+    target_id: str = Field(primary_key=True, max_length=256)
+    merged_from: str | None = Field(default=None, max_length=256)
+
+
 class OpRecordRow(SQLModel, table=True):
     """One artifact write checkpoint: who wrote which artifact version for which operation group."""
 

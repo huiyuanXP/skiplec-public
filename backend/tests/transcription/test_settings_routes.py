@@ -96,6 +96,16 @@ def _delete_endpoint(clerk_user_id: str, endpoint_id: str) -> None:
             session.commit()
 
 
+def _put_settings(client, **fields):
+    """Save against the version just loaded, like a client page does."""
+    current = client.get("/api/stt/settings").json()["settings"]
+    payload = {
+        "base_updated_at": current["updated_at"] if current is not None else None,
+        **fields,
+    }
+    return client.put("/api/stt/settings", json=payload)
+
+
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
@@ -103,7 +113,14 @@ def _delete_endpoint(clerk_user_id: str, endpoint_id: str) -> None:
         (
             "put",
             "/api/stt/settings",
-            {"endpoint_id": "whisper", "model": "whisper-large-v3", "language": "", "chunk_seconds": None, "parallel": None},
+            {
+                "base_updated_at": None,
+                "endpoint_id": "whisper",
+                "model": "whisper-large-v3",
+                "language": "",
+                "chunk_seconds": None,
+                "parallel": None,
+            },
         ),
         ("post", "/api/stt/settings/test", {"endpoint_id": "whisper", "model": "whisper-large-v3", "language": ""}),
     ],
@@ -135,6 +152,7 @@ def test_put_saves_settings_and_get_reports_ready(local):
     response = client.put(
         "/api/stt/settings",
         json={
+            "base_updated_at": None,
             "endpoint_id": "whisper",
             "model": " whisper-large-v3 ",
             "language": "en",
@@ -152,10 +170,84 @@ def test_put_saves_settings_and_get_reports_ready(local):
         "timestamps": None,
     }
     assert response.status_code == 200, response.text
-    assert response.json() == {"settings": expected, "issue": None}
-    assert client.get("/api/stt/settings").json() == {"settings": expected, "issue": None}
+    body = response.json()
+    assert body["issue"] is None
+    saved = body["settings"]
+    assert saved["updated_at"].endswith("Z")
+    assert {key: value for key, value in saved.items() if key != "updated_at"} == expected
+    assert client.get("/api/stt/settings").json() == body
     stored = read_settings(clerk_user_id)
     assert stored is not None and stored.endpoint_id == "whisper" and stored.model == "whisper-large-v3"
+
+
+def _settings_payload(base_updated_at, **fields):
+    values = {
+        "endpoint_id": "whisper",
+        "model": "whisper-large-v3",
+        "language": "",
+        "chunk_seconds": None,
+        "parallel": None,
+    }
+    values.update(fields)
+    return {"base_updated_at": base_updated_at, **values}
+
+
+def test_stale_save_conflicts_and_after_reload_keeps_both_changes(local):
+    client, _, clerk_user_id = local
+    add_endpoint(clerk_user_id)
+    seeded = client.put("/api/stt/settings", json=_settings_payload(None, chunk_seconds=60, parallel=1))
+    assert seeded.status_code == 200, seeded.text
+    loaded = seeded.json()["settings"]
+
+    page_a = client.put(
+        "/api/stt/settings",
+        json=_settings_payload(loaded["updated_at"], language="en", chunk_seconds=60, parallel=1),
+    )
+    assert page_a.status_code == 200, page_a.text
+    assert page_a.json()["settings"]["language"] == "en"
+
+    page_b = client.put(
+        "/api/stt/settings",
+        json=_settings_payload(loaded["updated_at"], language="", chunk_seconds=60, parallel=4),
+    )
+    assert page_b.status_code == 409
+    current = client.get("/api/stt/settings").json()["settings"]
+    assert (current["language"], current["parallel"]) == ("en", 1)
+
+    page_b = client.put(
+        "/api/stt/settings",
+        json=_settings_payload(current["updated_at"], language=current["language"], chunk_seconds=60, parallel=4),
+    )
+    assert page_b.status_code == 200, page_b.text
+    final = client.get("/api/stt/settings").json()["settings"]
+    assert (final["language"], final["parallel"]) == ("en", 4)
+
+
+def test_two_first_saves_from_an_empty_page_keep_the_first(local):
+    client, _, clerk_user_id = local
+    add_endpoint(clerk_user_id)
+    assert client.get("/api/stt/settings").json()["settings"] is None
+
+    first = client.put("/api/stt/settings", json=_settings_payload(None, language="en"))
+    assert first.status_code == 200, first.text
+    second = client.put("/api/stt/settings", json=_settings_payload(None, language="fr"))
+    assert second.status_code == 409
+    assert client.get("/api/stt/settings").json()["settings"]["language"] == "en"
+
+
+def test_resending_an_applied_save_returns_200_with_the_same_version(local):
+    client, _, clerk_user_id = local
+    add_endpoint(clerk_user_id)
+    payload = _settings_payload(None, language="en", chunk_seconds=90, parallel=2)
+
+    first = client.put("/api/stt/settings", json=payload)
+    assert first.status_code == 200, first.text
+    updated_at = first.json()["settings"]["updated_at"]
+
+    resent = client.put("/api/stt/settings", json=payload)
+    assert resent.status_code == 200, resent.text
+    assert resent.json()["settings"]["updated_at"] == updated_at
+    assert client.get("/api/stt/settings").json()["settings"]["updated_at"] == updated_at
 
 
 def test_get_reports_a_missing_key_issue(local):
@@ -164,7 +256,14 @@ def test_get_reports_a_missing_key_issue(local):
 
     response = client.put(
         "/api/stt/settings",
-        json={"endpoint_id": "whisper", "model": "whisper-large-v3", "language": "", "chunk_seconds": None, "parallel": None},
+        json={
+            "base_updated_at": None,
+            "endpoint_id": "whisper",
+            "model": "whisper-large-v3",
+            "language": "",
+            "chunk_seconds": None,
+            "parallel": None,
+        },
     )
 
     assert response.status_code == 200
@@ -188,7 +287,12 @@ def test_get_reports_a_missing_key_issue(local):
 def test_put_rejects_invalid_settings_with_422(local, fields, detail):
     client, _, clerk_user_id = local
     add_endpoint(clerk_user_id)
-    payload = {"endpoint_id": "whisper", "model": "whisper-large-v3", "language": ""}
+    payload = {
+        "base_updated_at": None,
+        "endpoint_id": "whisper",
+        "model": "whisper-large-v3",
+        "language": "",
+    }
     payload.update(fields)
 
     response = client.put("/api/stt/settings", json=payload)
@@ -205,9 +309,13 @@ def test_put_rejects_another_users_endpoint(local):
     other_clerk = create_user(other)
     try:
         add_endpoint(other_clerk, endpoint_id="their-endpoint")
-        response = client.put(
-            "/api/stt/settings",
-            json={"endpoint_id": "their-endpoint", "model": "whisper-large-v3", "language": "", "chunk_seconds": None, "parallel": None},
+        response = _put_settings(
+            client,
+            endpoint_id="their-endpoint",
+            model="whisper-large-v3",
+            language="",
+            chunk_seconds=None,
+            parallel=None,
         )
     finally:
         _delete_endpoint(other_clerk, "their-endpoint")
@@ -259,10 +367,7 @@ def test_successful_connection_test_records_timestamps(
 ):
     client, _, clerk_user_id = local
     add_endpoint(clerk_user_id)
-    saved = client.put(
-        "/api/stt/settings",
-        json={"endpoint_id": "whisper", "model": "whisper-large-v3", "language": "en"},
-    )
+    saved = _put_settings(client, endpoint_id="whisper", model="whisper-large-v3", language="en")
     assert saved.status_code == 200
     gateway = Mock(return_value=result)
     monkeypatch.setattr(endpoint_stt_service, "gateway_transcribe_audio", gateway)
@@ -292,7 +397,7 @@ def test_successful_connection_test_records_timestamps(
 def test_empty_test_transcript_fails_without_recording_timestamps(local, monkeypatch):
     client, _, clerk_user_id = local
     add_endpoint(clerk_user_id)
-    assert client.put("/api/stt/settings", json={"endpoint_id": "whisper", "model": "whisper-large-v3"}).status_code == 200
+    assert _put_settings(client, endpoint_id="whisper", model="whisper-large-v3").status_code == 200
     monkeypatch.setattr(endpoint_stt_service, "gateway_transcribe_audio", Mock(return_value={"text": ""}))
     recorder = Mock()
     monkeypatch.setattr(endpoint_stt_service, "record_timestamps", recorder)
@@ -315,7 +420,7 @@ def test_empty_test_transcript_fails_without_recording_timestamps(local, monkeyp
 def test_test_connection_reports_key_failure_after_one_request(local, monkeypatch):
     client, _, clerk_user_id = local
     add_endpoint(clerk_user_id)
-    assert client.put("/api/stt/settings", json={"endpoint_id": "whisper", "model": "whisper-large-v3"}).status_code == 200
+    assert _put_settings(client, endpoint_id="whisper", model="whisper-large-v3").status_code == 200
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -341,7 +446,7 @@ def test_test_connection_reports_key_failure_after_one_request(local, monkeypatc
 def test_test_connection_reports_unreachable_after_one_request(local, monkeypatch):
     client, _, clerk_user_id = local
     add_endpoint(clerk_user_id)
-    assert client.put("/api/stt/settings", json={"endpoint_id": "whisper", "model": "whisper-large-v3"}).status_code == 200
+    assert _put_settings(client, endpoint_id="whisper", model="whisper-large-v3").status_code == 200
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -366,7 +471,7 @@ def test_test_connection_reports_unreachable_after_one_request(local, monkeypatc
 def test_test_connection_falls_back_to_text_format_once_per_level(local, monkeypatch):
     client, _, clerk_user_id = local
     add_endpoint(clerk_user_id)
-    assert client.put("/api/stt/settings", json={"endpoint_id": "whisper", "model": "whisper-large-v3"}).status_code == 200
+    assert _put_settings(client, endpoint_id="whisper", model="whisper-large-v3").status_code == 200
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -733,15 +838,13 @@ def test_recording_upload_snapshots_the_transcription_choice(recording_upload, l
     post, _calls, clerk_user_id = recording_upload
     client, _, _ = local
     add_endpoint(clerk_user_id)
-    saved = client.put(
-        "/api/stt/settings",
-        json={
-            "endpoint_id": "whisper",
-            "model": "whisper-large-v3",
-            "language": "en",
-            "chunk_seconds": 45,
-            "parallel": 2,
-        },
+    saved = _put_settings(
+        client,
+        endpoint_id="whisper",
+        model="whisper-large-v3",
+        language="en",
+        chunk_seconds=45,
+        parallel=2,
     )
     assert saved.status_code == 200
     dispatched: dict = {}
@@ -763,9 +866,13 @@ def test_recording_retry_refreshes_the_snapshot_and_rejects_when_not_ready(local
     client, username, clerk_user_id = local
     add_endpoint(clerk_user_id, endpoint_id="first", default_model="first-model")
     add_endpoint(clerk_user_id, endpoint_id="second", default_model="second-model")
-    assert client.put(
-        "/api/stt/settings",
-        json={"endpoint_id": "first", "model": "first-model", "language": "en", "chunk_seconds": 30, "parallel": 1},
+    assert _put_settings(
+        client,
+        endpoint_id="first",
+        model="first-model",
+        language="en",
+        chunk_seconds=30,
+        parallel=1,
     ).status_code == 200
     task = task_manager.create_task(
         task_type=TaskType.RECORDING,
@@ -796,9 +903,13 @@ def test_recording_retry_refreshes_the_snapshot_and_rejects_when_not_ready(local
     stored = task_manager.get_task(task.id)
     assert stored.result["workflow"]["recording"]["transcription"]["endpoint_id"] == "first"
 
-    assert client.put(
-        "/api/stt/settings",
-        json={"endpoint_id": "second", "model": "second-model", "language": "en", "chunk_seconds": 30, "parallel": 1},
+    assert _put_settings(
+        client,
+        endpoint_id="second",
+        model="second-model",
+        language="en",
+        chunk_seconds=30,
+        parallel=1,
     ).status_code == 200
     task_manager.update_task_status(task.id, TaskStatus.FAILED, error_message="boom")
     second = client.post(f"/api/file_parser/task/{task.id}/retry", data={"model": "unused"})
@@ -821,9 +932,13 @@ def test_recording_retry_refreshes_the_snapshot_and_rejects_when_not_ready(local
 def test_regenerate_records_the_transcription_snapshot_on_its_task(regenerate_client, monkeypatch):
     client, _folder, _username, clerk_user_id = regenerate_client
     add_endpoint(clerk_user_id)
-    assert client.put(
-        "/api/stt/settings",
-        json={"endpoint_id": "whisper", "model": "whisper-large-v3", "language": "en", "chunk_seconds": 30, "parallel": 1},
+    assert _put_settings(
+        client,
+        endpoint_id="whisper",
+        model="whisper-large-v3",
+        language="en",
+        chunk_seconds=30,
+        parallel=1,
     ).status_code == 200
     catalog = client.get("/api/file_parser/notes/regen-task/regenerate").json()
     captured: dict = {}

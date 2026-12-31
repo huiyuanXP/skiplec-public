@@ -104,6 +104,27 @@ def test_note_approval_and_rewind_preserve_agent_identity(agent, api):
     assert _note(user) == "old\n"
 
 
+def test_plugin_only_proposal_applies_as_the_plugin(agent, monkeypatch):
+    user = agent.user
+    store = get_artifact_store()
+    workspace = _workspace(user)
+    op = operations._registry["note.apply_edit"]
+    monkeypatch.setitem(operations._registry, "note.apply_edit", replace(op, plugin_only=True))
+    plugin = replace(agent, plugin_id="ghost")
+
+    pending = execute_operation("note.apply_edit", EDIT, plugin)
+    item = get_proposal(user, pending.proposal_id)
+    assert item.plugin_id == "ghost"
+    assert (item.writer_type, item.writer_id) == ("plugin", "ghost")
+    assert _note(user) == "old\n"
+
+    applied = apply_proposal(user, pending.proposal_id)
+    assert applied.status == "applied", applied.error
+    assert _note(user) == "new\n"
+    _, saved = store.list_workspace_checkpoints(workspace)
+    assert (saved.writer_type, saved.writer_id) == ("plugin", "ghost")
+
+
 @pytest.mark.parametrize("source", ["replace", "edit"])
 def test_rewind_requires_review_after_a_save(agent, source):
     user = agent.user

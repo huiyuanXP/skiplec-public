@@ -37,8 +37,13 @@ hosted_backend_calls="$({
 })"
 if ! grep -Fq -- 'buildx:skiplec-ci:backend-test --target test' <<<"$hosted_backend_calls" \
   || ! grep -Fq -- 'compose:up -d redis-test' <<<"$hosted_backend_calls" \
-  || ! grep -Fq -- 'jobs:backend backend_pytest backend_ruff backend_mypy backend_pip_check backend_worker_smoke' <<<"$hosted_backend_calls"; then
+  || ! grep -Fq -- 'jobs:backend backend_pytest backend_ruff backend_mypy backend_boundaries backend_pip_check backend_worker_smoke' <<<"$hosted_backend_calls"; then
   echo "expected hosted backend stage to build the cached test target and start redis before checks" >&2
+  exit 1
+fi
+backend_boundaries_source="$(declare -f backend_boundaries)"
+if ! grep -Fq -- 'lint-imports --no-cache' <<<"$backend_boundaries_source"; then
+  echo "expected backend CI to check the import boundaries without writing a cache" >&2
   exit 1
 fi
 backend_pip_check_source="$(declare -f backend_pip_check)"

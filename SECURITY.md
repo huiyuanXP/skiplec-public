@@ -1,5 +1,7 @@
 # Security policy
 
+English · [简体中文](SECURITY.zh-CN.md)
+
 Skiplec supports the latest released version of the single-user Docker edition.
 
 ## Report a vulnerability privately

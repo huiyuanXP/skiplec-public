@@ -60,17 +60,6 @@ function accountResponse({ path: pathname, method, request, url }) {
       deletion_purge_after: state.deletion.purge_after,
     })
   }
-  if (pathname === '/api/paper_reader/settings/translation-options' && (method === 'GET' || method === 'PUT')) {
-    return json({
-      translate_tables: true,
-      translate_mineru_non_translatable_text: true,
-      table_skip_word_threshold: 3,
-      force_translate_table_header_edges: true,
-    })
-  }
-  if (pathname === '/api/paper_reader/settings/mineru' && method === 'GET') {
-    return json({ api_token_configured: false, editable: true })
-  }
   if (pathname === '/api/account/export' && method === 'POST') {
     state.exportRequests += 1
     return json(

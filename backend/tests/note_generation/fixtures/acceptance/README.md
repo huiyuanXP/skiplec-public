@@ -1,9 +1,11 @@
-# 多臂老虎机引用验收样本
+# Multi-armed bandit citation acceptance fixture
 
-本目录的自制讲义描述和生成笔记按[仓库许可证](../../../../../LICENSE)分发。
+English · [简体中文](README.zh-CN.md)
 
-- `slides.json` 是自制多臂老虎机讲义的 14 页解析描述，顺序和页码用于核对笔记引用。
-- `deepseek-zh.md` 由 deepseek-v4.1-flash 根据这份讲义分章生成中文笔记。
-- `qwen-en.md` 由 qwen3.8:27b 根据同一讲义分章生成英文笔记。
+The authored lecture descriptions and generated notes in this directory ship under the [repository license](../../../../../LICENSE).
 
-两份笔记各保留 12 个引用标记。[笔记验收测试](../../test_note_validator.py)直接读取固定文本，核对原文引用，再打乱引用顺序或将引用集中移至文末，验证两种错误都能被识别。
+- `slides.json` is the parsed description of the authored 14-page multi-armed bandit lecture; its order and page numbers verify note citations.
+- `deepseek-zh.md` is the Chinese note generated chapter by chapter by deepseek-v4.1-flash from this lecture.
+- `qwen-en.md` is the English note generated chapter by chapter by qwen3.8:27b from the same lecture.
+
+Both notes keep 12 citation markers each. The [note acceptance test](../../test_note_validator.py) reads the fixed text directly, checks citations against the source, then shuffles the citation order or moves all citations to the end, verifying that both errors are detected.

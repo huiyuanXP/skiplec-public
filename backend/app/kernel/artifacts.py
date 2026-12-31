@@ -67,6 +67,7 @@ __all__ = [
     "ArtifactSchemaError",
     "ArtifactStoreError",
     "BytesArtifact",
+    "FileArtifactError",
     "OpContext",
     "OpRecord",
     "PreparedArtifact",
@@ -111,6 +112,10 @@ ARTIFACTS_DIR = ".artifacts"
 
 class ArtifactError(RuntimeError):
     """Base error for artifact operations."""
+
+
+class FileArtifactError(ArtifactError):
+    """A user's artifact file kept outside the store could not be read, written or deleted."""
 
 
 class ArtifactWriteForbidden(ArtifactError):
@@ -631,6 +636,7 @@ class ArtifactStore(Protocol):
 
 
 _Transaction = SqlTransaction | DataApiTransaction
+_WriteGuard = Callable[[_Transaction], None]
 
 
 def _value_set(transaction: _Transaction) -> str:
@@ -856,6 +862,7 @@ class BaseArtifactStore:
         run_id: str | None = None,
         group_id: str | None = None,
         created_at: datetime | None = None,
+        guard: _WriteGuard | None = None,
     ) -> Artifact:
         _validate_status(status)
         op = resolve_op_context(
@@ -904,7 +911,7 @@ class BaseArtifactStore:
             )
             content_value = self._candidate_content(content) if kind in STRUCTURED_JSON_KINDS else content
             prepared = self._accept_prepared(workspace, [prepared], [content_value])[0]
-            return self._write_prepared_batch(workspace, [prepared], op=op)[0]
+            return self._write_prepared_batch(workspace, [prepared], op=op, guard=guard)[0]
         except Exception:
             self._try_release_content(workspace, [rel_path])
             raise
@@ -1393,6 +1400,7 @@ class BaseArtifactStore:
         prepared: Sequence[PreparedArtifact],
         *,
         op: OpContext | None = None,
+        guard: _WriteGuard | None = None,
     ) -> list[Artifact]:
         raise NotImplementedError
 
@@ -1705,6 +1713,7 @@ class SqlArtifactStore(BaseArtifactStore):
         prepared: Sequence[PreparedArtifact],
         *,
         op: OpContext | None = None,
+        guard: _WriteGuard | None = None,
     ) -> list[Artifact]:
         items = list(prepared)
         if not items:
@@ -1723,7 +1732,10 @@ class SqlArtifactStore(BaseArtifactStore):
                         text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:lock_key AS TEXT), 0))"),
                         {"lock_key": _workspace_lock_key(workspace)},
                     )
-                _check_reused_content(SqlTransaction(session), workspace, items)
+                transaction = SqlTransaction(session)
+                _check_reused_content(transaction, workspace, items)
+                if guard is not None:
+                    guard(transaction)
                 now = _now()
                 existing: dict[tuple[str, str], int] = {}
                 for pair in dict.fromkeys((item.kind, item.key) for item in items):
@@ -2552,11 +2564,16 @@ def delete_artifact_workspaces(workspaces: Sequence[str]) -> int:
     return get_artifact_store().delete_workspaces(workspaces)
 
 
-def _delete_artifact_kind_files(workspace: str, kind: str) -> None:
-    """Strictly delete the structured content directory of one artifact kind."""
+def _delete_artifact_kind_files(workspace: str, kind: str, key: str | None = None) -> None:
+    """Strictly delete the structured content directory of one kind or key."""
     from app.shared.storage_utils import use_object_storage
 
     dir_path = os.path.join(workspace_root(workspace), ARTIFACTS_DIR, "structured", _safe_segment(kind))
+    if key is not None:
+        segment = _safe_segment(key)
+        if segment == ".":
+            raise ArtifactStoreError("Artifact key must identify a directory within its kind")
+        dir_path = os.path.join(dir_path, segment)
     if use_object_storage():
         key_prefix = UniversalFileHandler._get_s3_key_from_path(dir_path)
         if key_prefix:
@@ -2567,37 +2584,38 @@ def _delete_artifact_kind_files(workspace: str, kind: str) -> None:
             except Exception as exc:
                 raise ArtifactStoreError(f"Could not list artifact content for {kind}") from exc
             for entry in entries:
-                key = str(entry.get("name") or "")
-                if not key.startswith(prefix):
+                object_key = str(entry.get("name") or "")
+                if not object_key.startswith(prefix):
                     continue
-                if not storage.delete_file(key, missing_ok=True):
-                    raise ArtifactStoreError(f"Could not delete artifact content {key}")
+                if not storage.delete_file(object_key, missing_ok=True):
+                    raise ArtifactStoreError(f"Could not delete artifact content {object_key}")
     try:
         shutil.rmtree(dir_path)
     except FileNotFoundError:
         pass
 
 
-def purge_artifact_kind(workspace: str, kind: str) -> None:
-    """Permanently delete every version of one artifact kind in a workspace.
+def purge_artifact_kind(workspace: str, kind: str, key: str | None = None) -> None:
+    """Permanently delete every version of one kind or key in a workspace.
 
-    Files go first so a failure leaves the index rows in place for a retry; the rows, heads and
-    op records of that kind follow, while other kinds in the workspace stay untouched.
+    Files go first so a failure leaves the index rows in place for a retry.
     """
     require_unrestricted_write()
-    _delete_artifact_kind_files(workspace, kind)
+    _delete_artifact_kind_files(workspace, kind, key)
     store = get_artifact_store()
-    artifacts = store.list_artifacts([workspace])
+    artifacts = store.list_artifacts([workspace]) if key is None else store.history(workspace, kind, key)
     artifact_ids = sorted({artifact.id for artifact in artifacts if artifact.kind == kind})
     if artifact_ids:
         store.delete_artifacts(workspace, artifact_ids)
         store.clean_lineage_references(workspace, set(artifact_ids))
     record_ids = [
-        record.id for record in store.list_op_records([workspace]) if record.artifact_kind == kind
+        record.id
+        for record in store.list_op_records([workspace])
+        if record.artifact_kind == kind and (key is None or record.artifact_key == key)
     ]
     if record_ids:
         store.delete_op_records(record_ids)
-    if not store.list_artifacts([workspace]):
+    if key is None and not store.list_artifacts([workspace]):
         store.delete_workspaces([workspace])
 
 

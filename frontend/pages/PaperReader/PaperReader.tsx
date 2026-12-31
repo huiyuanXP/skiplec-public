@@ -82,6 +82,7 @@ import {
   isPaperReaderTranslationRunShared,
   listPaperReaderTranslationRunDocumentIds,
   readPaperReaderTranslationRun,
+  subscribePaperReaderBlockQueues,
   subscribePaperReaderTranslationRun,
   waitForPaperReaderTranslationRunLock,
   writePaperReaderTranslationRun,
@@ -93,6 +94,8 @@ import {
   hasPaperReaderTranslationRun,
   holdPaperReaderTranslationRun,
   isHeldPaperReaderTranslationRun,
+  isPaperReaderBlockQueueActiveElsewhere,
+  stopAllPaperReaderTranslation,
   stopPaperReaderTranslationRun,
   subscribePaperReaderTranslationRunHost,
   updateHeldPaperReaderTranslationRunSource,
@@ -586,6 +589,8 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     loadPaperReaderTranslationSettings,
   )
   const [isTranslating, setIsTranslating] = useState(false)
+  const [isTranslatingBlocks, setIsTranslatingBlocks] = useState(false)
+  const [isTranslatingBlocksElsewhere, setIsTranslatingBlocksElsewhere] = useState(false)
   // The shared run record of the paper on screen, whether this page dispatches it or follows another page.
   const [observedTranslationRun, setObservedTranslationRun] = useState<PaperReaderTranslationRun | null>(null)
   // The paper whose saved translations are being read before a full-text run starts.
@@ -594,6 +599,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     isTranslating ||
     (preparingDocumentId !== null && preparingDocumentId === selectedDocumentId) ||
     observedTranslationRun !== null
+  const canStopTranslation = isFullTextRunning || isTranslatingBlocks || isTranslatingBlocksElsewhere
   const [failedTranslationBlocks, setFailedTranslationBlocks] = useState<Record<string, PaperReaderTranslationError>>(
     {},
   )
@@ -779,6 +785,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
       setBlockTranslations(snapshot.translations)
       blockTranslationsRef.current = snapshot.translations
       setIsTranslating(snapshot.isTranslating)
+      setIsTranslatingBlocks(snapshot.isTranslatingBlocks)
       setBusyTranslationBlockIds(snapshot.busyBlockIds)
       setFailedTranslationBlocks(snapshot.blockFailures)
       setTranslationError(snapshot.error)
@@ -1320,6 +1327,8 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     setBlockTranslations(cachedTranslations)
     blockTranslationsRef.current = cachedTranslations
     setIsTranslating(false)
+    setIsTranslatingBlocks(false)
+    setIsTranslatingBlocksElsewhere(paperId ? isPaperReaderBlockQueueActiveElsewhere(paperId) : false)
     setObservedTranslationRun(paperId ? currentTranslationRun(paperId) : null)
     if (!previousPreparing || previousPreparing.documentId !== paperId) {
       setPreparingDocumentId(null)
@@ -2217,21 +2226,31 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     }
   }, [])
 
-  // A stop, finish or model change on another page reaches this paper's state; a missing record rereads the stored translations.
+  // Stops, finishes, retries and model changes on another page reach this paper's state.
   useEffect(() => {
     const documentId = selectedDocumentId
     if (!documentId) return
     const unsubscribeHost = subscribePaperReaderTranslationRunHost(documentId, (run) => {
       handleTranslationRunHostChange(documentId, run)
     })
+    const unsubscribeBlockQueues = subscribePaperReaderBlockQueues(() => {
+      setIsTranslatingBlocksElsewhere(isPaperReaderBlockQueueActiveElsewhere(documentId))
+    })
     const unsubscribeStorage = subscribePaperReaderTranslationRun(documentId, (run) => {
       handleTranslationRunHostChange(documentId, run)
-      if (run) return
       const document = selectedDocumentRef.current
-      if (document?.id === documentId) void refreshPaperTranslations(document).catch(() => undefined)
+      if (document?.id !== documentId) return
+      if (run) {
+        // A retry on another page can resolve a local failure before the full-text run ends.
+        if (!hasPaperReaderTranslationRun(documentId)) return
+        const { blockFailures } = paperReaderTranslationRunner.getSnapshot(documentId)
+        if (Object.keys(blockFailures).every((blockId) => run.failures[blockId])) return
+      }
+      void refreshPaperTranslations(document).catch(() => undefined)
     })
     return () => {
       unsubscribeHost()
+      unsubscribeBlockQueues()
       unsubscribeStorage()
     }
   }, [handleTranslationRunHostChange, selectedDocumentId, refreshPaperTranslations])
@@ -2424,7 +2443,11 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
       waiting.controller.abort()
       waitingTranslationRunsRef.current.delete(documentId)
     }
-    stopPaperReaderTranslationRun(documentId)
+    stopAllPaperReaderTranslation(documentId)
+    // Storage events reach only the other pages.
+    if (selectedDocumentRef.current?.id === documentId) {
+      setIsTranslatingBlocksElsewhere(isPaperReaderBlockQueueActiveElsewhere(documentId))
+    }
   }, [])
 
   const handleDeleteTranslations = async () => {
@@ -2564,6 +2587,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
         model: source.model,
         provider: source.provider,
         priorityBlockIds,
+        failures: source.failures,
         mayDispatch: shared
           ? () => readPaperReaderTranslationRun(documentId)?.runId === run.runId
           : () => isHeldPaperReaderTranslationRun(documentId, run.runId),
@@ -2586,9 +2610,6 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     const document = selectedDocumentRef.current
     if (!document) return
     cancelTranslationRun(document.id)
-    if (paperReaderTranslationRunner.getSnapshot(document.id).isTranslating) {
-      paperReaderTranslationRunner.stop(document.id)
-    }
     if (selectedDocumentRef.current?.id === document.id) {
       setObservedTranslationRun(currentTranslationRun(document.id))
     }
@@ -3678,6 +3699,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
             showFullTextCommand,
             canStartTranslation: !translateDisabled,
             running: isFullTextRunning,
+            canStop: canStopTranslation,
             complete: isTranslationComplete,
             partial: isTranslationPartial,
             translatedCount: translatedBlockCount,

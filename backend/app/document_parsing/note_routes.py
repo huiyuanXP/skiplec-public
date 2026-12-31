@@ -1027,9 +1027,10 @@ def regenerate_note_chapter(
 
     Returns 409 when the note has no ``note_parts/outline.json`` (generated in single mode), 422 when
     ``headings`` is not a JSON array of strings, 404 when the heading matches no chapter, and 503
-    when the note lock is busy. SSE events: ``start`` (``chapter_id``, ``title``, ``max_chars``),
-    ``chapter_text``, ``chapter_done``, ``done`` (``chapter_id``, ``title``, ``markdown``), ``error``
-    (``message``); see ``streaming.regenerate_chapter_stream_sse``.
+    when the note lock is busy. Headers ``X-Task-Id``, ``X-Task-Folder`` and ``X-Chapter-Id`` identify
+    the rewrite, note and chapter. The stream creates the note step on first iteration and emits
+    ``start`` (``task_id``, ``chapter_id``, ``title``, ``max_chars``), ``chapter_text``, ``chapter_done``
+    and ``done`` (``chapter_id``, ``title``, ``markdown``) or ``error`` (``message``).
     """
     resolved_folder = resolve_task_folder_or_raise(current_user.username, task_folder)
     try:
@@ -1041,7 +1042,8 @@ def regenerate_note_chapter(
             "individually. Regenerate the whole note instead.",
         ) from exc
     parsed_headings = _parse_chapter_headings(headings)
-    current_note = _read_current_note(current_user.username, os.path.basename(resolved_folder))
+    short_id = os.path.basename(resolved_folder)
+    current_note = _read_current_note(current_user.username, short_id)
     try:
         chapter = resolve_chapter(
             outline,
@@ -1064,9 +1066,7 @@ def regenerate_note_chapter(
         provider = next(
             (
                 saved_source
-                for saved_model, saved_source in saved_writer_selections(
-                    os.path.basename(resolved_folder), current_user.clerk_user_id
-                )
+                for saved_model, saved_source in saved_writer_selections(short_id, current_user.clerk_user_id)
                 if saved_model == model and agent_provider_id(saved_source) is None
             ),
             "",
@@ -1078,10 +1078,12 @@ def regenerate_note_chapter(
     check_negative_balance(current_user.clerk_user_id)
     logger.info(f"Chapter {chapter.id} regeneration requested for folder: {resolved_folder}, model: {model}")
 
+    task_id = str(uuid.uuid4())
     cancelled = threading.Event()
     return SyncStreamingResponse(
         regenerate_chapter_stream_sse(
             task_folder=resolved_folder,
+            task_id=task_id,
             outline=outline,
             chapter=chapter,
             model=model,
@@ -1091,7 +1093,13 @@ def regenerate_note_chapter(
             cancelled=cancelled,
         ),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Chapter-Id": str(chapter.id)},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Task-Id": task_id,
+            "X-Task-Folder": short_id,
+            "X-Chapter-Id": str(chapter.id),
+        },
         on_disconnect=cancelled.set,
     )
 

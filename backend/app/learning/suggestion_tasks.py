@@ -13,7 +13,6 @@ from datetime import timedelta
 from typing import Any, Literal
 
 from app.auth.dependencies import CurrentUser
-from app.cheatsheet.sources import UserNoteSource
 from app.core.config import settings
 from app.core.errors import capture_error
 from app.document_parsing.execution import dispatch_term_extraction
@@ -24,6 +23,7 @@ from app.document_parsing.helpers import (
 )
 from app.document_parsing.run_liveness import settle_lost_run
 from app.document_parsing.task_service import Task, TaskStatus, TaskType, task_manager
+from app.kernel.note_source import UserNoteSource
 from app.learning import knowledge_backend
 from app.learning.suggestions import MAX_WAITING_SUGGESTIONS, NoteScan, SuggestionState
 from app.learning.term_extraction import new_chunks, split_blocks

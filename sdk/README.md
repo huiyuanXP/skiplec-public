@@ -1,28 +1,30 @@
 # sdk
 
-TypeScript 和 Python 客户端共用[内核 Operation 注册表](../backend/app/kernel/README.md#operation)的契约。两端都用 `call(name, input)` 调用，按名称推断输入和返回类型。客户端通过 `POST /api/operations/{name}` 使用当前会话身份。个人令牌和 Run 令牌用于 [Skiplec MCP server](../backend/app/mcp_server/README.md) 的 `/api/mcp` 入口。
+English · [简体中文](README.zh-CN.md)
 
-[TypeScript 客户端](ts/client/LICENSE)和 [Python 客户端](python/LICENSE)随包附带[项目许可证](../LICENSE)（`LicenseRef-MITNC-1.1-CommonsClause`）。`ui-slots` 和 `ui-renderer` 沿用 DeepSeek Harness 的 [MIT 许可证](ts/LICENSE)。
+The TypeScript and Python clients share the contract of the [kernel operation registry](../backend/app/kernel/README.md#operation). Both clients use `call(name, input)` and infer the input and return types from the name. Clients use the current session identity through `POST /api/operations/{name}`. Personal tokens and run tokens are used for the `/api/mcp` entry point of the [Skiplec MCP server](../backend/app/mcp_server/README.md).
 
-## 重新生成
+The [TypeScript client](ts/client/LICENSE) and [Python client](python/LICENSE) ship with the [project license](../LICENSE) (`LicenseRef-MITNC-1.1-CommonsClause`). `ui-slots` and `ui-renderer` keep the DeepSeek Harness [MIT license](ts/LICENSE).
 
-在仓库根目录安装好 Node 依赖并启动 Docker 后，运行 `pnpm sdk:generate`。[生成脚本](../scripts/generate-sdk.sh) 在 `backend-test` 容器中从注册表导出契约并生成 Python 代码，再用 vite-node 从同一契约生成 TypeScript 代码。输入采用校验 schema，带默认值的字段可以省略。输出采用序列化 schema，包含服务端返回的默认值。
+## Regeneration
 
-| 目录或文件 | 生成内容 | 手写内容 |
+With Node dependencies installed at the repository root and Docker running, run `pnpm sdk:generate`. The [generation script](../scripts/generate-sdk.sh) exports the contract from the registry and generates the Python code in the `backend-test` container, then generates the TypeScript code from the same contract with vite-node. Inputs use the validation schema, and fields with defaults can be omitted. Outputs use the serialization schema and include the defaults the server returns.
+
+| Directory or file | Generated content | Handwritten content |
 | --- | --- | --- |
-| `sdk/operations.json` | Operation 目录、输入 schema 与两端共用的类型定义 | 声明维护在后端各领域模块，导出逻辑在 [export_sdk.py](../backend/scripts/export_sdk.py) |
-| `sdk/ts/client/src/` | `operations.gen.ts` 提供类型与后台任务集合，`definitions.gen.ts` 提供名称、说明和工具参数 schema | `client.ts` 负责请求和错误处理，`index.ts` 统一导出。仓库内别名为 `@skiplec/client` |
-| `sdk/python/skiplec_sdk/` | `operations_gen.py` 提供 TypedDict、后台任务集合与 `call` 重载 | `client.py` 负责请求和错误处理，`__init__.py` 导出 `OperationClient` 和 `OperationError` |
+| `sdk/operations.json` | Operation catalog, input schemas and type definitions shared by both clients | Declarations live in the backend domain modules; export logic is in [export_sdk.py](../backend/scripts/export_sdk.py) |
+| `sdk/ts/client/src/` | `operations.gen.ts` provides types and the background job set; `definitions.gen.ts` provides names, descriptions and tool argument schemas | `client.ts` handles requests and errors; `index.ts` re-exports. The in-repo alias is `@skiplec/client` |
+| `sdk/python/skiplec_sdk/` | `operations_gen.py` provides TypedDicts, the background job set and `call` overloads | `client.py` handles requests and errors; `__init__.py` exports `OperationClient` and `OperationError` |
 
-改动声明或生成器后重新生成，将表中四份生成文件的改动一起提交。[测试地图](../docs/testing.md#ci-ladder)说明 CI 如何检查生成物。
+After changing declarations or the generator, regenerate and commit the changes to all four generated files in the table together. The [test map](../docs/testing.md#ci-ladder) explains how CI checks the generated output.
 
-## 调用示例
+## Examples
 
-在仓库根目录运行以下示例，查询[本地模式](../docs/local-mode.md)下当前账户的知识点总数。示例使用默认地址 `http://localhost:8088`。调用方提供 HTTP transport，负责服务地址、认证和超时。
+Run the following examples from the repository root to query the current account's knowledge point total in [local mode](../docs/local-mode.md). The examples use the default address `http://localhost:8088`. The caller provides the HTTP transport, which handles the service address, authentication and timeouts.
 
 ### TypeScript
 
-Node.js 22.18+ 可直接加载仓库里的 TypeScript 源码。客户端把 `/operations/{name}` 和请求选项交给 transport，调用方补上 `/api` 并返回原始 `Response`。需要中止时给 `call` 传第三个参数 `{ signal }`。
+Node.js 22.18+ can load the TypeScript sources in the repository directly. The client passes `/operations/{name}` and the request options to the transport; the caller adds `/api` and returns the raw `Response`. To abort a call, pass `{ signal }` as the third argument to `call`.
 
 ```bash
 node --input-type=module <<'JS'
@@ -36,7 +38,7 @@ JS
 
 ### Python
 
-Python 3.12+ 使用同步 `httpx.Client`。客户端默认在 `base_url` 后加 `/api`，可用 `OperationClient(http, api_root="/custom")` 指定其他前缀。
+Python 3.12+ uses the synchronous `httpx.Client`. The client appends `/api` to `base_url` by default; use `OperationClient(http, api_root="/custom")` to set another prefix.
 
 ```bash
 PYTHONPATH=sdk/python uv run --no-project --python 3.12 --with 'httpx>=0.27' python - <<'PYTHON'
@@ -49,33 +51,32 @@ with httpx.Client(base_url="http://localhost:8088") as http:
 PYTHON
 ```
 
-## 后台任务与错误
+## Background jobs and errors
 
-对 `mode=job` 的 Operation，两个客户端都会把调用转换成 `job.start`，请求体为 `{"operation": name, "input": input}`。例如调用 `note.enrich` 后立即得到 `JobHandle`（`job_id`、`status`）。用 `job_id` 调用 `job.get` 查询进度和结果，或调用 `job.cancel` 取消。
+For an operation with `mode=job`, both clients turn the call into `job.start` with the request body `{"operation": name, "input": input}`. For example, calling `note.enrich` returns a `JobHandle` (`job_id`, `status`) immediately. Call `job.get` with the `job_id` to query progress and the result, or `job.cancel` to cancel.
 
-客户端收到 HTTP 错误响应后抛出 `OperationError`。transport 自身抛出的异常原样传递，包括网络超时和浏览器 [authFetch](../frontend/services/README.md) 抛出的 `ApiError`。
+When the client receives an HTTP error response, it throws `OperationError`. Exceptions thrown by the transport itself pass through unchanged, including network timeouts and the `ApiError` thrown by the browser's [authFetch](../frontend/services/README.md).
 
-| 字段 | 含义 |
+| Field | Meaning |
 | --- | --- |
-| `operation` | 调用时的名称，后台任务也保留原名 |
-| `code`、`status` | 服务端错误码与 HTTP 状态码 |
-| `detail`、`details` | 原始说明（字符串或结构化内容）与可选的附加信息，例如输入校验的字段错误 |
-| TypeScript `retryAfter`、Python `retry_after` | 可选的重试提示字符串，取响应体 `retry_after` 或响应头 `Retry-After` |
+| `operation` | The name used in the call; background jobs also keep the original name |
+| `code`, `status` | The server error code and HTTP status code |
+| `detail`, `details` | The original message (a string or structured content) and optional extra information, such as field errors from input validation |
+| TypeScript `retryAfter`, Python `retry_after` | Optional retry hint string, taken from the response body `retry_after` or the `Retry-After` response header |
 
-常见错误有 `invalid_input`（400 或 422）、`forbidden`（403）、`unknown_operation` 或 `not_found`（404）、`conflict`（409）与 `unavailable`（503）。响应缺少标准错误结构时，客户端将 502、503、504 归为 `unavailable`，其余归为 `failed`。完整的 HTTP 契约见[内核文档](../backend/app/kernel/README.md#http-调用)。
+Common errors are `invalid_input` (400 or 422), `forbidden` (403), `unknown_operation` or `not_found` (404), `conflict` (409) and `unavailable` (503). When a response lacks the standard error structure, the client maps 502, 503 and 504 to `unavailable` and all other statuses to `failed`. See the [kernel documentation](../backend/app/kernel/README.md#http-calls) for the full HTTP contract.
 
-## sdk/ts 槽位与渲染
+## sdk/ts slots and rendering
 
-SDK 已把 DeepSeek Harness（`deepseek-ai/deepseek-harness`，MIT）的两套客户端基础搬入：
+The SDK includes two client foundations from DeepSeek Harness (`deepseek-ai/deepseek-harness`, MIT):
 
-- `sdk/ts/ui-slots/` ← 上游 `packages/client/ui-slots`（0.3.0-rc.4）：槽位类型与纯核心注册（single/list/keyed/chain/hoc，root/session 作用域）。
-- `sdk/ts/ui-renderer/` ← 上游 `packages/client/ui-renderer`（0.3.0-rc.4）：React 槽位渲染。
+- `sdk/ts/ui-slots/` ← upstream `packages/client/ui-slots` (0.3.0-rc.4): slot types and the pure core registry (single/list/keyed/chain/hoc, root/session scopes).
+- `sdk/ts/ui-renderer/` ← upstream `packages/client/ui-renderer` (0.3.0-rc.4): React slot rendering.
 
-两份源码取自 commit `9e7a0955611d0ce6ad198b8b750cbb90ee1d120b`（2026-12-18 克隆的 `master`）。每个目录保留上游 `LICENSE` 与 `SOURCE.md`（来源链接、commit 与本地适配）；`sdk/ts/LICENSE` 是上游根 LICENSE。前端通过 `vite.config.ts` 与 `tsconfig.json` 的别名 `@deepseek-ai/dsh-client-ui-slots/client`、`@deepseek-ai/dsh-client-ui-renderer` 引用源码，不发布 npm 包。
+Both source trees come from commit `9e7a0955611d0ce6ad198b8b750cbb90ee1d120b` (`master` cloned on 2026-12-18). Each directory keeps the upstream `LICENSE` and `SOURCE.md` (source links, commit and local adaptations); `sdk/ts/LICENSE` is the upstream root LICENSE. The frontend imports the sources through the `@deepseek-ai/dsh-client-ui-slots/client` and `@deepseek-ai/dsh-client-ui-renderer` aliases in `vite.config.ts` and `tsconfig.json`, and publishes no npm packages.
 
-本地适配：
+Local adaptations:
 
-- `@deepseek-ai/dsh-client-store` 的类型契约复制为 `sdk/ts/ui-slots/src/client/store-contract.ts`；ui-slots 只引用其类型。
-- ui-renderer 对 `@deepseek-ai/dsh-package-manifest` 与 `@deepseek-ai/dsh-client-modules/client` 的类型引用收敛到 `src/client/styles/module-types.ts`；`src/client/index.ts` 在 Cordis `Context` 上声明最小 `modules` 服务。
-- 未复制上游测试与构建配置。`@deepseek-ai/cordis` 4.2.1 与 `use-sync-external-store` 1.6.0 固定在仓库根 `package.json`。
-
+- The type contract of `@deepseek-ai/dsh-client-store` is copied to `sdk/ts/ui-slots/src/client/store-contract.ts`; ui-slots references it for types only.
+- The ui-renderer type references to `@deepseek-ai/dsh-package-manifest` and `@deepseek-ai/dsh-client-modules/client` are consolidated in `src/client/styles/module-types.ts`; `src/client/index.ts` declares a minimal `modules` service on the Cordis `Context`.
+- Upstream tests and build configuration stay in the upstream repository. `@deepseek-ai/cordis` 4.2.1 and `use-sync-external-store` 1.6.0 are pinned in the repository root `package.json`.

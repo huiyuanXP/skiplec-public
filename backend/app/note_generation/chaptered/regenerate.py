@@ -275,6 +275,7 @@ def regenerate_chapter(
     *,
     language: str = "中文",
     clerk_user_id: str = "",
+    task_id: str | None = None,
     provider: str | None = None,
     retry_wait: float = 2.0,
     on_event: EventSink | None = None,
@@ -321,7 +322,7 @@ def regenerate_chapter(
         effort=effort,
         endpoint=provider,
         clerk_user_id=clerk_user_id,
-        task_id=None,
+        task_id=task_id,
         retry_wait=retry_wait,
         should_stop=should_cancel or (lambda: False),
     )

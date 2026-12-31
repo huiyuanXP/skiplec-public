@@ -1,8 +1,4 @@
-"""The notes a cheat sheet is written from: one note, or every Markdown note of a course.
-
-Reads go through the notes module's storage helpers under the caller's own namespace, so a
-task id that belongs to someone else, or a note in the trash, resolves to nothing.
-"""
+"""Read one user's note and course text for knowledge maps, learning and cheat sheets."""
 
 from __future__ import annotations
 

@@ -1,5 +1,7 @@
 # Contributing to Skiplec
 
+English · [简体中文](CONTRIBUTING.zh-CN.md)
+
 ## Open an issue
 
 Search [existing issues](https://github.com/huiyuanXP/skiplec-public/issues) first. Use the [bug report or feature request form](https://github.com/huiyuanXP/skiplec-public/issues/new/choose). For bugs, include a minimal example and remove keys, personal data and private course material from logs and screenshots. For features, describe the task you want to complete and your current workaround.
@@ -35,9 +37,15 @@ Run the relevant checks before editing to establish a baseline. After editing, r
 
 ## Submit a pull request
 
-Keep each pull request focused on one change. Link the issue if there is one, explain the user impact, and include steps to verify the result. Add regression tests for changed behavior, update the relevant documentation and include screenshots for visible UI changes. List the commands you ran, their results and any checks you skipped.
+Keep each pull request focused on one change. Link the issue if there is one, explain the user impact, and include steps to verify the result. Add regression tests for changed behavior, update the relevant documentation ([one language is enough](#documentation-languages)) and include screenshots for visible UI changes. List the commands you ran, their results and any checks you skipped.
 
 Read the terms below and include the exact agreement sentence at the end of this file in your pull request description.
+
+## Documentation languages
+
+Public documents come in pairs: `X.md` is English and `X.zh-CN.md` is Chinese. You can write in either language and change only that version. A maintainer updates the other one before the change is published. On pull requests, `scripts/check_docs.py` lists the differences between the two versions as warnings, so they do not fail CI. When you run the check locally, set `DOCS_LANGUAGE_MISMATCH=warn` to get the same result.
+
+If you update both versions, use the terms in the [glossary](CONTEXT.md).
 
 ## What happens to your pull request
 

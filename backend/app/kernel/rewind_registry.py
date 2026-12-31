@@ -11,6 +11,7 @@ RewindApplyHook = Callable[[str, Artifact], None]
 RewindLockFactory = Callable[[str], AbstractContextManager[None]]
 
 _HOOKS: dict[str, RewindApplyHook] = {}
+_PREFIX_HOOKS: dict[str, RewindApplyHook] = {}
 _LOCKS: dict[str, RewindLockFactory] = {}
 
 
@@ -28,8 +29,14 @@ def register_rewind_hook(
         _LOCKS.pop(kind, None)
 
 
+def register_rewind_prefix(prefix: str, hook: RewindApplyHook) -> None:
+    _PREFIX_HOOKS[prefix] = hook
+
+
 def rewind_hook_for(kind: str) -> RewindApplyHook | None:
-    return _HOOKS.get(kind)
+    if kind in _HOOKS:
+        return _HOOKS[kind]
+    return next((hook for prefix, hook in _PREFIX_HOOKS.items() if kind.startswith(prefix)), None)
 
 
 def rewind_lock_for(kind: str) -> RewindLockFactory | None:
@@ -37,12 +44,12 @@ def rewind_lock_for(kind: str) -> RewindLockFactory | None:
 
 
 def is_rewindable_kind(kind: str) -> bool:
-    return kind in _HOOKS
+    return rewind_hook_for(kind) is not None
 
 
 def apply_rewind_hooks(workspace: str, artifacts: Sequence[Artifact]) -> None:
     """Apply every written artifact head to its projection after the index commit."""
     for artifact in artifacts:
-        hook = _HOOKS.get(artifact.kind)
+        hook = rewind_hook_for(artifact.kind)
         if hook is not None:
             hook(workspace, artifact)

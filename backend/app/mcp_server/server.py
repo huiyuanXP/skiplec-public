@@ -43,6 +43,8 @@ def _tools(caller: ops.OperationCaller) -> types.ListToolsResult:
         read = op["side_effect"] == "read"
         if not caller.allows(op["scope"]) or (caller.write_tier == "read" and not read):
             continue
+        if op["plugin_only"] and not caller.plugin_id:
+            continue
         if op["mode"] == "job" and not caller.allows(ops._registry["job.start"].scope):
             continue
         proposal = caller.write_tier == "propose" and not read

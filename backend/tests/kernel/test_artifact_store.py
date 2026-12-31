@@ -464,6 +464,32 @@ def test_batch_write_allocates_versions_and_statuses(store, task_workspace):
     ]
 
 
+def test_guard_failure_rolls_back_version_content_and_guard_writes(store, task_workspace):
+    folder, workspace = task_workspace
+    key = (workspace, "note.final", "note")
+    original = store.put_text(*key, "original")
+    content_dir = Path(folder) / ".artifacts" / "structured" / "note.final" / "note"
+    before = sorted(content_dir.iterdir())
+    probe = f"guard-{uuid.uuid4().hex}"
+
+    def reject(transaction):
+        transaction.execute(
+            "INSERT INTO op_records (id, workspace, artifact_id, artifact_kind, artifact_key, "
+            "version_after, writer_type, writer_id, group_id, created_at) "
+            "VALUES (:id, :workspace, 'artifact', 'note.final', 'note', 9, 'user', 'alice', 'guard', CURRENT_TIMESTAMP)",
+            {"id": probe, "workspace": workspace},
+        )
+        raise ArtifactStoreError("guard rejected")
+
+    with pytest.raises(ArtifactStoreError, match="guard rejected"):
+        store.put_text(*key, "rejected", guard=reject)
+
+    assert store.history(*key) == [original]
+    assert store.head(*key) == original
+    assert sorted(content_dir.iterdir()) == before
+    assert probe not in {record.id for record in store.list_op_records([workspace])}
+
+
 def test_reference_artifacts_point_at_original_files_without_copying(store, task_workspace):
     from app.kernel.artifacts import ReferenceArtifact
 
@@ -854,6 +880,38 @@ def test_purge_artifact_kind_removes_only_that_kind(store, task_workspace):
         assert store.read_bytes(kept) == kept_bytes
         assert kept_path.read_bytes() == kept_bytes
         assert (Path(folder) / ".artifacts" / "structured" / "note.final").is_dir()
+    finally:
+        store.delete_workspaces([workspace])
+
+
+def test_purge_artifact_kind_with_key_keeps_other_keys_of_the_kind(store, task_workspace):
+    folder, workspace = task_workspace
+    first = store.put_json(workspace, "note.outline", "first", {"title": "one"})
+    store.put_json(workspace, "note.outline", "first", {"title": "two"})
+    store.put_json(workspace, "note.outline", "second", {"title": "three"})
+    kept = store.put_json(workspace, "note.outline", "second", {"title": "four"})
+    structured = Path(folder) / ".artifacts" / "structured" / "note.outline"
+    assert (Path(folder) / first.content_ref["path"]).is_file()
+    assert (Path(folder) / kept.content_ref["path"]).is_file()
+
+    try:
+        purge_artifact_kind(workspace, "note.outline", "first")
+
+        assert store.history(workspace, "note.outline", "first") == []
+        assert store.head(workspace, "note.outline", "first") is None
+        assert not (structured / "first").exists()
+        assert [(item.version, item.status) for item in store.history(workspace, "note.outline", "second")] == [
+            (1, "superseded"),
+            (2, "accepted"),
+        ]
+        assert store.head(workspace, "note.outline", "second") == kept
+        assert store.read_json(kept) == {"title": "four"}
+        assert (Path(folder) / kept.content_ref["path"]).is_file()
+        assert (structured / "second").is_dir()
+        assert [(record.artifact_key, record.version_after) for record in store.list_op_records([workspace])] == [
+            ("second", 1),
+            ("second", 2),
+        ]
     finally:
         store.delete_workspaces([workspace])
 

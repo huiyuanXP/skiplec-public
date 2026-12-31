@@ -1,15 +1,17 @@
 # agents/chat
 
-[Vibe Study](../vibeStudy/README.md) 在浏览器里使用这里的 pi Agent 运行讲解和分支。Chat 面板的回合由[服务端](../../../backend/app/chat/README.md#聊天路由)执行，订阅、停止与恢复见 [ChatInterface](../../components/README.md#chatinterface)。
+English · [简体中文](README.zh-CN.md)
 
-## 文件与调用
+[Vibe Study](../vibeStudy/README.md) uses the pi agent here in the browser to run explanations and branches. Turns in the Chat panel run on the [server](../../../backend/app/chat/README.md#chat-routes); see [ChatInterface](../../components/README.md#chatinterface) for subscribing, stopping and resuming.
 
-- `runChatAgent.ts` 的 `runPiChatAgent(request, onChunk, signal, options)` 使用 [agents/core](../../../agents/README.md) 的 Agent、工具注册表、步骤映射和上下文预算。`request` 携带提问、模型、Endpoint 与当前文档范围，`runVibeAgent.ts` 提供系统提示、工具名、用途、插件和 12 次模型调用上限。单次工具结果上限 20,000 字符，总上下文上限 360,000 字符。
-- `prompt.ts` 提供 Vibe 提示所需的阅读位置、文档工具使用与引用规则。`chatToolNames(scope)` 为论文启用文档、页图和页文字，笔记另有视频帧与转写。
-- `documentTools.ts` 用 `createOperationTool` 和 [Operation 客户端](../../services/api/operations.ts) 调用[文档读取工具](../../../backend/app/chat/README.md#文档读取)。文档截断时提供 `next_offset` 续读提示，图像通过 image 内容块进入模型，步骤只保留图像数量。
-- `proxyStream.ts` 的 `streamProxyWhenReady` 经 `/chat/pi` 调用模型，数据库恢复期间由 `retryWhileDatabaseResumes` 重试。`outputPurpose` 按 [outputLimits.ts](../outputLimits.ts) 选择讲解或分支上限，推理策略为 `minimal`。网关按 `vibe_study` 与 `vibe-study` 记录用量。
-- `subscribeAgentSteps` 将文本与步骤交给 `onChunk`，最终事件带正文、结束原因与用量。取消信号触发 `agent.abort()`。代理状态码映射为 `ApiError`，模型调用次数超限由 `TURN_LIMIT_MESSAGE` 标识。
+## Files and calls
 
-## 验证
+- `runPiChatAgent(request, onChunk, signal, options)` in `runChatAgent.ts` uses the agent, tool registry, step mapping and context budget from [agents/core](../../../agents/README.md). `request` carries the question, model, endpoint and current document scope; `runVibeAgent.ts` supplies the system prompt, tool names, purpose, plugin and a limit of 12 model calls. A single tool result is capped at 20,000 characters, and the total context is capped at 360,000 characters.
+- `prompt.ts` supplies the reading position, document tool use and citation rules the Vibe prompt needs. `chatToolNames(scope)` enables documents, page images and page text for papers; notes also have video frames and transcripts.
+- `documentTools.ts` uses `createOperationTool` and the [Operation client](../../services/api/operations.ts) to call the [document reading tools](../../../backend/app/chat/README.md#document-reading). When a document is truncated it gives the `next_offset` continuation hint; images enter the model as image content blocks, and steps keep only the image count.
+- `streamProxyWhenReady` in `proxyStream.ts` calls the model through `/chat/pi`, and `retryWhileDatabaseResumes` retries while the database resumes. `outputPurpose` picks the explain or branch limit from [outputLimits.ts](../outputLimits.ts), and the reasoning strategy is `minimal`. The gateway records usage under `vibe_study` and `vibe-study`.
+- `subscribeAgentSteps` passes text and steps to `onChunk`; the final event carries the text, stop reason and usage. The abort signal triggers `agent.abort()`. Proxy status codes map to `ApiError`, and exceeding the model-call limit is marked by `TURN_LIMIT_MESSAGE`.
 
-运行 `scripts/heavy.sh npx vitest run frontend/agents frontend/components/VibeStudy`。测试覆盖真实 pi 工具调用、文档绑定、图像、流式步骤、错误、截断、用量、取消与数据库恢复。
+## Verification
+
+Run `scripts/heavy.sh npx vitest run frontend/agents frontend/components/VibeStudy`. The tests cover real pi tool calls, document binding, images, streaming steps, errors, truncation, usage, cancellation and database resumption.

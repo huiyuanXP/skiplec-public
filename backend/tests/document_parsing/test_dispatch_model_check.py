@@ -8,11 +8,11 @@ import pytest
 from sqlmodel import Session
 
 from app.auth.dependencies import CurrentUser, get_current_user
-from app.cheatsheet.sources import NoteText
 from app.core.db import engine
 from app.core.db_models import TaskJob
 from app.document_parsing import note_routes, streaming
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+from app.kernel.note_source import NoteText
 from app.learning.chapters import note_chapters
 from app.learning.progress_merge import note_digest
 from app.llm import agent_provider_registry

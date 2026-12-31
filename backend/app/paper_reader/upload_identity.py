@@ -17,12 +17,12 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from app.document_parsing.unfinished_folders import PAPER_READER_SIDECAR_FILES
+from app.kernel.artifacts import FileArtifactError
 from app.notes.trash_store import _transaction, get_trash_store
 from app.shared import storage_utils
 from app.shared.document_ownership import invalidate_paper_document_ids, paper_document_ids
 from app.shared.path_helper import StorageReadError, UniversalFileHandler, get_app_path
 from app.shared.user_paths import task_storage_prefixes
-from app.vibe_study.artifacts import ArtifactError
 
 from .placement_operations import resolve_upload_placement
 from .storage_service import (
@@ -163,7 +163,7 @@ def _purge_trashed_paper(username: str, clerk_user_id: str, document_id: str) ->
         if not get_trash_store().claim_item(clerk_user_id, "paper", document_id):
             return
         purge_paper(username, clerk_user_id, document_id)
-    except ArtifactError as exc:
+    except FileArtifactError as exc:
         raise StorageReadError("Could not clear the paper; try again later") from exc
 
 

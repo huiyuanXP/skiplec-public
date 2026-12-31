@@ -63,22 +63,6 @@ export default async function modelPicker({ page, context, open, api }) {
       return { json: modelCatalogFor(endpoints) }
     }
     if (method === 'GET' && path === '/api/settings/model-defaults') return defaults
-    if (method === 'GET' && path === '/api/account/deletion') {
-      return { json: { scheduled: false, requested_at: null, purge_after: null, days_left: null } }
-    }
-    if (method === 'GET' && path === '/api/paper_reader/settings/mineru') {
-      return { json: { api_token_configured: false, editable: true } }
-    }
-    if (method === 'GET' && path === '/api/paper_reader/settings/translation-options') {
-      return {
-        json: {
-          translate_tables: true,
-          translate_mineru_non_translatable_text: true,
-          table_skip_word_threshold: 3,
-          force_translate_table_header_edges: true,
-        },
-      }
-    }
     if (method === 'POST' && path === '/api/config/endpoints') {
       const body = request.postDataJSON()
       const existing = endpoints.find((item) => item.endpoint_id === body.endpoint_id)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.gateway import agent_server
 from app.gateway.errors import InsufficientBalanceError
 from app.kernel import recipe_runner
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
@@ -61,6 +62,44 @@ def test_regenerate_chapter_resolves_the_endpoint_before_the_agent_starts(tmp_pa
         with pytest.raises(EndpointNotConfiguredError, match="Custom is not configured"):
             regenerate_chapter(folder, outline, outline.chapters[1], "claude-opus-5-5", clerk_user_id="clerk_test")
     assert agent.calls == []
+
+
+def _agent_call_task_id(env: dict[str, str]) -> str | None:
+    server = agent_server._get_server()
+    with server.bindings_lock:
+        return server.bindings[env["GATEWAY_API_KEY"]].attribution.task_id
+
+
+def test_regenerate_chapter_attributes_model_calls_to_the_given_task(tmp_path):
+    folder = _chaptered_task(tmp_path)
+    outline = load_outline(folder)
+    agent = StreamingFakeAgent({"Graphs": ["## Graphs\n\nnew graphs"]})
+    attributed: list[str | None] = []
+
+    def stream(payload, on_event, **kwargs):
+        attributed.append(_agent_call_task_id(kwargs["env"]))
+        if "edit_block" in payload.get("tools", []):
+            return {
+                "final_text": "done",
+                "steps": [],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "tool_context": payload["tool_context"],
+            }
+        return agent.stream(payload, on_event, **kwargs)
+
+    with patch.object(recipe_runner, "run_agent_stream", stream):
+        result = regenerate_chapter(
+            folder,
+            outline,
+            outline.chapters[1],
+            "claude-opus-5-5",
+            clerk_user_id="clerk_test",
+            language="English",
+            task_id="t",
+        )
+
+    assert result.markdown.startswith("## Graphs\n\nnew graphs")
+    assert attributed and set(attributed) == {"t"}
 
 
 def _outline_of(*titles: str) -> Outline:

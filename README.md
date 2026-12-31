@@ -54,7 +54,7 @@ You and your AI assistant follow the same rules.
 
 Skiplec listens on `127.0.0.1` by default. **There is no login.** Anyone who can open the app can read, edit or delete all your data and use your saved model API keys. Require login at the proxy or restrict access to a trusted network first.
 
-For a reverse proxy, tunnel or LAN hostname, forward requests to the local web port. Add the [address you use in the browser](docs/local-mode.md#从其他地址访问) to `deploy/.env` and rerun the startup command. Separate multiple addresses with spaces.
+For a reverse proxy, tunnel or LAN hostname, forward requests to the local web port. Add the [address you use in the browser](docs/local-mode.md#accessing-from-other-addresses) to `deploy/.env` and rerun the startup command. Separate multiple addresses with spaces.
 
 ```dotenv
 SKIPLEC_ALLOWED_ORIGINS=https://notes.example.com http://nas.local:8088
@@ -75,7 +75,7 @@ For your first PDF slide deck, you only need one model that can read images.
 | Required · Vision model | Reads slides and writes notes | [OpenRouter API key](https://openrouter.ai/settings/keys), another OpenAI-compatible provider’s key or a local [Ollama](https://ollama.com/) model | **Settings → Models → Endpoint** |
 | Optional · MinerU token | Parses research papers | [MinerU token page](https://mineru.net/apiManage/token) | Under **Settings → Models → PDF parsing (MinerU)**, paste the token and click **Save MinerU token** |
 | Optional · Transcription | Converts recordings without subtitles into text | Reuse your OpenRouter key or get one from a transcription provider | Under **Settings → Models → Transcription**, select a connection and model, then click **Save and test** |
-| Optional · External agent | Delegates tasks such as outlining to a local CLI | Sign in to Claude Code or Codex on the host | [Start the daemon](docs/local-mode.md#外部-agent-provider宿主机-daemon) with Node.js 22.18+ and enable the provider under **Settings → Models → Agent Providers** |
+| Optional · External agent | Delegates tasks such as outlining to a local CLI | Sign in to Claude Code or Codex on the host | [Start the daemon](docs/local-mode.md#external-agent-providers-host-daemon) with Node.js 22.18+ and enable the provider under **Settings → Models → Agent Providers** |
 
 In **Endpoint**, select OpenRouter and enter your **API Key**. For another provider, choose **New** and fill in **Display name**, **Base URL** and **API Key**. For an unauthenticated Ollama server, use `http://host.docker.internal:11434/v1` and enter `ollama` as a placeholder key.
 
@@ -142,7 +142,7 @@ If a restore is interrupted while replacing data, Skiplec refuses to start or ba
 
 ## Development and contributions
 
-Read the [contribution guide](CONTRIBUTING.md) for setup, checks and pull requests. The [code tour](docs/code-tour.md) shows where the code lives and how the parts fit together. The [roadmap](ROADMAP.md) lists what we are working on and where help is welcome. The [documentation index](docs/README.md) and the module READMEs it links to are in Chinese.
+Read the [contribution guide](CONTRIBUTING.md) for setup, checks and pull requests. The [code tour](docs/code-tour.md) shows where the code lives and how the parts fit together. The [roadmap](ROADMAP.md) lists what we are working on and where help is welcome. Start from the [documentation index](docs/README.md) to find the README of each module.
 
 ## License
 

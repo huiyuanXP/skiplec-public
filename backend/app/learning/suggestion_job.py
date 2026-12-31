@@ -16,12 +16,12 @@ from typing import Any
 from uuid import uuid4
 
 from app.auth.dependencies import CurrentUser, account_role
-from app.cheatsheet.sources import NoteText
 from app.core.errors import capture_error
 from app.document_parsing.helpers import get_username_by_clerk_id
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.gateway.billing import observe_usage
 from app.gateway.errors import GatewayError
+from app.kernel.note_source import NoteText
 from app.learning import encyclopedia, knowledge_backend
 from app.learning.model_call import ModelChoice, ModelReplyError, call_model
 from app.learning.point_names import merge_aliases

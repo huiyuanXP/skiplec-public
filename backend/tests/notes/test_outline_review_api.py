@@ -1161,9 +1161,11 @@ class TestStreamConfigurationErrors:
         task = task_manager.get_task(task_id)
         assert task.status == TaskStatus.FAILED and task.error_message.startswith("OpenRouter is not configured.")
 
-    def test_chapter_regeneration_stream_reports_the_provider_configuration_message(self, monkeypatch):
+    def test_chapter_regeneration_stream_reports_the_provider_configuration_message(self, monkeypatch, created):
         monkeypatch.setattr(endpoints.settings, "APP_MODE", "local")
         outline = Outline.model_validate(_outline().model_dump())
+        task_id = "chapter-config-error"
+        created.append(task_id)
 
         events = [
             json.loads(chunk[6:])
@@ -1175,6 +1177,7 @@ class TestStreamConfigurationErrors:
                 language="English",
                 provider="",
                 clerk_user_id=UNIFIED_TEST_USER_CLERK_ID,
+                task_id=task_id,
             )
             if chunk.startswith("data: ")
         ]

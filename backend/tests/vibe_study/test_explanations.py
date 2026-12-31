@@ -9,9 +9,10 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from app.kernel.artifacts import FileArtifactError
 from app.main import app
 from app.notes.trash_store import get_trash_store
-from app.vibe_study.artifacts import ArtifactError, VibeArtifacts
+from app.vibe_study.artifacts import VibeArtifacts
 
 PREFIX = "/api/vibe-study/notes"
 NOTE = "# Memory\n\nThe TLB caches address translations.\n"
@@ -423,7 +424,7 @@ def test_a_failed_save_keeps_the_stored_explanation(learner, monkeypatch):
     client.put(path, json=draw_body(summary="Stored take."))
 
     def fail(self, task_id, document):
-        raise ArtifactError("storage down")
+        raise FileArtifactError("storage down")
 
     monkeypatch.setattr(VibeArtifacts, "write_explanation", fail)
     failed = client.put(path, json=draw_body(summary="Lost take."))
@@ -444,7 +445,7 @@ def test_a_failed_save_after_delete_keeps_the_deleted_explanation_in_the_trash(l
     assert len(deleted_ids) == 1
 
     def fail(self, task_id, document):
-        raise ArtifactError("storage down")
+        raise FileArtifactError("storage down")
 
     monkeypatch.setattr(VibeArtifacts, "write_explanation", fail)
     failed = client.put(path, json=draw_body(summary="Lost take."))

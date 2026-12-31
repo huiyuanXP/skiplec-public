@@ -50,24 +50,6 @@ async function checkNarrow(page, expanded, checkpoint) {
 }
 
 export default async function settingsCollapse({ page, api, checkpoint }) {
-  api(({ method, path }) => {
-    if (method !== 'GET') return
-    if (path === '/api/account/deletion') {
-      return { json: { scheduled: false, requested_at: null, purge_after: null, days_left: null } }
-    }
-    if (path === '/api/paper_reader/settings/mineru') return { json: { api_token_configured: false, editable: true } }
-    if (path === '/api/paper_reader/settings/translation-options') {
-      return {
-        json: {
-          translate_tables: true,
-          translate_mineru_non_translatable_text: true,
-          table_skip_word_threshold: 3,
-          force_translate_table_header_edges: true,
-        },
-      }
-    }
-  })
-
   await page.goto(models)
   const toggles = titles.map((name) => page.getByRole('heading', { name, exact: true }).getByRole('button'))
   const [endpoint, defaults, profiles, , transcription, mineru] = toggles

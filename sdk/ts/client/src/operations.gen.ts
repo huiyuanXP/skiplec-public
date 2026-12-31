@@ -267,6 +267,34 @@ export interface Operations {
     input: UpdatePaperFolderRequest
     output: PaperFolderResponse
   }
+  'plugin_document.delete': {
+    input: DocumentId
+    output: PluginDocumentDeleted
+  }
+  'plugin_document.export': {
+    input: ExportPluginDocument
+    output: PluginDocumentExport
+  }
+  'plugin_document.get': {
+    input: GetPluginDocument
+    output: PluginDocumentContent
+  }
+  'plugin_document.history': {
+    input: PluginDocumentHistory
+    output: PluginDocumentVersions
+  }
+  'plugin_document.list': {
+    input: ListPluginDocuments
+    output: PluginDocumentList
+  }
+  'plugin_document.put': {
+    input: PutPluginDocument
+    output: PluginDocumentSummary
+  }
+  'plugin_document.rewind': {
+    input: RewindPluginDocument
+    output: PluginDocumentSummary
+  }
   'progress.get': {
     input: GetProgress
     output: NoteProgressResponse
@@ -1319,6 +1347,97 @@ export interface UpdatePaperFolderRequest {
   name?: string | null
   is_collapsed?: boolean | null
 }
+export interface DocumentId {
+  document_id: string
+}
+export interface PluginDocumentDeleted {
+  success: boolean
+}
+export interface ExportPluginDocument {
+  document_id: string
+  format?: 'markdown' | 'json'
+}
+export interface PluginDocumentExport {
+  file_name: string
+  media_type: string
+  content: string
+}
+export interface GetPluginDocument {
+  document_id: string
+  version?: number | null
+}
+export interface PluginDocumentContent {
+  id: string
+  plugin_id: string
+  collection: string
+  key: string
+  title: string
+  links: string[]
+  version: number
+  size: number
+  created_at: string
+  updated_at: string
+  markdown: string
+  data: unknown
+}
+export interface PluginDocumentHistory {
+  limit?: number
+  offset?: number
+  document_id: string
+}
+export interface PluginDocumentVersions {
+  versions: PluginDocumentVersion[]
+  has_more: boolean
+}
+export interface PluginDocumentVersion {
+  version: number
+  title: string
+  size: number
+  created_at: string
+  status: string
+}
+export interface ListPluginDocuments {
+  limit?: number
+  offset?: number
+  collection?: string | null
+  key?: string | null
+  link?: string | null
+}
+export interface PluginDocumentList {
+  documents: PluginDocumentSummary[]
+  total: number
+}
+export interface PluginDocumentSummary {
+  id: string
+  plugin_id: string
+  collection: string
+  key: string
+  title: string
+  links: string[]
+  version: number
+  size: number
+  created_at: string
+  updated_at: string
+}
+export interface PutPluginDocument {
+  collection: string
+  key: string
+  title: string
+  markdown: string
+  data?: {
+    [k: string]: unknown
+  }
+  /**
+   * @maxItems 50
+   */
+  links: string[]
+  base_version: number
+}
+export interface RewindPluginDocument {
+  document_id: string
+  version: number
+  base_version: number
+}
 export interface GetProgress {
   task_id: string
 }
@@ -1403,6 +1522,7 @@ export interface Proposal {
   writer_id: string | null
   writer_label: string | null
   created_at: string
+  plugin_id: string | null
   target_title: string | null
   notice: ('term_exists' | 'term_in_trash') | null
   decided_at: string | null
