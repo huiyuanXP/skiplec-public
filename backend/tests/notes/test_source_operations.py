@@ -31,22 +31,22 @@ def test_list_matches_materials_route(harness):
 
 
 @pytest.mark.parametrize(
-    ("body", "omitted"),
+    ("body", "content"),
     [
-        pytest.param("你好".encode(), False, id="utf8"),
-        pytest.param("你好".encode("gbk"), True, id="gbk"),
-        pytest.param(b"x" * (2 * 1024 * 1024 + 1), True, id="over_limit"),
+        pytest.param("你好".encode(), "你好", id="utf8"),
+        pytest.param("你好".encode("gbk"), "你好", id="gbk"),
+        pytest.param(b"x" * (2 * 1024 * 1024 + 1), None, id="over_limit"),
     ],
 )
-def test_read_subtitle(harness, body, omitted):
+def test_read_subtitle(harness, body, content):
     harness.put_note(harness.alice, "lecture")
     harness.put_file(harness.alice, "lecture", "captions.srt", body)
     (material,) = harness.materials(harness.alice, "lecture")
     result = _read(harness.alice, "lecture", material["id"])
     assert result.material.model_dump() == material
     assert result.size == len(body)
-    assert result.content_omitted is omitted
-    assert result.content == (None if omitted else body.decode())
+    assert result.content_omitted is (content is None)
+    assert result.content == content
 
 
 def test_read_pdf_returns_downloadable_path_and_workspace(harness):
@@ -87,12 +87,12 @@ def test_read_hides_inaccessible_materials(harness, case):
 def test_read_handles_disappearing_subtitle(harness, monkeypatch):
     harness.seed_recording_note(harness.alice)
     subtitle = next(m for m in harness.materials(harness.alice, "recording") if m["role"] == "subtitle")
-    original = UniversalFileHandler.read_current_file
+    original = UniversalFileHandler.read_bytes
 
     def missing_subtitle(path, **kwargs):
         return None if path.endswith("lecture.srt") else original(path, **kwargs)
 
-    monkeypatch.setattr(UniversalFileHandler, "read_current_file", missing_subtitle)
+    monkeypatch.setattr(UniversalFileHandler, "read_bytes", missing_subtitle)
     with pytest.raises(OperationError) as error:
         _read(harness.alice, "recording", subtitle["id"])
     assert error.value.status_code == 404

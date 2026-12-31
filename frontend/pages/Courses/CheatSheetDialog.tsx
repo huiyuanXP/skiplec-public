@@ -12,8 +12,8 @@ import { describeApiError } from '../../lib/describeApiError'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { DefaultModelNotice } from '../../components/DefaultModelNotice'
 import { UserModelSelector } from '../../components/UserModelSelector'
-import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { endpointIssue } from '../../lib/endpointState'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { modelBlock } from '../../lib/modelCatalog'
 import { useMissingDefaults, usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { apiService, type Course } from '../../services/api'
 import { prepareCheatSheetMarkdown } from './cheatSheetMarkdown'
@@ -63,7 +63,9 @@ export function CheatSheetDialog({ course, onClose }: CheatSheetDialogProps): JS
   const [actionError, setActionError] = useState<string | null>(null)
   const notifyTrash = useTrashUndo(reload)
   const modelSelection = usePurposeModelSelection('cheatsheet')
-  const modelIssue = endpointIssue(useEndpointConfig(), modelSelection.provider)
+  const { sources, status: catalogStatus } = useModelCatalog()
+  const modelReady = catalogStatus === 'ready' && Boolean(modelSelection.model && modelSelection.provider) &&
+    modelBlock(sources, 'cheatsheet', modelSelection.provider, modelSelection.model) === null
   const loadingModel = useMissingDefaults() === 'loading' && !modelSelection.model
   const markdown = useMemo(() => (current ? prepareCheatSheetMarkdown(current.markdown) : ''), [current])
   const title = `${t('Cheat sheet')}: ${course.name}`
@@ -140,20 +142,13 @@ export function CheatSheetDialog({ course, onClose }: CheatSheetDialogProps): JS
               selectedModel={modelSelection.model}
               selectedProvider={modelSelection.provider || undefined}
               onModelSelect={modelSelection.select}
-              onModelSelectAuto={modelSelection.selectAuto}
             />
           </div>
           <button
             type="button"
             className={controlPrimaryButton}
-            disabled={generating || loadingModel || !!modelIssue}
-            onClick={() =>
-              void generate(
-                modelSelection.model
-                  ? { model: modelSelection.model, ...(modelSelection.provider ? { provider: modelSelection.provider } : {}) }
-                  : undefined,
-              )
-            }
+            disabled={generating || loadingModel || !modelReady}
+            onClick={() => void generate({ model: modelSelection.model, provider: modelSelection.provider })}
           >
             {generating ? t('Generating cheat sheet...') : t('Generate cheat sheet')}
           </button>

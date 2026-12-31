@@ -83,6 +83,7 @@ const hoisted = vi.hoisted(() => {
     scrollCalls: Array<{ pageNumber: number }> = []
     setDocumentLog: unknown[] = []
     cachedPageViews: FakePageView[] = []
+    _pagesCapability: ReturnType<typeof Promise.withResolvers<unknown>> = Promise.withResolvers()
     #currentScale = 1
     #currentScaleValue = 'auto'
 
@@ -118,9 +119,23 @@ const hoisted = vi.hoisted(() => {
 
     setDocument(document: unknown) {
       this.setDocumentLog.push(document)
+      // PDFViewer 4 resets its pages promise when the document changes and observes
+      // only the capability created for the document it is showing.
+      if (this.pdfDocument) this._pagesCapability = Promise.withResolvers()
       this.pdfDocument = document
       if (document) {
         this.pagesCount = (document as { numPages: number }).numPages
+        this._pagesCapability.promise.then(
+          () => undefined,
+          () => undefined,
+        )
+        const firstPage = (document as { getPage(page: number): Promise<unknown> }).getPage(1)
+        Promise.all([firstPage]).then(
+          () => undefined,
+          (reason: unknown) => {
+            this._pagesCapability.reject(reason)
+          },
+        )
       } else {
         this.pagesCount = 0
         this.viewer.textContent = ''
@@ -1165,6 +1180,24 @@ describe('usePdfViewer', () => {
     expect(viewer.setDocumentLog).toContain(null)
     expect(viewer.linkService.documentLog).toContain(null)
     expect(entry.task.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('observes the reset pages promise when the first-page read rejects after unmount', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const result = renderViewer({ pdfUrl: '/a.pdf', jumpRequest: null, mineruPages: [] })
+      const firstPage = Promise.withResolvers<unknown>()
+      await resolveTask(0, { numPages: 4, getPage: vi.fn(() => firstPage.promise) })
+
+      result.unmount()
+      firstPage.reject(new Error('Transport destroyed'))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 
   it('ignores a document that resolves after StrictMode cleanup', async () => {

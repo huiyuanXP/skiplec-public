@@ -1,0 +1,220 @@
+"""Unified model catalog: source ordering, availability codes, capability blocks and checks."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from sqlmodel import Session, select
+
+from app.core.config import settings
+from app.core.db import engine
+from app.core.db_models import (
+    AgentProfileRow,
+    AgentProviderSettingsRow,
+    LLMProviderConfig,
+    PurposeDefaultRow,
+)
+from app.llm import agent_provider_registry, url_security
+from app.llm.daemon_client import AgentProviderError
+from app.llm.model_catalog import load_model_catalog
+from tests.conftest import UNIFIED_TEST_USER_CLERK_ID
+
+pytestmark = pytest.mark.usefixtures("self_hosted_edition")
+
+_USER_IDS = (UNIFIED_TEST_USER_CLERK_ID, settings.LOCAL_USER_CLERK_ID)
+
+
+def _clear_user_rows() -> None:
+    with Session(engine) as session:
+        for model in (
+            PurposeDefaultRow,
+            AgentProfileRow,
+            AgentProviderSettingsRow,
+            LLMProviderConfig,
+        ):
+            for row in session.exec(select(model).where(model.clerk_user_id.in_(_USER_IDS))):
+                session.delete(row)
+        session.commit()
+
+
+@pytest.fixture(autouse=True)
+def clean_catalog_rows():
+    _clear_user_rows()
+    yield
+    _clear_user_rows()
+
+
+@pytest.fixture(autouse=True)
+def local_url_policy(monkeypatch):
+    monkeypatch.setattr(url_security, "settings", SimpleNamespace(is_local_mode=True))
+
+
+@pytest.fixture(autouse=True)
+def no_daemon_catalog(monkeypatch):
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: [])
+
+
+def _create_endpoint(
+    client,
+    endpoint_id,
+    *,
+    models=("m1",),
+    api_key="sk-secret-abcd1234",
+    enabled=True,
+):
+    created = client.post(
+        "/api/config/endpoints",
+        json={
+            "endpoint_id": endpoint_id,
+            "display_name": endpoint_id.title(),
+            "driver": "openai_chat",
+            "base_url": "https://api.example.com/v1",
+            "models_url": "",
+            "api_key": api_key,
+            "default_model": models[0],
+            "model_ids": list(models),
+            "is_active": False,
+        },
+    )
+    assert created.status_code == 200, created.text
+    if not enabled:
+        disabled = client.post(
+            f"/api/config/endpoints/{endpoint_id}/enabled", json={"enabled": False}
+        )
+        assert disabled.status_code == 200, disabled.text
+    return created.json()
+
+
+def _catalog(client) -> dict:
+    response = client.get("/api/settings/model-catalog")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _source(catalog: dict, source: str) -> dict:
+    return next(item for item in catalog["sources"] if item["source"] == source)
+
+
+def _claude_catalog(*, model="claude-opus-5-6"):
+    return [
+        {
+            "id": "claude",
+            "label": "Claude Code",
+            "extends": "claude",
+            "models": [
+                {
+                    "id": model,
+                    "label": "Opus",
+                    "thinking_options": [{"id": "high", "label": "High"}],
+                }
+            ],
+            "modes": [],
+            "thinking_options": [{"id": "low", "label": "Low"}],
+            "status": {"available": True, "code": "", "reason": ""},
+            "capabilities": {"images": True, "structured_output": "native", "streaming": True},
+        }
+    ]
+
+
+def test_same_model_on_two_endpoints_stays_separate_and_default_endpoint_comes_first(
+    unified_authenticated_client,
+):
+    client = unified_authenticated_client
+    _create_endpoint(client, "first", models=("shared",))
+    _create_endpoint(client, "second", models=("shared",))
+    activated = client.post("/api/config/endpoints/second/activate")
+    assert activated.status_code == 200, activated.text
+
+    catalog = _catalog(client)
+
+    assert catalog["sources"][0]["source"] == "second"
+    assert catalog["sources"][0]["is_default"] is True
+    endpoint_sources = [
+        source for source in catalog["sources"] if source["kind"] == "endpoint"
+    ]
+    assert [source["source"] for source in endpoint_sources[:2]] == ["second", "first"]
+    for source in endpoint_sources[:2]:
+        assert [model["id"] for model in source["models"]] == ["shared"]
+
+
+def test_unreachable_daemon_keeps_builtin_agent_provider_with_its_reason(
+    unified_authenticated_client, monkeypatch
+):
+    reason = "The Skiplec daemon is not running at /tmp/skiplec.sock."
+
+    def offline():
+        raise AgentProviderError("provider_unavailable", reason)
+
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", offline)
+
+    source = _source(_catalog(unified_authenticated_client), "agent:claude")
+
+    assert source["provider_id"] == "claude"
+    assert source["endpoint_id"] == ""
+    assert source["kind"] == "agent"
+    assert source["usable"] is False
+    assert source["code"] == "provider_unavailable"
+    assert source["reason"] == reason
+
+
+def test_available_external_provider_blocks_tool_purposes_and_allows_note_generation(
+    unified_authenticated_client, monkeypatch
+):
+    monkeypatch.setattr(
+        agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog()
+    )
+
+    source = _source(_catalog(unified_authenticated_client), "agent:claude")
+    model = source["models"][0]
+
+    assert source["usable"] is True
+    assert model["blocked"]["chat"]["code"] == "tools_unsupported"
+    assert model["blocked"]["vibe_study"]["code"] == "tools_unsupported"
+    assert "note_generation" not in model["blocked"]
+
+
+def test_disabled_and_keyless_endpoints_report_their_codes(unified_authenticated_client):
+    client = unified_authenticated_client
+    _create_endpoint(client, "disabled", enabled=False)
+    _create_endpoint(client, "nokey", api_key="")
+
+    catalog = _catalog(client)
+
+    disabled = _source(catalog, "disabled")
+    assert disabled["usable"] is False
+    assert disabled["code"] == "endpoint_disabled"
+    nokey = _source(catalog, "nokey")
+    assert nokey["usable"] is False
+    assert nokey["code"] == "endpoint_key_missing"
+
+
+def test_text_only_model_blocks_slide_parsing_as_vision_unsupported(
+    unified_authenticated_client,
+):
+    _create_endpoint(unified_authenticated_client, "text", models=("gpt-3.5-turbo",))
+
+    source = _source(_catalog(unified_authenticated_client), "text")
+    model = source["models"][0]
+
+    assert model["blocked"]["slide_parsing"]["code"] == "vision_unsupported"
+    assert model["blocked"]["lecture_parsing"]["code"] == "vision_unsupported"
+
+
+def test_check_reports_a_hidden_model_as_model_unavailable(
+    unified_authenticated_client, monkeypatch
+):
+    monkeypatch.setattr(
+        agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog()
+    )
+    updated = unified_authenticated_client.put(
+        "/api/settings/agent-providers/claude",
+        json={"hidden_models": ["claude-opus-5-6"]},
+    )
+    assert updated.status_code == 200, updated.text
+
+    catalog = load_model_catalog(settings.LOCAL_USER_CLERK_ID)
+
+    block = catalog.check("note_generation", "agent:claude", "claude-opus-5-6")
+    assert block is not None
+    assert block.code == "model_unavailable"

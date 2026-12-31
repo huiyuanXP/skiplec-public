@@ -223,6 +223,25 @@ class TestPresignEndpoint:
         assert "/" not in data["filename"]
         assert ".." not in data["filename"]
 
+    def test_presign_rejects_pptx(self, authenticated_client, mock_s3, mock_presign_sessions):
+        """Slide decks that need a PDF export are rejected before issuing a URL."""
+        response = authenticated_client.post(
+            "/api/file_parser/upload/presign",
+            json={
+                "filename": "deck.pptx",
+                "task_folder": "26-02-24-10-30-abc123",
+                "file_size": 1000,
+                "content_type": "application/octet-stream",
+            },
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == (
+            "PowerPoint and Keynote files need to be exported to PDF first. Choose the exported PDF."
+        )
+        mock_s3.generate_presigned_upload_url.assert_not_called()
+        mock_presign_sessions.create.assert_not_called()
+
     def test_material_replacement_presign_uses_server_owned_staging_prefix(
         self, authenticated_client_with_user, mock_s3, mock_presign_sessions
     ):

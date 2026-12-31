@@ -460,8 +460,8 @@ class TestGenerateNoteStreamEndpoint:
             patch("app.document_parsing.note_routes.resolve_task_folder_or_raise") as mock_resolve,
             patch("app.document_parsing.note_routes.task_manager") as mock_task_mgr,
             patch("app.document_parsing.note_routes.generate_note_stream_sse") as mock_sse,
-            patch("app.document_parsing.note_routes.validate_user_model_access") as mock_validate,
-            patch("app.document_parsing.note_routes.resolve_endpoint_for_dispatch", return_value="openai"),
+            patch("app.document_parsing.helpers.validate_user_model_access") as mock_validate,
+            patch("app.document_parsing.helpers.resolve_endpoint_for_dispatch", return_value="openai"),
         ):
             mock_resolve.return_value = "/data/testuser/task/folder"
 

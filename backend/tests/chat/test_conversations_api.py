@@ -476,6 +476,38 @@ def test_patch_saves_the_selected_model_and_title(accounts):
     assert (fetched["title"], fetched["model"]) == ("Renamed", "gpt-5")
 
 
+def test_patch_saves_the_model_source_and_thinking_with_the_model(accounts):
+    owner, _ = accounts
+    created = create(owner.client, title="Original", model="gpt-4o-mini")
+    url = f"/api/conversations/{created['id']}"
+
+    switched = owner.client.patch(url, json={"model": "gpt-5", "provider": "openrouter", "thinking": "high"})
+
+    assert switched.status_code == 200
+    assert (switched.json()["provider"], switched.json()["thinking"]) == ("openrouter", "high")
+    fetched = owner.client.get(url).json()
+    assert (fetched["model"], fetched["provider"], fetched["thinking"]) == ("gpt-5", "openrouter", "high")
+    listed = owner.client.get("/api/conversations/").json()[0]
+    assert (listed["model"], listed["provider"], listed["thinking"]) == ("gpt-5", "openrouter", "high")
+
+    cleared = owner.client.patch(url, json={"model": "gpt-4o-mini"})
+    assert cleared.status_code == 200
+    assert (cleared.json()["provider"], cleared.json()["thinking"]) == (None, None)
+
+
+def test_patch_rejects_an_unsupported_thinking_effort(accounts):
+    owner, _ = accounts
+    created = create(owner.client, model="gpt-5", provider="openrouter", thinking="high")
+    url = f"/api/conversations/{created['id']}"
+
+    rejected = owner.client.patch(url, json={"model": "gpt-5", "provider": "openrouter", "thinking": "max"})
+
+    assert rejected.status_code == 422
+    assert "minimal, low, medium, high" in rejected.json()["detail"]
+    fetched = owner.client.get(url).json()
+    assert (fetched["model"], fetched["provider"], fetched["thinking"]) == ("gpt-5", "openrouter", "high")
+
+
 def test_scope_and_instruction_round_trip_and_explicit_null_clears(chat_accounts, monkeypatch):
     owner, _ = chat_accounts
     notes = [

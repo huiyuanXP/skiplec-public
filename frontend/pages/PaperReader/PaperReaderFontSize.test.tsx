@@ -27,14 +27,10 @@ const mockGetPaperReaderMineruLayout = vi.fn()
 const mockGetPaperReaderTranslations = vi.fn()
 const mockGetPaperReaderTranslationSettings = vi.fn()
 
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => ({
-    endpointId: 'openai',
-    config: { selectedModels: ['gpt-4o-mini'] },
-    availableModels: [{ id: 'gpt-4o-mini', name: 'gpt-4o-mini' }],
-    chatModels: [{ id: 'gpt-4o-mini', name: 'gpt-4o-mini', endpoint_id: 'openai' }],
-  }),
-}))
+vi.mock('../../contexts/ModelCatalogContext', () => {
+  const catalog = { sources: [], status: 'ready', error: null, refresh: async () => undefined }
+  return { useModelCatalog: () => catalog, useOptionalModelCatalog: () => catalog }
+})
 
 vi.mock('../../services/api', () => ({
   API_BASE_URL: '/api',

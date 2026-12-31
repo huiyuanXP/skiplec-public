@@ -10,6 +10,7 @@ import type { BranchDraft } from '../../agents/vibeStudy/format'
 import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
 import type { ChatAgentStep } from '../../services/api'
 import type { VibeBranchNode, VibeReply } from '../../services/api/vibeStudyApi'
+import type { PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { AgentStepTrail } from '../ChatInterface/AgentStepTrail'
 import { MarkdownRenderer } from '../MarkdownRenderer'
 import { DiagramView } from './DiagramView'
@@ -34,6 +35,7 @@ interface Props {
   target: StudyTarget
   tree: ReturnType<typeof useStudyTree>
   context: VibeRunContext | null
+  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
   testRequest?: number
   onExpand: (id: string | null) => void
   onFocus: () => void
@@ -66,6 +68,7 @@ export function StudyConversation({
   target,
   tree,
   context,
+  selection,
   testRequest,
   onExpand,
   onFocus,
@@ -159,8 +162,7 @@ export function StudyConversation({
                     term: target.title || card.anchor_text,
                   })
             }
-            model={context.model}
-            provider={context.provider}
+            selection={selection}
             unsaved={tree.unsaved}
             onExplore={explore}
 

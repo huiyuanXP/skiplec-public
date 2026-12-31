@@ -51,7 +51,6 @@ vi.mock('../../contexts/EndpointConfigContext', () => ({
     endpointId: endpointsState[0]?.endpoint_id ?? '',
     endpoints: endpointsState,
     activeEndpoint: endpointsState[0] ?? null,
-    availableModels: endpointModelsState,
     modelsError: modelsErrorState,
     setEndpoint: mockSetEndpoint,
     saveEndpoint: mockSaveEndpoint,

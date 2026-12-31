@@ -8,7 +8,12 @@ from functools import partial
 
 from fastapi import HTTPException
 
-from app.gateway.errors import AgentProviderError, EndpointNotConfiguredError, ModelNotPricedError
+from app.gateway.errors import (
+    AgentProviderError,
+    EndpointNotConfiguredError,
+    ModelNotPricedError,
+    find_upstream_rejection,
+)
 from app.kernel.recipe_runner import (
     EMPTY,
     INTERRUPTED,
@@ -163,7 +168,12 @@ def translation_errors(run: RecipeRun) -> Iterator[None]:
             ),
         ):
             raise cause from None
-        raise TranslationError(failure_reason(str(exc)), paid=exc.paid) from exc
+        rejection = find_upstream_rejection(exc)
+        raise TranslationError(
+            failure_reason(str(exc)),
+            paid=exc.paid,
+            rejection=rejection.upstream_error_kind if rejection is not None else None,
+        ) from exc
     except StepFailed as exc:
         for outcome in run.outcomes.get("translate", ()):
             if outcome.rejected:

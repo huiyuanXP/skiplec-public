@@ -30,6 +30,7 @@ import { API_BASE_URL, apiService } from '../../services/api'
 import { GeneratingNote } from '../../types'
 import type { FailedImage, MineruLayoutBlock, OutlineDoc } from '../../services/api/types'
 import { HtmlNoteView, type RetrySelection, type RetryStageName } from './types'
+import type { UploadStage } from './multiFileUpload'
 import { GeneratingNotePanel } from './GeneratingNotePanel'
 import type { HighlightColor } from '../../lib/highlightColors'
 import { useHighlightUndo } from '../../hooks/useHighlightUndo'
@@ -77,9 +78,8 @@ import { HeadingRail, useDomRailHeadings } from '../../components/TiptapEditor/H
 import { QuickCheckContext } from '../../components/QuickCheck/quickCheckContext'
 import { useNoteQuickCheck } from '../../components/QuickCheck/useNoteQuickCheck'
 import { IS_LOCAL_AUTH_MODE } from '../../contexts/AuthContext'
-import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { useOptionalModelDefaults } from '../../contexts/ModelDefaultsContext'
-import { hasAvailableModel } from '../../lib/endpointState'
+import { useOptionalModelCatalog } from '../../contexts/ModelCatalogContext'
+import { hasUsableModel } from '../../lib/modelCatalog'
 import { ModelSetupLink } from '../../components/ModelSetupLink'
 import { watchHtmlNoteFonts } from '@/lib/htmlNoteFonts'
 import {
@@ -113,18 +113,16 @@ interface NoteContentPanelProps {
   isNoteEditEnabled: boolean
   imageDescriptions: ImageDescriptions
   retrySelection: RetrySelection | null
-  defaultModel: string
-  provider: string
   iframeRef: React.RefObject<HTMLIFrameElement>
   tiptapEditorRef: React.RefObject<TiptapEditorRef>
   onRetryModelSelect: (generatingId: string, stage: RetryStageName, modelId: string, provider: string) => void
-  onRetryStage: (generatingId: string, stageName: 'slides' | 'recording' | 'note', overrideModel?: string) => void
+  onRetryStage: (generatingId: string, stageName: 'slides' | 'recording' | 'note') => void
   onFailedImagesRetry?: (generatingId: string) => void
   onFailedImagesUpdate: (generatingId: string, failedImages: FailedImage[]) => void
   onSkipFailedAndGenerate: (generatingId: string, noteModel: string, provider: string) => void
-  onRetrySlideFile?: (generatingId: string, fileIndex: number) => void
-  onSkipSlideFile?: (generatingId: string, fileIndex: number) => void
-  onForceContinueSlides?: (generatingId: string) => void
+  onRetryFile?: (generatingId: string, stage: UploadStage, fileIndex: number) => void
+  onSkipFile?: (generatingId: string, stage: UploadStage, fileIndex: number) => void
+  onSkipFailedFiles?: (generatingId: string, stage: UploadStage) => void
   onSubmitOutlineReview?: (generatingId: string, outline: OutlineDoc) => void
   onRetryOutlineReview?: (generatingId: string, taskId: string) => void
   onOutlineReviewDraftChange?: (generatingId: string, draft: OutlineDoc) => void
@@ -203,17 +201,15 @@ export function NoteContentPanel({
   editorReloadKey = 0,
   imageDescriptions: descriptions,
   retrySelection,
-  defaultModel,
-  provider,
   iframeRef,
   onRetryModelSelect,
   onRetryStage,
   onFailedImagesRetry,
   onFailedImagesUpdate,
   onSkipFailedAndGenerate,
-  onRetrySlideFile,
-  onSkipSlideFile,
-  onForceContinueSlides,
+  onRetryFile,
+  onSkipFile,
+  onSkipFailedFiles,
   onSubmitOutlineReview,
   onRetryOutlineReview,
   onOutlineReviewDraftChange,
@@ -237,12 +233,9 @@ export function NoteContentPanel({
   mobilePanel,
 }: NoteContentPanelProps): JSX.Element {
   const { t } = useTranslation()
-  const endpointConfig = useOptionalEndpointConfig()
-  const modelDefaults = useOptionalModelDefaults()
+  const catalog = useOptionalModelCatalog()
   const needsModelSetup =
-    IS_LOCAL_AUTH_MODE &&
-    endpointConfig?.configStatus === 'ready' &&
-    !hasAvailableModel(endpointConfig.endpoints, modelDefaults?.defaults)
+    IS_LOCAL_AUTH_MODE && catalog?.status === 'ready' && !hasUsableModel(catalog.sources)
   const [addTerm, setAddTerm] = useState<string | null>(null)
   const closeAddDialog = useCallback(() => setAddTerm(null), [])
   const openTaskId = selectedNote?.taskId
@@ -1238,16 +1231,14 @@ export function NoteContentPanel({
       <GeneratingNotePanel
         generatingNote={selectedGeneratingNote}
         retrySelection={retrySelection}
-        defaultModel={defaultModel}
-        provider={provider}
         onRetryModelSelect={onRetryModelSelect}
         onRetryStage={onRetryStage}
         onFailedImagesRetry={onFailedImagesRetry}
         onFailedImagesUpdate={onFailedImagesUpdate}
         onSkipFailedAndGenerate={onSkipFailedAndGenerate}
-        onRetrySlideFile={onRetrySlideFile}
-        onSkipSlideFile={onSkipSlideFile}
-        onForceContinueSlides={onForceContinueSlides}
+        onRetryFile={onRetryFile}
+        onSkipFile={onSkipFile}
+        onSkipFailedFiles={onSkipFailedFiles}
         onSubmitOutlineReview={onSubmitOutlineReview}
         onRetryOutlineReview={onRetryOutlineReview}
         onOutlineReviewDraftChange={onOutlineReviewDraftChange}

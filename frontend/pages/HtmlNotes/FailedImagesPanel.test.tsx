@@ -2,13 +2,12 @@ import { setTestLanguage, testChineseErrors } from '@/test/localeI18n'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FailedImagesPanel } from './FailedImagesPanel'
-import { __resetAvailableModelsCache } from '../../components/UserModelSelector'
+import type { ModelCatalogSource } from '../../services/api'
 import { ApiError, toApiError } from '../../services/api/client'
 import { captureError } from '../../lib/errors'
 
 vi.mock('../../lib/errors', () => ({ captureError: vi.fn() }))
 
-const getAvailableModels = vi.fn()
 const retryFailedImages = vi.fn()
 const onRetryStart = vi.fn()
 
@@ -16,45 +15,72 @@ vi.mock('react-i18next', () => import('@/test/localeI18n'))
 
 vi.mock('../../services/api', () => ({
   apiService: {
-    getAvailableModels: (...args: unknown[]) => getAvailableModels(...args),
     retryFailedImages: (...args: unknown[]) => retryFailedImages(...args),
   },
 }))
 
-const useConfig = () => ({
-  activeEndpoint: { endpoint_id: 'studio', display_name: 'Studio' },
-  configStatus: 'ready',
-  endpoints: [
-    { endpoint_id: 'saved-parse', display_name: 'Parser' },
-    { endpoint_id: 'saved-note', display_name: 'Notes' },
-    { endpoint_id: 'mine', display_name: 'Mine' },
-    { endpoint_id: 'off', display_name: 'Off', enabled: false },
-    { endpoint_id: 'studio', display_name: 'Studio' },
-    { endpoint_id: 'lab', display_name: 'Example Lab' },
-  ],
-  chatModels: [
-    { id: 'org/model', name: 'My model', endpoint_id: 'mine' },
-    { id: 'claude-opus-5-5', name: 'claude-opus-5-5', endpoint_id: 'studio' },
-    { id: 'qwen3.8:27b', name: 'qwen3.8:27b', endpoint_id: 'lab' },
-  ],
-  isLoading: false,
-  modelsError: null,
-})
-
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useOptionalEndpointConfig: () => useConfig(),
-  useEndpointConfig: () => useConfig(),
+const catalogState = vi.hoisted(() => ({
+  status: 'ready' as 'loading' | 'ready' | 'failed',
+  error: null as string | null,
+  refresh: vi.fn(async () => undefined),
+  sources: [] as ModelCatalogSource[],
 }))
+
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState,
+  useOptionalModelCatalog: () => catalogState,
+}))
+
+vi.mock('../../contexts/WorkspaceExitContext', () => ({
+  useWorkspaceNavigation: () => ({ leave: (action: () => void) => action(), navigate: vi.fn() }),
+}))
+
+function source(
+  id: string,
+  label: string,
+  models: { id: string; label: string }[] = [],
+  options: { usable?: boolean; code?: string; reason?: string; kind?: 'endpoint' | 'agent' } = {},
+): ModelCatalogSource {
+  return {
+    source: id,
+    provider_id: 'pi',
+    endpoint_id: id,
+    label,
+    kind: options.kind ?? 'endpoint',
+    driver: 'openai_chat',
+    is_default: false,
+    usable: options.usable ?? true,
+    code: options.code ?? '',
+    reason: options.reason ?? '',
+    models: models.map((model) => ({
+      id: model.id,
+      label: model.label,
+      thinking_options: [],
+      blocked: {},
+    })),
+  }
+}
 
 describe('FailedImagesPanel model selectors', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    __resetAvailableModelsCache()
-    const models = [
-      { id: 'org/model', name: 'My model' },
-      { id: 'qwen3.8:27b', name: 'Second model' },
+    catalogState.status = 'ready'
+    catalogState.error = null
+    catalogState.sources = [
+      source('saved-parse', 'Parser', [{ id: 'lens', label: 'lens' }]),
+      source('saved-note', 'Notes', [{ id: 'write', label: 'write' }]),
+      source('mine', 'Mine', [{ id: 'org/model', label: 'My model' }]),
+      source('lab', 'Example Lab', [{ id: 'qwen3.8:27b', label: 'Second model' }]),
+      source('off', 'Off', [{ id: 'write', label: 'write' }], {
+        usable: false,
+        code: 'endpoint_disabled',
+        reason: 'Endpoint disabled',
+      }),
+      source('studio', 'Studio', [
+        { id: 'org/model', label: 'My model' },
+        { id: 'qwen3.8:27b', label: 'Second model' },
+      ]),
     ]
-    getAvailableModels.mockResolvedValue({ slide_parsing: models, note_generation: models })
     retryFailedImages.mockResolvedValue({ failed_images: [] })
   })
 
@@ -100,14 +126,15 @@ describe('FailedImagesPanel model selectors', () => {
 
     retryFailedImages.mockClear()
     onSkip.mockClear()
-    const choose = async (selector: HTMLElement, model: string) => {
+    const choose = async (selector: HTMLElement, group: string, model: string) => {
       fireEvent.click(selector)
-      fireEvent.click(await within(screen.getByRole('list')).findByText(model))
+      const option = await within(screen.getByRole('group', { name: group })).findByRole('option', { name: model })
+      fireEvent.click(option)
     }
-    const [bulk, single] = screen.getAllByRole('button', { name: 'Slide parsing model' })
-    await choose(single, 'Second model')
-    await choose(bulk, 'My model')
-    await choose(screen.getByRole('button', { name: 'Note generation model' }), 'My model')
+    const [bulk, single] = screen.getAllByRole('button', { name: 'lens · Parser' })
+    await choose(single, 'Example Lab', 'Second model')
+    await choose(bulk, 'Mine', 'My model')
+    await choose(screen.getByRole('button', { name: 'write · Notes' }), 'Mine', 'My model')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry All' })) })
     fireEvent.click(screen.getByRole('button', { name: 'Skip failed and generate notes' }))
@@ -175,24 +202,63 @@ describe('FailedImagesPanel model selectors', () => {
         onSkipAndGenerate={vi.fn()}
       />,
     )
-    expect(screen.getAllByText('Endpoint removed')).toHaveLength(2)
-    expect(screen.getByText('Endpoint disabled')).toBeVisible()
+    expect(screen.getAllByText('Source removed')).toHaveLength(2)
+    expect(screen.getByText('Source disabled')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Retry All' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Skip failed and generate notes' })).toBeDisabled()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Slide parsing model' })[0])
-    fireEvent.click(await within(screen.getByRole('list')).findByText('My model'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Source removed' })[0])
+    fireEvent.click(
+      await within(screen.getByRole('group', { name: 'Mine' })).findByRole('option', { name: 'My model' }),
+    )
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry All' })) })
     expect(retryFailedImages).toHaveBeenCalledWith('task', ['p1'], 'org/model', 'mine')
   })
 
-  it('shares one models request across many selectors and does not remount in a loop', async () => {
-    __resetAvailableModelsCache()
-    getAvailableModels.mockClear()
-    getAvailableModels.mockResolvedValue({
-      slide_parsing: [{ id: 'qwen3.8:27b', name: 'qwen3.8:27b' }],
-      note_generation: [{ id: 'claude-opus-5-5', name: 'claude-opus-5-5' }],
-    })
+  it('requires a valid chapter writer before skipping a chaptered Agent note', async () => {
+    const previous = catalogState.sources
+    catalogState.sources = [
+      ...previous,
+      source('agent:codex', 'Codex', [{ id: 'gpt-5-codex', label: 'gpt-5-codex' }], { kind: 'agent' }),
+    ]
+    try {
+      const onSkip = vi.fn()
+      render(
+        <FailedImagesPanel
+          failedImages={[{ page_key: 'p1', filename: 'p1.png', error: 'failed' }]}
+          taskId="task"
+          defaultModel="lens"
+          provider="saved-parse"
+          noteSelection={{
+            model: 'gpt-5-codex',
+            provider: 'agent:codex',
+            mode: 'chaptered',
+            chapterModel: 'removed-model',
+            chapterProvider: 'removed',
+          }}
+          onRetryStart={vi.fn()}
+          onRetryComplete={vi.fn()}
+          onSkipAndGenerate={onSkip}
+        />,
+      )
+      const skip = screen.getByRole('button', { name: 'Skip failed and generate notes' })
+      expect(skip).toBeDisabled()
+      expect(screen.getByText('Source removed · Choose another model.')).toBeVisible()
+
+      fireEvent.click(screen.getByRole('button', { name: 'gpt-5-codex · Codex' }))
+      fireEvent.click(
+        await within(screen.getByRole('group', { name: 'Notes' })).findByRole('option', { name: 'write' }),
+      )
+      expect(skip).toBeEnabled()
+      fireEvent.click(skip)
+      expect(onSkip).toHaveBeenCalledWith('write', 'saved-note')
+    } finally {
+      catalogState.sources = previous
+    }
+  })
+
+  it('renders many selectors from the shared catalog without reloading it', async () => {
+    catalogState.refresh.mockClear()
     render(
       <FailedImagesPanel
         failedImages={Array.from({ length: 84 }, (_, i) => ({
@@ -201,19 +267,17 @@ describe('FailedImagesPanel model selectors', () => {
           error: '429',
         }))}
         taskId="task-1"
-        defaultModel=""
-        provider="studio"
+        defaultModel="qwen3.8:27b"
+        provider="lab"
         onRetryStart={onRetryStart}
         onRetryComplete={vi.fn()}
         onSkipAndGenerate={vi.fn()}
       />,
     )
-    for (let i = 0; i < 20; i++) {
-      await act(async () => {
-        await Promise.resolve()
-      })
-    }
-    // all selectors share one request
-    expect(getAvailableModels).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getAllByRole('button', { name: 'Second model · Example Lab' })).toHaveLength(86)
+    expect(catalogState.refresh).not.toHaveBeenCalled()
   })
 })

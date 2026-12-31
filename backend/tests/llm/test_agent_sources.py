@@ -230,7 +230,7 @@ def test_chat_rejects_an_external_agent_with_the_reason(env: Env):
     )
     assert response.status_code == 422, response.text
     assert "tool loop" in response.json()["detail"]
-    assert "Pi" in response.json()["detail"]
+    assert "API model" in response.json()["detail"]
     assert env.http.calls == []
 
 
@@ -244,9 +244,8 @@ def test_chaptered_note_rejects_an_external_agent_with_the_reason(env: Env):
         "/api/file_parser/generate-note",
         data={"task_folder": folder.name, "model": MODEL, "provider": SOURCE, "mode": "chaptered"},
     )
-    assert response.status_code == 422, response.text
-    assert "tool loop" in response.json()["detail"]
-    assert "Pi" in response.json()["detail"]
+    assert response.status_code == 400, response.text
+    assert "chapter_model" in response.json()["detail"]
     assert env.http.calls == []
 
 

@@ -40,8 +40,8 @@ import { sourceFailure, useReadingSource } from '../../hooks/useReadingSource'
 import { ReadingSourceNotice } from '../../components/ReadingSourceNotice'
 import type { PdfEntry } from '../../components/SidebarPdfViewer/PdfSwitcher'
 import type { QuotedContext } from '../../components/QuotedContextPopup'
-import { endpointIssue, isAgentSource } from '../../lib/endpointState'
-import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { modelBlock } from '../../lib/modelCatalog'
 import { settingsSectionUrl } from '../Settings/settingsRouting'
 import { useRegisterWorkspaceExit } from '../../contexts/WorkspaceExitContext'
 import { useMissingDefaults, usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
@@ -484,9 +484,6 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
   const { t } = useTranslation()
   const { notifyInfo, notifyError } = useTaskNotifications()
   const navigate = useNavigate()
-  const endpointConfig = useEndpointConfig()
-  const { endpointId, config, chatModels } = endpointConfig
-  const globalDefaultChatModel = config.selectedModels[0] ?? ''
   const isMobile = useIsMobile()
   const panels = usePaperPanels((snapshot) => snapshot.panels)
   const layoutMeta = useMemo(() => panelLayoutMeta(panels), [panels])
@@ -687,24 +684,21 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     availablePaperTools,
   )
   const [highlightChoice, setHighlightChoice] = useState<HighlightToolChoice>('yellow')
-  const defaultProviderFor = (modelId: string): string =>
-    chatModels.find((model) => model.id === modelId)?.endpoint_id ?? endpointId
-  const translationSelection = usePurposeModelSelection('translation', {
-    fallbackModel: globalDefaultChatModel,
-    fallbackProvider: defaultProviderFor(globalDefaultChatModel),
-  })
+  const catalog = useModelCatalog()
+  const translationSelection = usePurposeModelSelection('translation')
   const translationProvider = translationSelection.provider
-  const translationModel = endpointIssue(endpointConfig, translationProvider) ? '' : translationSelection.model
+  const translationBlock =
+    catalog.status === 'ready' && translationSelection.model
+      ? modelBlock(catalog.sources, 'translation', translationSelection.provider, translationSelection.model)
+      : null
+  const translationModel =
+    catalog.status === 'ready' && translationSelection.model && !translationBlock
+      ? translationSelection.model
+      : ''
   const isTranslationRunSourceAvailable = useCallback(
-    (run: PaperReaderTranslationRun): boolean => {
-      if (endpointIssue(endpointConfig, run.provider)) return false
-      if (isAgentSource(run.provider)) return true
-      const endpoint = endpointConfig.endpoints.find((item) => item.endpoint_id === run.provider)
-      if (!endpoint || !endpoint.model_ids.includes(run.model)) return false
-      const active = endpoint.endpoint_id === endpointConfig.endpointId || endpoint.is_active
-      return active || endpoint.api_key_configured
-    },
-    [endpointConfig],
+    (run: PaperReaderTranslationRun): boolean =>
+      catalog.status === 'ready' && modelBlock(catalog.sources, 'translation', run.provider, run.model) === null,
+    [catalog.sources, catalog.status],
   )
   const missingDefaults = useMissingDefaults()
   const explainMissingTranslationModel = useCallback(() => {
@@ -797,15 +791,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
   )
 
   const chatNoteId = selectedDocument ? paperChatKey(selectedDocument.taskId) : null
-  const chatModelSelection = usePurposeModelSelection('chat', {
-    fallbackModel: globalDefaultChatModel,
-    resetKey: chatNoteId,
-  })
-  const selectedChatModel = chatModelSelection.model
-  const setSelectedChatModel = (modelId: string): void => {
-    const provider = modelId ? chatModels.find((model) => model.id === modelId)?.endpoint_id ?? '' : ''
-    chatModelSelection.select(modelId, provider)
-  }
+  const chatModelSelection = usePurposeModelSelection('chat', { resetKey: chatNoteId })
 
   // A background list refresh yields new document objects for the same paper; loading follows identity of the paper only.
   const paperId = selectedDocument?.id
@@ -2634,7 +2620,8 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     if (hasPaperReaderTranslationRun(selectedDocument.id)) return
     if (waitingTranslationRunsRef.current.has(selectedDocument.id)) return
     if (preparingTranslationRef.current?.documentId === selectedDocument.id) return
-    if (endpointConfig.configStatus !== 'ready') return
+    // While the catalog loads, or after a failed read, the record waits for a later refresh.
+    if (catalog.status !== 'ready') return
     autoResumedTranslationDocumentIdsRef.current.add(resumeKey)
     if (!isTranslationRunSourceAvailable(run)) {
       endPaperReaderTranslationRun(selectedDocument.id, run.runId)
@@ -2643,7 +2630,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
     }
     void followTranslationRun(selectedDocument, run, translatableMineruBlocks, translatableBlockIds)
   }, [
-    endpointConfig.configStatus,
+    catalog.status,
     followTranslationRun,
     isTranslating,
     isTranslationRunSourceAvailable,
@@ -3590,8 +3577,7 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
       overview: { saveEdits: saveLensEdits, onOpen: handleOpenAnnotation },
     },
     chat: {
-      selectedModelId: selectedChatModel,
-      onModelSelect: setSelectedChatModel,
+      selection: chatModelSelection,
       noteId: chatNoteId,
       surface: 'paper',
       opening: chatOpening,
@@ -3608,7 +3594,6 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
             current_hash: effectivePdfHash || undefined,
           }
         : undefined,
-      provider: chatModelSelection.provider,
       onOpenNote: handleOpenChatNote,
       quotedContext,
       quotedContextVersion,
@@ -3686,7 +3671,6 @@ export function PaperReader({ renderSlot, usePaperPanels = useEmptyPanelCatalog 
             model: translationSelection.model,
             provider: translationProvider,
             onSelectModel: handleSelectTranslationModel,
-            onSelectModelAuto: translationSelection.selectAuto,
             translateToolActive,
             translateToolAvailable,
             translateToolDisabled,

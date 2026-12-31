@@ -36,9 +36,13 @@ vi.mock('../../contexts/AuthContext', () => ({
 vi.mock('../../contexts/EndpointConfigContext', () => ({
   useEndpointConfig: () => ({
     endpoints: [endpoint], endpointId: endpoint.endpoint_id, activeEndpoint: endpoint,
-    configStatus: 'ready', availableModels: [], loadEndpointModels,
+    configStatus: 'ready', loadEndpointModels,
   }),
 }))
+vi.mock('../../contexts/ModelCatalogContext', () => {
+  const catalog = { sources: [], status: 'ready', error: null, refresh: async () => undefined }
+  return { useModelCatalog: () => catalog, useOptionalModelCatalog: () => catalog }
+})
 vi.mock('../../components/NotificationSystem', () => ({
   useTaskNotifications: () => ({ notifySuccess: vi.fn(), notifyError: vi.fn(), removeNotification: vi.fn() }),
 }))

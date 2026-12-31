@@ -57,7 +57,7 @@ async def test_api_responds_while_catalog_waits(unified_authenticated_client, sl
         assert saved.status_code == 200, saved.text
         assert saved.json()["is_active"] is True
 
-        pending = asyncio.create_task(client.get("/api/config/available-models"))
+        pending = asyncio.create_task(client.get("/api/config/endpoints/slow/models"))
         try:
             assert await asyncio.to_thread(connected.wait, 5)
             health, endpoints = await asyncio.gather(client.get("/api/health"), client.get("/api/config/endpoints"))
@@ -70,7 +70,7 @@ async def test_api_responds_while_catalog_waits(unified_authenticated_client, sl
             response = await pending
 
         assert response.status_code == 200, response.text
-        assert [model["id"] for model in response.json()["endpoint_models"]] == ["catalog-model"]
+        assert [model["id"] for model in response.json()["models"]] == ["catalog-model"]
 
 
 @pytest.mark.asyncio

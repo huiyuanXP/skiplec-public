@@ -16,8 +16,10 @@ import {
 } from '@/components/ui/controls'
 import { cn } from '@/lib/utils'
 import { DefaultModelNotice } from '../../components/DefaultModelNotice'
+import { KnowledgeSuggestionNotice } from '../../components/KnowledgeSuggestionNotice'
 import { UserModelSelector } from '../../components/UserModelSelector'
-import { endpointIssue } from '../../lib/endpointState'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { automaticChoice, modelBlock } from '../../lib/modelCatalog'
 import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
 import { useMissingDefaults, usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { captureError } from '../../lib/errors'
@@ -60,7 +62,8 @@ interface RunResult {
 }
 
 interface RunError {
-  modelRejection?: ApiError['modelRejection']
+  /** The server refused the dispatch before the task started, so the submitted plan stays. */
+  dispatchRejected?: boolean
   message: string
   stepId?: string
   stepTitle?: string
@@ -118,7 +121,9 @@ function actionAvailable(step: RegenerateStep, action: RegenerateStepAction): bo
 
 const REUSED_CHAPTER = 'Reused the finished chapter from the previous run'
 
-function isSourceModelPurpose(purpose: string | null) {
+function isSourceModelPurpose(
+  purpose: string | null,
+): purpose is 'slide_parsing' | 'lecture_parsing' {
   return purpose === 'slide_parsing' || purpose === 'lecture_parsing'
 }
 
@@ -216,7 +221,6 @@ export function NoteRegeneratePage(): JSX.Element {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadNonce, setLoadNonce] = useState(0)
   const [actions, setActions] = useState<Record<string, RegenerateStepAction>>({})
-  const [modelReselected, setModelReselected] = useState(false)
   const [sourceSelections, setSourceSelections] = useState<Record<string, GenerationModelSelection>>({})
 
   const [phase, setPhase] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
@@ -235,12 +239,15 @@ export function NoteRegeneratePage(): JSX.Element {
 
   const endpointConfig = useOptionalEndpointConfig()
   const endpoints = endpointConfig?.endpoints
+  const { sources: catalogSources, status: catalogStatus } = useModelCatalog()
   const missingDefaults = useMissingDefaults()
-  const modelSelection = usePurposeModelSelection('note_generation', {
-    fallbackModel: catalog?.note_model ?? '',
-  })
+  const modelSelection = usePurposeModelSelection('note_generation')
   const selectModel = modelSelection.select
   const selectedModel = modelSelection.model
+  const writerSelection: GenerationModelSelection | null =
+    selectedModel && modelSelection.provider
+      ? { model: selectedModel, provider: modelSelection.provider }
+      : null
   const unfinished = catalog?.unfinished ?? null
   const running = phase === 'running'
   const done = phase === 'done'
@@ -262,7 +269,6 @@ export function NoteRegeneratePage(): JSX.Element {
         setCatalog(data)
         if (data.unfinished) {
           setActions(unfinishedActions(data.steps, data.unfinished))
-          setModelReselected(false)
           if (data.unfinished.model) selectModel(data.unfinished.model, data.unfinished.provider)
         } else {
           setActions(initialActions(data.steps, changed, outlineOnly))
@@ -289,7 +295,6 @@ export function NoteRegeneratePage(): JSX.Element {
     doneRef.current = false
     errorRef.current = null
     setSourceSelections({})
-    setModelReselected(false)
     setPhase('idle')
     setStepStates({})
     setChapterStream(undefined)
@@ -336,10 +341,30 @@ export function NoteRegeneratePage(): JSX.Element {
     return !actionAvailable(step, action)
   })
   const noRegenerate = catalog !== null && selectedRegenerate.length === 0
-  const missingModel = needsNoteModel && (!selectedModel || !!endpointIssue(endpointConfig, modelSelection.provider))
+  const missingModel = needsNoteModel && (
+    catalogStatus !== 'ready' ||
+    !selectedModel ||
+    !modelSelection.provider ||
+    modelBlock(catalogSources, 'note_generation', modelSelection.provider, selectedModel) !== null
+  )
+  function sourceChoice(step: RegenerateStep): GenerationModelSelection | null {
+    const chosen = sourceSelections[step.id]
+    if (chosen) return chosen
+    if (step.provider) return { model: step.model ?? '', provider: step.provider }
+    if (!isSourceModelPurpose(step.model_purpose)) return null
+    return automaticChoice(catalogSources, step.model_purpose)
+      ?? (step.model ? { model: step.model, provider: '' } : null)
+  }
   const unavailableSource = selectedRegenerate.some((step) => {
-    const selection = sourceSelections[step.id]
-    return selection && endpointIssue(endpointConfig, selection.provider)
+    if (!isSourceModelPurpose(step.model_purpose)) return false
+    const choice = sourceChoice(step)
+    return (
+      catalogStatus !== 'ready' ||
+      !choice ||
+      !choice.model ||
+      !choice.provider ||
+      modelBlock(catalogSources, step.model_purpose, choice.provider, choice.model) !== null
+    )
   })
 
   let submitHint: string | null = null
@@ -368,11 +393,6 @@ export function NoteRegeneratePage(): JSX.Element {
 
   function setAction(stepId: string, action: RegenerateStepAction): void {
     setActions((prev) => ({ ...prev, [stepId]: action }))
-  }
-
-  function selectNoteModel(model: string, provider: string): void {
-    setModelReselected(true)
-    selectModel(model, provider)
   }
 
   function sourceLabel(tag: RegenerateSourceTag): string {
@@ -434,18 +454,20 @@ export function NoteRegeneratePage(): JSX.Element {
       ),
     )
 
-    const usesModel = selectedRegenerate.some((step) => step.model_purpose)
-    const noteModel = {
-      model: usesModel ? selectedModel : '',
-      provider: usesModel ? modelSelection.provider : '',
-    }
+    const noteModel = needsNoteModel
+      ? { model: selectedModel, provider: modelSelection.provider }
+      : { model: '', provider: '' }
     const folder = catalog.task_folder
     const completedSources = new Set<string>()
-    const steps = catalog.steps.map((step) => ({
-      id: step.id,
-      ...(actions[step.id] === 'regenerate' ? sourceSelections[step.id] : undefined),
-      action: actions[step.id] === 'regenerate' ? ('regenerate' as const) : ('keep' as const),
-    }))
+    const steps = catalog.steps.map((step) => {
+      const regenerate = actions[step.id] === 'regenerate'
+      const choice = regenerate && isSourceModelPurpose(step.model_purpose) ? sourceChoice(step) : null
+      return {
+        id: step.id,
+        ...(choice ? { model: choice.model, provider: choice.provider } : undefined),
+        action: regenerate ? ('regenerate' as const) : ('keep' as const),
+      }
+    })
     const outlineRegenerated = actions.outline === 'regenerate'
     const selectedChapterIds = new Set(
       catalog.steps
@@ -593,15 +615,15 @@ export function NoteRegeneratePage(): JSX.Element {
     } catch (err: unknown) {
       if (runIdRef.current !== runId || controller.signal.aborted) return
       if (!errorRef.current) {
-        const modelRejection = err instanceof ApiError ? err.modelRejection : undefined
+        const dispatchRejected = err instanceof ApiError && err.modelRejection !== undefined
         const runError: RunError = {
-          modelRejection,
+          dispatchRejected,
           message: err instanceof Error && err.message ? err.message : 'Could not start regeneration.',
         }
         errorRef.current = runError
         setError(runError)
         // A dispatch refusal leaves the saved run untouched. Keep the choices the user just submitted.
-        if (modelRejection) {
+        if (dispatchRejected) {
           setStepStates({})
           setChapterStream(chapterStream)
           setContentPreview(contentPreview)
@@ -718,9 +740,7 @@ export function NoteRegeneratePage(): JSX.Element {
               const runState = stepStates[step.id]
               const action = done ? (runState?.status === 'done' ? 'regenerate' : 'keep') : actions[step.id] ?? 'keep'
               const model = modelLabel(step)
-              const selection = sourceSelections[step.id]
-              const rejection = error?.modelRejection
-              const rejectedSource = rejection && step.model === rejection.model
+              const selection = sourceChoice(step)
               const hint = done ? null : dependencyHint(step)
               const titleId = `regenerate-step-${step.id}`
               return (
@@ -816,23 +836,19 @@ export function NoteRegeneratePage(): JSX.Element {
                     </div>
                   </div>
 
-                  {!done &&
-                    action === 'regenerate' &&
-                    isSourceModelPurpose(step.model_purpose) &&
-                    (selection || rejectedSource) && (
-                      <div className="mt-3 max-w-xs">
-                        <UserModelSelector
-                          purpose={step.model_purpose}
-                          selectedModel={selection?.model ?? step.model ?? ''}
-                          selectedProvider={selection?.provider ?? rejection?.endpointId}
-                          onModelSelect={(model, provider) =>
-                            setSourceSelections((prev) => ({ ...prev, [step.id]: { model, provider } }))
-                          }
-                          disabled={locked}
-                          keepSelection
-                        />
-                      </div>
-                    )}
+                  {!done && action === 'regenerate' && isSourceModelPurpose(step.model_purpose) && (
+                    <div className="mt-3 max-w-xs">
+                      <UserModelSelector
+                        purpose={step.model_purpose}
+                        selectedModel={selection?.model ?? ''}
+                        selectedProvider={selection?.provider || undefined}
+                        onModelSelect={(model, provider) =>
+                          setSourceSelections((prev) => ({ ...prev, [step.id]: { model, provider } }))
+                        }
+                        disabled={locked}
+                      />
+                    </div>
+                  )}
 
                   {runState && (
                     <div className="mt-3 space-y-2">
@@ -881,10 +897,9 @@ export function NoteRegeneratePage(): JSX.Element {
                 purpose="note_generation"
                 selectedModel={selectedModel}
                 selectedProvider={modelSelection.provider || undefined}
-                onModelSelect={selectNoteModel}
-                onModelSelectAuto={modelSelection.selectAuto}
-                keepSelection={!!unfinished?.model && !modelReselected}
+                onModelSelect={selectModel}
               />
+              <KnowledgeSuggestionNotice writer={writerSelection} />
             </div>
           )}
 

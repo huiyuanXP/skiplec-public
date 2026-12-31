@@ -8,6 +8,7 @@ import { watchTaskWithStage } from './noteGenerationTaskPoller'
 import { runNoteStreamingForGeneratingNote } from './noteGenerationStreaming'
 import { saveOutlineReviewDraft } from './outlineReviewDraft'
 import { clearCacheByPattern } from '../../services/cacheService'
+import { rememberDismissal } from '../../lib/dismissals'
 import type { GeneratingNote } from '../../types'
 
 vi.mock('../../services/api', () => ({
@@ -26,7 +27,10 @@ vi.mock('./noteGenerationTaskPoller', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./noteGenerationTaskPoller')>()),
   watchTaskWithStage: vi.fn(),
 }))
-vi.mock('./noteGenerationStreaming', () => ({ runNoteStreamingForGeneratingNote: vi.fn() }))
+vi.mock('./noteGenerationStreaming', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./noteGenerationStreaming')>()),
+  runNoteStreamingForGeneratingNote: vi.fn(),
+}))
 
 const slides = {
   task_id: 'parse-1',
@@ -49,6 +53,9 @@ const folder = {
   provider: 'apiproxy',
   note_model: 'note-model',
   note_provider: 'note-api',
+  note_mode: '',
+  chapter_model: '',
+  chapter_provider: '',
 }
 
 describe('folder-based task recovery', () => {
@@ -120,6 +127,32 @@ describe('folder-based task recovery', () => {
     expect(state[0].stages?.find((stage) => stage.name === 'slides')?.selection).toEqual({
       model: 'parse-model',
       provider: 'apiproxy',
+    })
+  })
+
+  it('recovers a transcript-only recording without a parsing model', async () => {
+    const recording = {
+      ...slides,
+      task_id: 'recording-1',
+      type: 'recording',
+      status: 'failed',
+      model: '',
+      original_filename: 'lecture.mp3',
+      result: { workflow: { provider: 'note-api', recording: { sources: ['transcript'] } } },
+    }
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [{ ...folder, model: '', note_provider: 'note-api', tasks: [recording] }],
+    } as never)
+
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    const stage = state[0].stages?.find((item) => item.name === 'recording')
+    expect(stage?.selection).toBeUndefined()
+    expect(state[0].status).toBe('error')
+    expect(state[0].retryParams).toMatchObject({
+      model: '',
+      noteModel: 'note-model',
+      provider: 'note-api',
     })
   })
 
@@ -218,6 +251,33 @@ describe('folder-based task recovery', () => {
     expect(state[0].retryParams).toMatchObject({ noteModel: 'selected-model', provider: 'note-endpoint' })
     expect(runNoteStreamingForGeneratingNote).not.toHaveBeenCalled()
     expect(apiService.generateNoteStream).not.toHaveBeenCalled()
+  })
+
+  it('recovers the Agent writing shape and chapter Endpoint from an active task result', async () => {
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({ folders: [] })
+    vi.mocked(apiService.getActiveTasks).mockResolvedValue({
+      tasks: [
+        {
+          ...slides,
+          task_id: 'note-1',
+          type: 'note_generation',
+          status: 'processing',
+          result: {
+            note_selection: { model: 'gpt-5-codex', provider: 'agent:codex', mode: 'chaptered' },
+            chapter_selection: { model: 'gpt-4', provider: 'studio' },
+            workflow: { provider: 'parse-endpoint' },
+          },
+        },
+      ],
+    } as never)
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+    expect(state[0].retryParams).toMatchObject({
+      noteModel: 'gpt-5-codex',
+      provider: 'agent:codex',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    })
   })
 
   it.each([
@@ -609,6 +669,72 @@ describe('folder-based task recovery', () => {
       enrichment: true,
       retryParams: { provider: 'agent:codex' },
     })
+  })
+
+  it('restores a failed enrichment as a retryable card unless the reader removed it', async () => {
+    const task = {
+      ...slides,
+      task_id: 'enrich-1',
+      type: 'note_enrichment',
+      status: 'failed',
+      model: 'enrich-model',
+      error_message: 'Task timed out',
+      result: { workflow: { provider: 'agent:codex' } },
+    }
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [{ ...folder, tasks: [slides, task], can_generate: false }],
+    } as never)
+
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    expect(state).toHaveLength(1)
+    expect(state[0]).toMatchObject({
+      taskFolder: 'folder-1',
+      status: 'error',
+      enrichment: true,
+      errorMessage: 'Task timed out',
+      retryParams: { noteModel: 'enrich-model', provider: 'agent:codex' },
+    })
+    expect(state[0].stages).toEqual([
+      expect.objectContaining({ name: 'slides', status: 'completed' }),
+      expect.objectContaining({ name: 'note', status: 'error', taskId: 'enrich-1', errorMessage: 'Task timed out' }),
+    ])
+
+    rememberDismissal('skiplec.enrichment.dismissed:enrich-1')
+    state = []
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    expect(state).toEqual([])
+  })
+
+  it('waits for the newly added recording and leaves the failed enrichment retry to the reader', async () => {
+    const enrichment = {
+      ...slides,
+      task_id: 'enrich-1',
+      type: 'note_enrichment',
+      status: 'failed',
+      model: 'enrich-model',
+      error_message: 'Task timed out',
+      result: { workflow: { provider: 'agent:codex' } },
+    }
+    const recording = {
+      ...slides,
+      task_id: 'recording-2',
+      type: 'recording',
+      status: 'processing',
+      original_filename: 'lecture-2.mp3',
+    }
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [{ ...folder, tasks: [slides, enrichment, recording], can_generate: false }],
+    } as never)
+    vi.mocked(watchTaskWithStage).mockResolvedValue({ success: true })
+
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    expect(watchTaskWithStage).toHaveBeenCalledWith('recording-2', 'recording', 'recovered-folder-1', expect.anything())
+    await vi.waitFor(() => expect(state[0]).toMatchObject({ status: 'error', enrichment: true }))
+    expect(runNoteStreamingForGeneratingNote).not.toHaveBeenCalled()
+    expect(state[0].stages?.find((stage) => stage.name === 'recording')?.taskId).toBe('recording-2')
   })
 
   it('does not resurrect failed generation for a folder that already has its note', async () => {

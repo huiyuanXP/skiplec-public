@@ -1,5 +1,6 @@
 """Generation starts from the note version the user saw and keeps a newer save made while it ran."""
 
+# suggestion_tasks binds validate_user_model_access at import time; load it before tests patch the helper.
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -15,6 +16,7 @@ from app.core.db import engine
 from app.core.db_models import TaskJob
 from app.document_parsing import note_routes, processors, task_routes
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+from app.learning import suggestion_tasks  # noqa: F401
 from app.note_generation.chaptered.models import Outline, Usage
 from app.note_generation.chaptered.pipeline import OutlinePlan
 from app.notes import note_helpers, note_store
@@ -69,6 +71,8 @@ def _note_routes_patches(folder, tasks):
         patch.object(note_routes.trash, "ensure_live_note"),
         patch.object(note_routes, "paper_document_ids", return_value=set()),
         patch.object(note_routes, "task_manager", tasks),
+        patch("app.document_parsing.helpers.resolve_endpoint_for_dispatch", return_value="builtin"),
+        patch("app.document_parsing.helpers.validate_user_model_access"),
     )
 
 
@@ -93,6 +97,8 @@ def test_manual_markdown_generation_keeps_a_save_made_while_it_ran(note_folder):
         patches[5],
         patches[6],
         patches[7],
+        patches[8],
+        patches[9],
         patch.object(note_routes, "generate_note_from_task", side_effect=generate),
         patch.object(note_routes, "finish_generation"),
     ):
@@ -278,8 +284,8 @@ def test_retry_refreshes_note_base_version(note_folder):
     with (
         patch.object(task_routes, "task_manager", manager),
         patch.object(task_routes.trash, "ensure_live_task"),
-        patch.object(task_routes, "resolve_endpoint_for_dispatch", return_value="builtin"),
-        patch.object(task_routes, "validate_user_model_access"),
+        patch("app.document_parsing.helpers.resolve_endpoint_for_dispatch", return_value="builtin"),
+        patch("app.document_parsing.helpers.validate_user_model_access"),
         patch.object(task_routes, "note_base_version", return_value=5) as base_version,
         patch.object(task_routes, "dispatch_note_generation") as dispatch,
     ):
@@ -296,6 +302,148 @@ def test_retry_refreshes_note_base_version(note_folder):
     claimed = manager.transition_task.call_args.kwargs["result"]
     assert claimed["note_base_version"] == 5
     dispatch.assert_called_once()
+
+
+def test_retry_external_agent_whole_note_keeps_single_mode(note_folder):
+    task = SimpleNamespace(
+        id="agent-note-task",
+        status=TaskStatus.FAILED,
+        type=TaskType.NOTE_GENERATION,
+        clerk_user_id="clerk_testuser",
+        short_id="task-1",
+        original_filename="Note generation",
+        model="agent-model",
+        result={
+            "note_base_version": 1,
+            "note_selection": {"model": "agent-model", "provider": "agent:codex", "mode": "single"},
+            "workflow": {
+                "task_folder": "task-1",
+                "slides_task_id": "slides-task",
+                "recording_task_id": "recording-task",
+                "note_model": "agent-model",
+                "note_provider": "agent:codex",
+                "mode": "single",
+            },
+        },
+    )
+    tasks = {
+        "agent-note-task": task,
+        "slides-task": SimpleNamespace(id="slides-task", status=TaskStatus.COMPLETED),
+        "recording-task": SimpleNamespace(id="recording-task", status=TaskStatus.COMPLETED),
+    }
+    manager = MagicMock()
+    manager.get_task.side_effect = tasks.get
+
+    def claim(task_id, from_status, to_status, *, model=None, result=None, **_kwargs):
+        task.result = {**task.result, **(result or {})}
+        task.status = to_status
+        return True
+
+    manager.transition_task.side_effect = claim
+    needs_seen = []
+
+    def resolve(uid, provider, model, **kwargs):
+        needs_seen.append(kwargs.get("needs"))
+        return "agent:codex"
+
+    with (
+        patch.object(task_routes, "task_manager", manager),
+        patch.object(task_routes.trash, "ensure_live_task"),
+        patch("app.document_parsing.helpers.resolve_endpoint_for_dispatch", side_effect=resolve),
+        patch("app.document_parsing.helpers.validate_user_model_access"),
+        patch.object(task_routes, "note_base_version", return_value=5),
+        patch.object(task_routes, "dispatch_note_generation") as dispatch,
+    ):
+        response = task_routes.retry_task(
+            task_id="agent-note-task",
+            model="agent-model",
+            provider="agent:codex",
+            current_user=USER,
+        )
+
+    assert response["status"] == "pending"
+    dispatch.assert_called_once()
+    assert dispatch.call_args.kwargs["provider"] == "agent:codex"
+    assert dispatch.call_args.kwargs["mode"] == "single"
+    assert dispatch.call_args.kwargs["chapter_model"] == ""
+    assert needs_seen and needs_seen[0].value == "chat"
+    assert task.result["note_selection"] == {
+        "model": "agent-model",
+        "provider": "agent:codex",
+        "mode": "single",
+    }
+    assert task.result["workflow"]["mode"] == "single"
+    assert "chapter_model" not in task.result["workflow"]
+    assert "chapter_provider" not in task.result["workflow"]
+
+
+def test_retry_switching_to_an_endpoint_clears_the_agent_chapter_fields(note_folder):
+    task = SimpleNamespace(
+        id="agent-chapter-task",
+        status=TaskStatus.FAILED,
+        type=TaskType.NOTE_GENERATION,
+        clerk_user_id="clerk_testuser",
+        short_id="task-1",
+        original_filename="Note generation",
+        model="agent-model",
+        result={
+            "note_base_version": 1,
+            "note_selection": {"model": "agent-model", "provider": "agent:codex", "mode": "chaptered"},
+            "chapter_selection": {"model": "chapter-model", "provider": "chapter-endpoint"},
+            "workflow": {
+                "task_folder": "task-1",
+                "slides_task_id": "slides-task",
+                "recording_task_id": "recording-task",
+                "note_model": "agent-model",
+                "note_provider": "agent:codex",
+                "mode": "chaptered",
+                "chapter_model": "chapter-model",
+                "chapter_provider": "chapter-endpoint",
+            },
+        },
+    )
+    tasks = {
+        "agent-chapter-task": task,
+        "slides-task": SimpleNamespace(id="slides-task", status=TaskStatus.COMPLETED),
+        "recording-task": SimpleNamespace(id="recording-task", status=TaskStatus.COMPLETED),
+    }
+    manager = MagicMock()
+    manager.get_task.side_effect = tasks.get
+
+    def claim(task_id, from_status, to_status, *, model=None, result=None, **_kwargs):
+        task.result = {**task.result, **(result or {})}
+        task.status = to_status
+        return True
+
+    manager.transition_task.side_effect = claim
+    with (
+        patch.object(task_routes, "task_manager", manager),
+        patch.object(task_routes.trash, "ensure_live_task"),
+        patch("app.document_parsing.helpers.resolve_endpoint_for_dispatch", return_value="endpoint"),
+        patch("app.document_parsing.helpers.validate_user_model_access"),
+        patch.object(task_routes, "note_base_version", return_value=5),
+        patch.object(task_routes, "dispatch_note_generation") as dispatch,
+    ):
+        task_routes.retry_task(
+            task_id="agent-chapter-task",
+            model="pi-model",
+            provider="endpoint",
+            current_user=USER,
+        )
+
+    dispatch.assert_called_once()
+    assert dispatch.call_args.kwargs["provider"] == "endpoint"
+    assert dispatch.call_args.kwargs["mode"] == "chaptered"
+    assert dispatch.call_args.kwargs["chapter_model"] == ""
+    assert dispatch.call_args.kwargs["chapter_provider"] == ""
+    assert task.result["note_selection"] == {
+        "model": "pi-model",
+        "provider": "endpoint",
+        "mode": "chaptered",
+    }
+    assert task.result["chapter_selection"] is None
+    assert "chapter_model" not in task.result["workflow"]
+    assert "chapter_provider" not in task.result["workflow"]
 
 
 def test_note_base_version_maps_a_note_lock_timeout_to_503():
@@ -320,6 +468,8 @@ def test_manual_generation_does_not_create_a_task_when_the_note_lock_times_out(n
         patches[5],
         patches[6],
         patches[7],
+        patches[8],
+        patches[9],
         patch.object(
             note_routes.note_store,
             "current_note_version",
@@ -418,7 +568,8 @@ def test_outline_review_submit_uses_the_base_version_from_before_the_wait(
     else:
         current_version.assert_not_called()
     assert manager.transition_task.call_args.kwargs["result"] == {
-        "note_selection": {"model": "gpt-6-luna", "provider": "builtin"}
+        "note_selection": {"model": "gpt-6-luna", "provider": "builtin", "mode": "chaptered"},
+        "outline_review": {"language": "English", "provider": "builtin"},
     }
 
 

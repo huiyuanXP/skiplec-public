@@ -2,12 +2,15 @@ import { useState, useEffect, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X, Upload } from 'lucide-react'
 import { NoteFile, NoteCreationOptions } from '../types'
+import type { GenerationModelSelection, ModelPurpose, NoteGenerationMode } from '../services/api'
 import { UserModelSelector } from './UserModelSelector'
 import { DefaultModelNotice } from './DefaultModelNotice'
-import { useEndpointConfig, type EndpointId } from '../contexts/EndpointConfigContext'
+import { KnowledgeSuggestionNotice } from './KnowledgeSuggestionNotice'
+import { useModelCatalog } from '../contexts/ModelCatalogContext'
 import { usePurposeModelSelection } from '../hooks/usePurposeModelSelection'
 import { useToken } from '../contexts/TokenContext'
-import { endpointIssue } from '../lib/endpointState'
+import { automaticChoice, findSource, modelBlock } from '../lib/modelCatalog'
+import { isAgentSource } from '../lib/endpointState'
 import { cn } from '@/lib/utils'
 import {
   controlBandButton,
@@ -19,7 +22,16 @@ import {
 } from '@/components/ui/controls'
 import { ModalFrame } from '@/components/ui/ModalFrame'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { createNoteFile, getActiveGenerationFiles, normalizeNoteFile, recordingUsesTranscript } from '../lib/noteFiles'
+import {
+  addSlides,
+  createNoteFile,
+  getActiveGenerationFiles,
+  normalizeNoteFile,
+  recordingUsesScreenshots,
+  recordingUsesTranscript,
+  SLIDES_ACCEPT,
+  type NoteFileProblem,
+} from '../lib/noteFiles'
 import { loadNoteFilePreview } from '../lib/noteFilePreview'
 import { TermsAgreementCheckbox } from './TermsAgreementCheckbox'
 import { getReviewOutlinePreference, setReviewOutlinePreference } from '../pages/HtmlNotes/outlineReviewPreference'
@@ -39,6 +51,8 @@ import { useTranscriptionIssue } from '../hooks/useTranscriptionIssue'
 
 type FileType = 'recording' | 'slides' | 'subtitle'
 
+const NO_SEPARATORS = { nsSeparator: false, keySeparator: false, nest: false } as const
+
 interface NewNoteDialogProps {
   isOpen: boolean
   onClose: () => void
@@ -48,7 +62,7 @@ interface NewNoteDialogProps {
   topic?: string
 }
 
-type ParsingModels = Partial<Record<'slides' | 'recording', { model: string; provider: EndpointId }>>
+type ParsingModels = Partial<Record<'slides' | 'recording', GenerationModelSelection>>
 
 interface FileTypeConfig {
   accept: string
@@ -65,8 +79,8 @@ const FILE_TYPE_CONFIG: Record<'recording' | 'slides', FileTypeConfig> = {
     multiple: false,
   },
   slides: {
-    accept: '.pdf,.ppt,.pptx,.key',
-    uploadLabel: 'Upload presentation file',
+    accept: SLIDES_ACCEPT,
+    uploadLabel: 'Upload slides (PDF)',
     modelLabel: 'Parsing Model for Slides',
     multiple: true,
   },
@@ -205,16 +219,16 @@ function SourceSelectionRow({
 
 export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }: NewNoteDialogProps): ReactNode {
   const { t, i18n } = useTranslation()
-  const endpointConfig = useEndpointConfig()
-  const { activeEndpoint, chatModels } = endpointConfig
+  const catalog = useModelCatalog()
+  const { sources, status: catalogStatus } = catalog
   const {
     model: noteModel,
     provider: noteProvider,
     select: selectNoteModel,
-    selectAuto: selectAutoNoteModel,
   } = usePurposeModelSelection('note_generation', { resetKey: isOpen })
   const { balance, refreshBalance } = useToken()
   const [files, setFiles] = useState<NoteFile[]>([])
+  const [slideProblems, setSlideProblems] = useState<NoteFileProblem[]>([])
   const [wantsSubtitleFile, setWantsSubtitleFile] = useState(false)
   const [chosenLanguage, setChosenLanguage] = useState<string | null>(getNewNoteLanguage)
   const language = chosenLanguage ?? defaultOutputLanguage(i18n?.language)
@@ -226,6 +240,8 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [reviewOutline, setReviewOutline] = useState(getReviewOutlinePreference)
   const [parsing, setParsing] = useState<ParsingModels>({})
+  const [agentMode, setAgentMode] = useState<NoteGenerationMode>('single')
+  const [chapterChoice, setChapterChoice] = useState<GenerationModelSelection | null>(null)
   const {
     status: transcriptionStatus,
     issue,
@@ -235,8 +251,17 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
   } = useTranscriptionIssue(isOpen)
 
   useEffect(() => {
-    if (!isOpen) setParsing({})
+    if (!isOpen) {
+      setParsing({})
+      setAgentMode('single')
+      setChapterChoice(null)
+    }
   }, [isOpen])
+
+  useEffect(() => {
+    setAgentMode('single')
+    setChapterChoice(null)
+  }, [noteProvider, isOpen])
 
   useEffect(() => {
     if (!isOpen) return
@@ -250,7 +275,9 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
     if (isOpen) {
       void refreshBalance()
       if (initialFiles && initialFiles.length > 0) {
-        setFiles(initialFiles.map(normalizeNoteFile))
+        const admitted = addSlides([], initialFiles.map(normalizeNoteFile))
+        setFiles(admitted.files)
+        setSlideProblems(admitted.problems)
         setWantsSubtitleFile(initialFiles.some((file) => file.type === 'subtitle'))
       }
     }
@@ -269,7 +296,6 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
     }
   }, [files, wantsSubtitleFile])
 
-  const activeEndpointId = activeEndpoint?.endpoint_id ?? ''
   if (!isOpen) return null
 
   const getFilesByType = (type: FileType): NoteFile[] => files.filter((f) => f.type === type)
@@ -277,17 +303,25 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
   const subtitle = files.find((file) => file.type === 'subtitle')
   const activeGenerationFiles = getActiveGenerationFiles(files)
   const hasActiveRecording = activeGenerationFiles.some((file) => file.type === 'recording')
+  const recordingNeedsParsing = activeGenerationFiles.some(recordingUsesScreenshots)
   const hasActiveSlides = activeGenerationFiles.some((file) => file.type === 'slides')
-  const parsingReady = (type: keyof ParsingModels) => {
-    const choice = parsing[type]
-    return choice && !endpointIssue(endpointConfig, choice.provider) &&
-      chatModels.some((item) => item.id === choice.model && item.endpoint_id === choice.provider)
+  const catalogReady = catalogStatus === 'ready'
+  const slidesParsing = parsing.slides ?? automaticChoice(sources, 'slide_parsing')
+  const recordingParsing = parsing.recording ?? automaticChoice(sources, 'lecture_parsing')
+  const selectionReady = (purpose: ModelPurpose, selection: GenerationModelSelection | null): boolean => {
+    if (!catalogReady || !selection?.model || !selection.provider) return false
+    return modelBlock(sources, purpose, selection.provider, selection.model) === null
   }
-  const hasRequiredModels = Boolean(
-    noteModel && (noteProvider || activeEndpointId) && !endpointIssue(endpointConfig, noteProvider) &&
-    (!hasActiveRecording || parsingReady('recording')) &&
-    (!hasActiveSlides || parsingReady('slides')),
-  )
+  const noteSource = findSource(sources, noteProvider)
+  const noteIsAgent = isAgentSource(noteProvider)
+  const chapterSelection = chapterChoice ?? automaticChoice(sources, 'note_generation')
+  const chapterSource = chapterSelection ? findSource(sources, chapterSelection.provider) : null
+  const agentWritesWholeNote = Boolean(noteIsAgent && agentMode === 'single')
+  const hasRequiredModels = selectionReady('note_generation', { model: noteModel, provider: noteProvider }) &&
+    (!hasActiveSlides || selectionReady('slide_parsing', slidesParsing)) &&
+    (!recordingNeedsParsing || selectionReady('lecture_parsing', recordingParsing)) &&
+    (!noteIsAgent || agentMode === 'single' ||
+      (selectionReady('note_generation', chapterSelection) && chapterSource?.kind === 'endpoint'))
   const canSubmit = activeGenerationFiles.length > 0 && hasRequiredModels
   const isComplete = hasActiveRecording && hasActiveSlides
   const subtitleAllowed = files.some(recordingUsesTranscript)
@@ -303,32 +337,27 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
   const showTranscriptionChecking = transcriptionStatus === 'checking' && transcriptionNoticeApplies
   const showCoarse = coarse && !subtitle && subtitleAllowed
 
+  const writerSelection: GenerationModelSelection | null = noteIsAgent && agentMode === 'chaptered'
+    ? chapterSelection
+    : noteModel && noteProvider
+      ? { model: noteModel, provider: noteProvider }
+      : null
+
   // With usage-based billing, exact cost is unknown upfront.
   // Block only if balance is already negative (check_negative_balance handles server-side).
   const hasInsufficientBalance = balance !== null && balance < 0
 
   function addFiles(type: FileType, selectedFiles: File[]): void {
     const newFiles: NoteFile[] = selectedFiles.map((file) => createNoteFile(type, file))
-    setFiles((prev) => {
-      if (type !== 'slides') {
-        return [...prev.filter((f) => f.type !== type), newFiles[0]]
-      }
+    if (type !== 'slides') {
+      setFiles((prev) => [...prev.filter((f) => f.type !== type), newFiles[0]])
+      setSlideProblems([])
+      return
+    }
 
-      const nonSlides = prev.filter((f) => f.type !== 'slides')
-      const existingSlides = prev.filter((f) => f.type === 'slides')
-      const mergedSlides = [...existingSlides]
-
-      newFiles.forEach((newFile) => {
-        const existingIndex = mergedSlides.findIndex((file) => file.name === newFile.name)
-        if (existingIndex >= 0) {
-          mergedSlides[existingIndex] = newFile
-        } else {
-          mergedSlides.push(newFile)
-        }
-      })
-
-      return [...nonSlides, ...mergedSlides]
-    })
+    const admitted = addSlides(files, newFiles)
+    setFiles(admitted.files)
+    setSlideProblems(admitted.problems)
   }
 
   function removeFile(type: FileType, fileName?: string): void {
@@ -338,6 +367,7 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
       }
       return prev.filter((f) => f.type !== type)
     })
+    setSlideProblems([])
     if (type === 'subtitle') setWantsSubtitleFile(false)
   }
 
@@ -365,21 +395,32 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
   }
 
   function getSubmitOptions(): NoteCreationOptions {
-    return {
+    const options: NoteCreationOptions = {
       files: files.map(normalizeNoteFile),
       language,
       ...(topic && { topic }),
-      slidesModel: hasActiveSlides ? parsing.slides?.model : undefined,
-      slidesProvider: hasActiveSlides ? parsing.slides?.provider : undefined,
-      recordingModel: hasActiveRecording ? parsing.recording?.model : undefined,
-      recordingProvider: hasActiveRecording ? parsing.recording?.provider : undefined,
+      slidesModel: hasActiveSlides ? slidesParsing?.model : undefined,
+      slidesProvider: hasActiveSlides ? slidesParsing?.provider : undefined,
+      recordingModel: recordingNeedsParsing ? recordingParsing?.model : undefined,
+      recordingProvider: recordingNeedsParsing ? recordingParsing?.provider : undefined,
       noteModel,
-      noteProvider: noteProvider || activeEndpointId,
+      noteProvider,
     }
+    if (noteIsAgent) {
+      if (agentMode === 'chaptered' && chapterSelection) {
+        options.mode = 'chaptered'
+        options.chapterModel = chapterSelection.model
+        options.chapterProvider = chapterSelection.provider
+      } else {
+        options.mode = 'single'
+      }
+    }
+    return options
   }
 
   function handleClose(): void {
     setFiles([])
+    setSlideProblems([])
     setWantsSubtitleFile(false)
     setTermsAccepted(termsRemembered)
     setTermsShake(false)
@@ -441,18 +482,30 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
                 />
               ))}
             </ul>
-            <div className="space-y-tight">
-              <p className="text-xs text-muted-foreground">{t(cfg.modelLabel)}</p>
-              <UserModelSelector
-                trapTab
-                purpose={type === 'recording' ? 'lecture_parsing' : 'slide_parsing'}
-                selectedModel={parsing[type]?.model ?? ''}
-                selectedProvider={parsing[type]?.provider}
-                onModelSelect={(model, provider) => setParsing((prev) => ({ ...prev, [type]: { model, provider } }))}
-              />
-            </div>
+            {type === 'slides' || selectedFiles.some(recordingUsesScreenshots) ? (
+              <div className="space-y-tight">
+                <p className="text-xs text-muted-foreground">{t(cfg.modelLabel)}</p>
+                <UserModelSelector
+                  trapTab
+                  purpose={type === 'recording' ? 'lecture_parsing' : 'slide_parsing'}
+                  selectedModel={(type === 'recording' ? recordingParsing : slidesParsing)?.model ?? ''}
+                  selectedProvider={(type === 'recording' ? recordingParsing : slidesParsing)?.provider}
+                  onModelSelect={(model, provider) => setParsing((prev) => ({ ...prev, [type]: { model, provider } }))}
+                />
+              </div>
+            ) : null}
           </>
         ) : upload}
+        {type === 'slides' &&
+          slideProblems.map((problem) => (
+            <p
+              key={`${problem.key}:${problem.values?.name ?? ''}`}
+              role="alert"
+              className="text-xs text-destructive"
+            >
+              {t(problem.key, { ...NO_SEPARATORS, ...problem.values })}
+            </p>
+          ))}
       </section>
     )
   }
@@ -651,25 +704,85 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
             selectedModel={noteModel}
             selectedProvider={noteProvider || undefined}
             onModelSelect={selectNoteModel}
-            onModelSelectAuto={selectAutoNoteModel}
             openUpward
           />
         </div>
 
-        <label className="flex cursor-pointer items-start gap-2 text-sm text-foreground">
+        {noteIsAgent && noteSource && (
+          <div className="space-y-tight" data-testid="agent-note-mode">
+            <div role="radiogroup" aria-label={t('Chapter writer')} className="space-y-tight">
+              <label className="flex cursor-pointer items-start gap-2 text-sm text-foreground">
+                <input
+                  type="radio"
+                  name="note-agent-mode"
+                  value="single"
+                  checked={agentMode === 'single'}
+                  onChange={() => setAgentMode('single')}
+                  className="mt-0.5 size-4 shrink-0 accent-foreground"
+                />
+                <span>
+                  {t('Let {{agent}} write the whole note', { agent: noteSource.label })}
+                  <span className="block text-xs text-muted-foreground">
+                    {t('Uses login quota, without outline review')}
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 text-sm text-foreground">
+                <input
+                  type="radio"
+                  name="note-agent-mode"
+                  value="chaptered"
+                  checked={agentMode === 'chaptered'}
+                  onChange={() => setAgentMode('chaptered')}
+                  className="mt-0.5 size-4 shrink-0 accent-foreground"
+                />
+                <span>
+                  {t('Let {{agent}} write the outline; an API model writes the chapters', { agent: noteSource.label })}
+                </span>
+              </label>
+            </div>
+            {agentMode === 'chaptered' && (
+              <div className="space-y-tight">
+                <UserModelSelector
+                  trapTab
+                  endpointsOnly
+                  purpose="note_generation"
+                  selectedModel={chapterSelection?.model ?? ''}
+                  selectedProvider={chapterSelection?.provider}
+                  onModelSelect={(model, provider) => setChapterChoice({ model, provider })}
+                  openUpward
+                  showSetDefault={false}
+                />
+                <p className="text-xs text-muted-foreground">{t('Chapters are billed by API usage')}</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        <KnowledgeSuggestionNotice writer={writerSelection} />
+
+        <label
+          className={cn(
+            'flex items-start gap-2 text-sm text-foreground',
+            agentWritesWholeNote ? 'cursor-not-allowed text-muted-foreground' : 'cursor-pointer',
+          )}
+        >
           <input
             type="checkbox"
-            checked={reviewOutline}
+            checked={agentWritesWholeNote ? false : reviewOutline}
+            disabled={agentWritesWholeNote}
             onChange={(e) => {
               setReviewOutline(e.target.checked)
               setReviewOutlinePreference(e.target.checked)
             }}
-            className="mt-0.5 size-4 shrink-0 accent-foreground"
+            className="mt-0.5 size-4 shrink-0 accent-foreground disabled:cursor-not-allowed"
           />
           <span>
             {t('Review the outline before generating')}
             <span className="block text-xs text-muted-foreground">
-              {t('You can edit the chapters before generating the note.')}
+              {agentWritesWholeNote
+                ? t('There is no separate outline step when writing the whole note at once')
+                : t('You can edit the chapters before generating the note.')}
             </span>
           </span>
         </label>

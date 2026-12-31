@@ -28,6 +28,14 @@ vi.mock('../../hooks/useOnboarding', () => ({
   useOnboarding: vi.fn(),
 }))
 
+vi.mock('../../contexts/ModelCatalogContext', () => {
+  const catalog = { sources: [], status: 'ready', error: null, refresh: async () => undefined }
+  return {
+    useModelCatalog: () => catalog,
+    useOptionalModelCatalog: () => catalog,
+  }
+})
+
 vi.mock('../../contexts/EndpointConfigContext', () => ({
   useOptionalEndpointConfig: () => undefined,
   useEndpointConfig: () => ({ endpointId: 'openai' }),
@@ -162,9 +170,7 @@ vi.mock('./useNoteManagement', () => ({
     handleConfirmQuotedContext: vi.fn(),
     handleEditorTextSelect: vi.fn(),
     handleAttachQuotedContext: vi.fn(),
-    defaultModel: 'gpt-4o',
-    selectedChatModel: 'gpt-4o',
-    setSelectedChatModel: vi.fn(),
+    chatSelection: { model: 'gpt-4o', provider: 'openai', thinking: '', select: vi.fn() },
   }),
 }))
 

@@ -2,9 +2,13 @@ import { useState } from 'react'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
-import { __resetAvailableModelsCache } from './UserModelSelector'
 import type { NewNoteDialog as NewNoteDialogComponent } from './NewNoteDialog'
-import type { TranscriptionSettingsResponse } from '../services/api'
+import type {
+  ModelCatalogSource,
+  ModelDefaultEntry,
+  TranscriptionSettingsResponse,
+} from '../services/api'
+import { createNoteFile } from '../lib/noteFiles'
 
 vi.hoisted(() => vi.stubEnv('VITE_AUTH_MODE', 'local'))
 
@@ -14,17 +18,25 @@ let mockIsAdmin = false
 let mockLocalAuthMode = true
 let mockTranscriptionResponse: TranscriptionSettingsResponse = { settings: null, issue: null }
 const mockGetTranscriptionSettings = vi.fn(() => Promise.resolve(mockTranscriptionResponse))
-let mockSelectedModels = ['gpt-4']
-let mockAvailableModels = [
-  { id: 'gpt-4', name: 'GPT-4' },
-  { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo' },
-]
-let mockExtraChatModels: { id: string; name: string; endpoint_id: string }[] = []
+const catalogState = vi.hoisted(() => ({
+  sources: [] as ModelCatalogSource[],
+  status: 'ready' as 'loading' | 'ready' | 'failed',
+  error: null as string | null,
+  refresh: async () => undefined,
+}))
 const modelDefaultsState = vi.hoisted(() => ({
   current: null as {
     defaults: Record<
       string,
-      { profile_id?: string | null; profile_name?: string | null; endpoint_id: string; model: string; source: string; invalidated: null }
+      {
+        profile_id?: string | null
+        profile_name?: string | null
+        endpoint_id: string
+        model: string
+        thinking?: string
+        source: string
+        invalidated: ModelDefaultEntry['invalidated']
+      }
     > | null
     loading?: boolean
     error?: string | null
@@ -34,11 +46,59 @@ const modelDefaultsState = vi.hoisted(() => ({
   } | null,
 }))
 
-let mockAvailableModelsByPurpose = {
-  note_generation: [{ id: 'gpt-4', name: 'GPT-4' }],
-  parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-  slide_parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-  lecture_parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
+function makeSource(
+  source: string,
+  label: string,
+  kind: 'endpoint' | 'agent' = 'endpoint',
+  models: { id: string; label?: string; blocked?: Record<string, { code: string; reason: string }> }[] = [
+    { id: 'gpt-4', label: 'GPT-4' },
+    { id: 'gpt-3.5-turbo', label: 'GPT-3.5 Turbo' },
+  ],
+  options: { usable?: boolean; code?: string; reason?: string; is_default?: boolean } = {},
+): ModelCatalogSource {
+  return {
+    source,
+    provider_id: kind === 'agent' ? source.slice('agent:'.length) : 'pi',
+    endpoint_id: kind === 'endpoint' ? source : '',
+    label,
+    kind,
+    driver: kind === 'endpoint' ? 'openai_chat' : '',
+    is_default: options.is_default ?? false,
+    usable: options.usable ?? true,
+    code: options.code ?? '',
+    reason: options.reason ?? '',
+    models: models.map((model) => ({
+      id: model.id,
+      label: model.label ?? model.id,
+      thinking_options: [],
+      blocked: model.blocked ?? {},
+    })),
+  }
+}
+
+function setDefaults(
+  model = 'gpt-4',
+  endpoint = 'studio',
+  source = 'saved',
+  extra: Record<string, {
+    endpoint_id: string
+    model: string
+    source: string
+    invalidated: ModelDefaultEntry['invalidated']
+    thinking?: string
+  }> = {},
+): void {
+  modelDefaultsState.current = {
+    defaults: {
+      note_generation: { endpoint_id: endpoint, model, source, invalidated: null, thinking: '' },
+      ...extra,
+    },
+    loading: false,
+    error: null,
+    savingPurpose: null,
+    refreshDefaults: vi.fn(),
+    saveDefault: vi.fn(),
+  }
 }
 
 // Mock react-i18next
@@ -70,40 +130,27 @@ vi.mock('../contexts/AuthContext', () => ({
 }))
 
 let mockBalance = 1000
+const mockRefreshBalance = vi.fn()
 vi.mock('../contexts/TokenContext', () => ({
   useToken: () => ({
     balance: mockBalance,
     loading: false,
     error: null,
-    refreshBalance: vi.fn(),
+    refreshBalance: mockRefreshBalance,
   }),
 }))
 
-// Mock EndpointConfigContext
-vi.mock('../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => ({
-    configStatus: 'ready',
-    config: {
-      selectedModels: mockSelectedModels,
-    },
-    activeEndpoint: { endpoint_id: 'studio', display_name: 'Studio' },
-    endpoints: [
-      { endpoint_id: 'studio', display_name: 'Studio' },
-      ...mockExtraChatModels.map((model) => ({ endpoint_id: model.endpoint_id, display_name: model.endpoint_id })),
-    ],
-    availableModels: mockAvailableModels,
-    chatModels: [
-      ...mockAvailableModels
-        .filter((model) => mockSelectedModels.includes(model.id))
-        .map((model) => ({ ...model, endpoint_id: 'studio' })),
-      ...mockExtraChatModels,
-    ],
-  }),
+vi.mock('../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState,
+  useOptionalModelCatalog: () => catalogState,
+}))
+
+vi.mock('../contexts/WorkspaceExitContext', () => ({
+  useWorkspaceNavigation: () => ({ leave: (action: () => void) => action(), navigate: vi.fn() }),
 }))
 
 vi.mock('../services/api', () => ({
   apiService: {
-    getAvailableModels: () => Promise.resolve(mockAvailableModelsByPurpose),
     getTranscriptionSettings: () => mockGetTranscriptionSettings(),
   },
 }))
@@ -116,8 +163,6 @@ vi.mock('../contexts/ModelDefaultsContext', () => ({
 vi.mock('../lib/noteFilePreview', () => ({
   loadNoteFilePreview: vi.fn().mockResolvedValue(null),
 }))
-
-beforeEach(__resetAvailableModelsCache)
 
 describe('NewNoteDialog', () => {
   let NewNoteDialog: typeof NewNoteDialogComponent
@@ -135,19 +180,9 @@ describe('NewNoteDialog', () => {
     mockIsAdmin = false
     mockLocalAuthMode = true
     mockTranscriptionResponse = { settings: null, issue: null }
-    mockSelectedModels = ['gpt-4']
-    mockAvailableModels = [
-      { id: 'gpt-4', name: 'GPT-4' },
-      { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo' },
-    ]
-    mockAvailableModelsByPurpose = {
-      note_generation: [{ id: 'gpt-4', name: 'GPT-4' }],
-      parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-      slide_parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-      lecture_parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-    }
-    modelDefaultsState.current = null
-    mockExtraChatModels = []
+    catalogState.status = 'ready'
+    catalogState.sources = [makeSource('studio', 'Studio', 'endpoint', undefined, { is_default: true })]
+    setDefaults()
   })
 
   it('shows the topic a note starts from', () => {
@@ -173,34 +208,20 @@ describe('NewNoteDialog', () => {
   })
 
   it('opens with the note generation default model', async () => {
-    mockSelectedModels = ['gpt-4', 'gpt-3.5-turbo']
-    mockAvailableModelsByPurpose = {
-      ...mockAvailableModelsByPurpose,
-      note_generation: [
-        { id: 'gpt-4', name: 'GPT-4' },
-        { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo' },
-      ],
-    }
-    modelDefaultsState.current = {
-      defaults: {
-        note_generation: {
-          endpoint_id: 'studio',
-          model: 'gpt-3.5-turbo',
-          source: 'saved',
-          invalidated: null,
-        },
-      },
-      saveDefault: vi.fn(),
-    }
+    setDefaults('gpt-3.5-turbo')
 
     render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
 
-    const selector = screen.getByRole('button', { name: 'note_generation model' })
+    const selector = screen.getByRole('button', { name: 'GPT-3.5 Turbo · Studio' })
     await waitFor(() => expect(selector).toHaveTextContent('GPT-3.5 Turbo'))
-    expect(modelDefaultsState.current.saveDefault).not.toHaveBeenCalled()
+    expect(modelDefaultsState.current?.saveDefault).not.toHaveBeenCalled()
   })
 
   function setExternalAgentDefault() {
+    catalogState.sources = [
+      makeSource('studio', 'Studio', 'endpoint', undefined, { is_default: true }),
+      makeSource('agent:codex', 'Codex', 'agent', [{ id: 'gpt-5-codex' }]),
+    ]
     modelDefaultsState.current = {
       defaults: {
         note_generation: {
@@ -220,7 +241,7 @@ describe('NewNoteDialog', () => {
     }
   }
 
-  it('submits an external Agent default model with its agent source as provider', async () => {
+  it('submits an external Agent default model with its agent source and single mode', async () => {
     setExternalAgentDefault()
     const user = userEvent.setup()
     render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
@@ -229,23 +250,23 @@ describe('NewNoteDialog', () => {
     await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
     const generateButton = screen.getByRole('button', { name: 'Generate Note' })
     await waitFor(() => expect(generateButton).toBeEnabled())
-    expect(screen.getByRole('button', { name: 'note_generation model' })).toHaveTextContent('gpt-5-codex')
+    expect(screen.getByRole('button', { name: 'gpt-5-codex · Codex' })).toHaveTextContent('gpt-5-codex')
     await user.click(generateButton)
     expect(mockOnSubmit).toHaveBeenCalledWith(
-      expect.objectContaining({ noteModel: 'gpt-5-codex', noteProvider: 'agent:codex' }),
+      expect.objectContaining({ noteModel: 'gpt-5-codex', noteProvider: 'agent:codex', mode: 'single' }),
     )
+    const [options] = mockOnSubmit.mock.calls[0]
+    expect(options).not.toHaveProperty('chapterModel')
+    expect(options).not.toHaveProperty('chapterProvider')
   })
 
   it('waits for the default note model, then submits it from another endpoint outside the note model list', async () => {
-    mockSelectedModels = ['listed-model']
-    mockAvailableModels = [{ id: 'listed-model', name: 'Listed Model' }]
-    mockExtraChatModels = [{ id: 'server-default', name: 'Server Default', endpoint_id: 'other' }]
-    mockAvailableModelsByPurpose = {
-      note_generation: [{ id: 'listed-model', name: 'Listed Model' }],
-      parsing: [{ id: 'listed-model', name: 'Listed Model' }],
-      slide_parsing: [{ id: 'listed-model', name: 'Listed Model' }],
-      lecture_parsing: [{ id: 'listed-model', name: 'Listed Model' }],
-    }
+    catalogState.sources = [
+      makeSource('studio', 'Studio', 'endpoint', [{ id: 'listed-model', label: 'Listed Model' }], {
+        is_default: true,
+      }),
+      makeSource('other', 'Other', 'endpoint', [{ id: 'server-default', label: 'Server Default' }]),
+    ]
     const refreshDefaults = vi.fn()
     modelDefaultsState.current = {
       defaults: null,
@@ -283,14 +304,18 @@ describe('NewNoteDialog', () => {
   })
 
   it('explains a failed default model read, keeps the file through Retry and submits the loaded default', async () => {
-    mockSelectedModels = ['listed-model']
-    mockAvailableModels = [{ id: 'listed-model', name: 'Listed Model' }]
-    mockAvailableModelsByPurpose = {
-      note_generation: [{ id: 'listed-model', name: 'Listed Model' }],
-      parsing: [{ id: 'listed-model', name: 'Listed Model' }],
-      slide_parsing: [{ id: 'listed-model', name: 'Listed Model' }],
-      lecture_parsing: [{ id: 'listed-model', name: 'Listed Model' }],
-    }
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [
+          { id: 'listed-model', label: 'Listed Model' },
+          { id: 'server-default', label: 'Server Default' },
+        ],
+        { is_default: true },
+      ),
+    ]
     const refreshDefaults = vi.fn(async () => {
       modelDefaultsState.current = {
         defaults: {
@@ -365,7 +390,7 @@ describe('NewNoteDialog', () => {
     render(<Launcher />)
     const trigger = screen.getByRole('button', { name: 'New note' })
     await user.click(trigger)
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
     expect(screen.getByText('deck.pdf')).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(screen.queryByText('Create New Note')).not.toBeInTheDocument()
@@ -378,13 +403,12 @@ describe('NewNoteDialog', () => {
   it('dismisses only the model list on Escape and keeps the uploaded file', async () => {
     const user = userEvent.setup()
     render(<NewNoteDialog isOpen onClose={mockOnClose} onSubmit={mockOnSubmit} />)
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
-    const trigger = screen.getByRole('button', { name: 'note_generation model' })
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
+    const trigger = screen.getAllByRole('button', { name: 'GPT-4 · Studio' }).at(-1)!
     await user.click(trigger)
-    await user.tab()
-    expect(screen.getByRole('button', { name: 'GPT-4' })).toHaveFocus()
+    expect(screen.getByRole('option', { name: /GPT-4/ })).toBeInTheDocument()
     await user.keyboard('{Escape}')
-    expect(screen.queryByRole('button', { name: 'GPT-4' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /GPT-4/ })).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
     expect(screen.getByText('deck.pdf')).toBeInTheDocument()
     expect(mockOnClose).not.toHaveBeenCalled()
@@ -455,7 +479,7 @@ describe('NewNoteDialog', () => {
     const termsCheckbox = () => screen.queryByRole('checkbox', { name: 'terms_agree_local' })
     expect(termsCheckbox()).toBeInTheDocument()
 
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
     const generate = () => screen.getByRole('button', { name: 'Generate Note' })
     await waitFor(() => expect(generate()).toBeEnabled())
     await user.click(generate())
@@ -468,7 +492,7 @@ describe('NewNoteDialog', () => {
 
     await user.click(screen.getByRole('button', { name: 'New note' }))
     expect(termsCheckbox()).not.toBeInTheDocument()
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
     await waitFor(() => expect(generate()).toBeEnabled())
     await user.click(generate())
     expect(mockOnSubmit).toHaveBeenCalledTimes(2)
@@ -479,7 +503,7 @@ describe('NewNoteDialog', () => {
     const user = userEvent.setup()
     render(<ReopenableDialog />)
     await user.click(screen.getByRole('button', { name: 'New note' }))
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
     const generate = () => screen.getByRole('button', { name: 'Generate Note' })
     await waitFor(() => expect(generate()).toBeEnabled())
     await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
@@ -513,7 +537,7 @@ describe('NewNoteDialog', () => {
     const user = userEvent.setup()
     render(<ReopenableDialog />)
     await user.click(screen.getByRole('button', { name: 'New note' }))
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
     const generate = () => screen.getByRole('button', { name: 'Generate Note' })
     await waitFor(() => expect(generate()).toBeEnabled())
     await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
@@ -523,7 +547,7 @@ describe('NewNoteDialog', () => {
     await user.click(screen.getByRole('button', { name: 'New note' }))
     const termsCheckbox = screen.getByRole('checkbox', { name: 'terms_agree_local' })
     expect(termsCheckbox).not.toBeChecked()
-    await user.upload(screen.getByLabelText('Upload presentation file'), new File(['slides'], 'deck.pdf'))
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), new File(['slides'], 'deck.pdf'))
     await waitFor(() => expect(generate()).toBeEnabled())
     await user.click(generate())
     expect(mockOnSubmit).toHaveBeenCalledTimes(1)
@@ -562,9 +586,9 @@ describe('NewNoteDialog', () => {
     expect(generateButton).toBeDisabled()
   })
 
-  it('keeps Generate Note disabled until the required models are ready', async () => {
-    mockSelectedModels = []
-    mockAvailableModels = []
+  it('keeps Generate Note disabled until the model catalog is ready', async () => {
+    catalogState.status = 'loading'
+    catalogState.sources = []
     const user = userEvent.setup()
     const { rerender } = render(
       <NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />,
@@ -580,23 +604,60 @@ describe('NewNoteDialog', () => {
     expect(generateButton).toBeDisabled()
     expect(mockOnSubmit).not.toHaveBeenCalled()
 
-    mockSelectedModels = ['gpt-4']
-    mockAvailableModels = [{ id: 'gpt-4', name: 'GPT-4' }]
+    catalogState.status = 'ready'
+    catalogState.sources = [makeSource('studio', 'Studio', 'endpoint', undefined, { is_default: true })]
     rerender(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
 
     await waitFor(() => expect(generateButton).toBeEnabled())
   })
 
-  it('accepts a parsing model served by another enabled endpoint', async () => {
-    mockSelectedModels = ['note-model']
-    mockAvailableModels = [{ id: 'note-model', name: 'Note Model' }]
-    mockExtraChatModels = [{ id: 'qwen3.8:27b', name: 'qwen3.8:27b', endpoint_id: 'lab' }]
-    mockAvailableModelsByPurpose = {
-      note_generation: [{ id: 'note-model', name: 'Note Model' }],
-      parsing: [{ id: 'qwen3.8:27b', name: 'qwen3.8:27b' }],
-      slide_parsing: [{ id: 'qwen3.8:27b', name: 'qwen3.8:27b' }],
-      lecture_parsing: [{ id: 'qwen3.8:27b', name: 'qwen3.8:27b' }],
-    }
+  it('blocks submission when the note model is blocked for the purpose', async () => {
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [{ id: 'gpt-4', label: 'GPT-4', blocked: { note_generation: { code: 'blocked', reason: 'Not available' } } }],
+        { is_default: true },
+      ),
+    ]
+    const user = userEvent.setup()
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    const slides = document.querySelector<HTMLInputElement>('input[type="file"][accept=".pdf,.ppt,.pptx,.key"]')
+    if (!slides) throw new Error('Missing slide picker')
+    await user.upload(slides, new File(['slides'], 'deck.pdf', { type: 'application/pdf' }))
+    await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
+    expect(screen.getByRole('button', { name: 'Generate Note' })).toBeDisabled()
+  })
+
+  it('uses the automatic parsing choice from another endpoint and submits its source', async () => {
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [
+          {
+            id: 'note-model',
+            label: 'Note Model',
+            blocked: {
+              parsing: { code: 'blocked', reason: 'Not for parsing' },
+              slide_parsing: { code: 'blocked', reason: 'Not for parsing' },
+              lecture_parsing: { code: 'blocked', reason: 'Not for parsing' },
+            },
+          },
+        ],
+        { is_default: true },
+      ),
+      makeSource('lab', 'Lab', 'endpoint', [
+        {
+          id: 'qwen3.8:27b',
+          label: 'qwen3.8:27b',
+          blocked: { note_generation: { code: 'blocked', reason: 'Not for notes' } },
+        },
+      ]),
+    ]
+    setDefaults('note-model', 'studio')
     const user = userEvent.setup()
     render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
 
@@ -604,50 +665,88 @@ describe('NewNoteDialog', () => {
       'input[type="file"][accept=".pdf,.ppt,.pptx,.key"]',
     ) as HTMLInputElement
     await user.upload(slideInput, new File(['slides'], 'deck.pdf', { type: 'application/pdf' }))
+    expect(screen.getByRole('button', { name: 'qwen3.8:27b · Lab' })).toHaveTextContent('qwen3.8:27b')
     await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
 
     const generateButton = screen.getByRole('button', { name: 'Generate Note' })
     await waitFor(() => expect(generateButton).toBeEnabled())
     await user.click(generateButton)
-    expect(mockOnSubmit).toHaveBeenCalledWith(expect.objectContaining({ slidesModel: 'qwen3.8:27b', slidesProvider: 'lab', noteModel: 'note-model' }))
-    mockExtraChatModels = []
+    expect(mockOnSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slidesModel: 'qwen3.8:27b',
+        slidesProvider: 'lab',
+        noteModel: 'note-model',
+        noteProvider: 'studio',
+      }),
+    )
   })
 
-  it('holds the parsing endpoint when a second endpoint supplies the same model', async () => {
-    mockExtraChatModels = [{ id: 'lens', name: 'Lens', endpoint_id: 'scanner' }]
-    mockAvailableModelsByPurpose.slide_parsing = [{ id: 'lens', name: 'Lens' }]
+  it('submits the chosen endpoint source when two endpoints offer the same model name', async () => {
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [
+          {
+            id: 'gpt-4',
+            label: 'GPT-4',
+            blocked: {
+              parsing: { code: 'blocked', reason: 'Not for parsing' },
+              slide_parsing: { code: 'blocked', reason: 'Not for parsing' },
+              lecture_parsing: { code: 'blocked', reason: 'Not for parsing' },
+            },
+          },
+        ],
+        { is_default: true },
+      ),
+      makeSource('scanner', 'Scanner', 'endpoint', [{ id: 'lens', label: 'Lens' }]),
+      makeSource('other', 'Other', 'endpoint', [{ id: 'lens', label: 'Lens' }]),
+    ]
     const user = userEvent.setup()
-    const props = { isOpen: true, onClose: mockOnClose, onSubmit: mockOnSubmit }
-    const { rerender } = render(<NewNoteDialog {...props} />)
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
     const slides = document.querySelector<HTMLInputElement>('input[type="file"][accept=".pdf,.ppt,.pptx,.key"]')
     if (!slides) throw new Error('Missing slide picker')
     await user.upload(slides, new File(['slides'], 'deck.pdf', { type: 'application/pdf' }))
     const submit = screen.getByRole('button', { name: 'Generate Note' })
     await waitFor(() => expect(submit).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Lens · Scanner' })).toHaveTextContent('Scanner')
 
-    mockExtraChatModels = [{ id: 'lens', name: 'Lens', endpoint_id: 'other' }]
-    rerender(<NewNoteDialog {...props} />)
-    expect(screen.getByText('Endpoint removed')).toBeVisible()
-    expect(submit).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'slide_parsing model' }))
-    await user.click(await screen.findByRole('button', { name: 'Lens' }))
+    await user.click(screen.getByRole('button', { name: 'Lens · Scanner' }))
+    await user.click(within(screen.getByRole('group', { name: 'Other' })).getByRole('option', { name: 'Lens' }))
     await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
     await user.click(submit)
-    expect(mockOnSubmit).toHaveBeenCalledWith(expect.objectContaining({ slidesProvider: 'other', noteProvider: 'studio' }))
+    expect(mockOnSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ slidesModel: 'lens', slidesProvider: 'other', noteProvider: 'studio' }),
+    )
   })
 
   it('submits only purpose-approved parsing and note models', async () => {
-    mockSelectedModels = ['parse-model', 'note-model']
-    mockAvailableModels = [
-      { id: 'parse-model', name: 'Parse Model' },
-      { id: 'note-model', name: 'Note Model' },
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [
+          {
+            id: 'parse-model',
+            label: 'Parse Model',
+            blocked: { note_generation: { code: 'blocked', reason: 'Not for notes' } },
+          },
+          {
+            id: 'note-model',
+            label: 'Note Model',
+            blocked: {
+              parsing: { code: 'blocked', reason: 'Not for parsing' },
+              slide_parsing: { code: 'blocked', reason: 'Not for parsing' },
+              lecture_parsing: { code: 'blocked', reason: 'Not for parsing' },
+            },
+          },
+        ],
+        { is_default: true },
+      ),
     ]
-    mockAvailableModelsByPurpose = {
-      note_generation: [{ id: 'note-model', name: 'Note Model' }],
-      parsing: [{ id: 'parse-model', name: 'Parse Model' }],
-      slide_parsing: [{ id: 'parse-model', name: 'Parse Model' }],
-      lecture_parsing: [{ id: 'parse-model', name: 'Parse Model' }],
-    }
+    setDefaults('note-model', 'studio')
     const user = userEvent.setup()
     render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
 
@@ -664,8 +763,50 @@ describe('NewNoteDialog', () => {
     expect(mockOnSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
         slidesModel: 'parse-model',
+        slidesProvider: 'studio',
         noteModel: 'note-model',
+        noteProvider: 'studio',
       }),
+    )
+  })
+
+  it('lets a manual parsing choice override the automatic choice and keeps its source', async () => {
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [
+          {
+            id: 'gpt-4',
+            label: 'GPT-4',
+            blocked: {
+              parsing: { code: 'blocked', reason: 'Not for parsing' },
+              slide_parsing: { code: 'blocked', reason: 'Not for parsing' },
+              lecture_parsing: { code: 'blocked', reason: 'Not for parsing' },
+            },
+          },
+        ],
+        { is_default: true },
+      ),
+      makeSource('lab', 'Lab', 'endpoint', [{ id: 'lens', label: 'Lens' }]),
+      makeSource('backup', 'Backup', 'endpoint', [{ id: 'scanner', label: 'Scanner' }]),
+    ]
+    const user = userEvent.setup()
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    const slides = document.querySelector<HTMLInputElement>('input[type="file"][accept=".pdf,.ppt,.pptx,.key"]')
+    if (!slides) throw new Error('Missing slide picker')
+    await user.upload(slides, new File(['slides'], 'deck.pdf', { type: 'application/pdf' }))
+    await user.click(screen.getByRole('button', { name: 'Lens · Lab' }))
+    await user.click(
+      within(screen.getByRole('group', { name: 'Backup' })).getByRole('option', { name: 'Scanner' }),
+    )
+    await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
+    const submit = screen.getByRole('button', { name: 'Generate Note' })
+    await waitFor(() => expect(submit).toBeEnabled())
+    await user.click(submit)
+    expect(mockOnSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ slidesModel: 'scanner', slidesProvider: 'backup' }),
     )
   })
 
@@ -673,7 +814,7 @@ describe('NewNoteDialog', () => {
     const user = userEvent.setup()
     render(<NewNoteDialog isOpen onClose={mockOnClose} onSubmit={mockOnSubmit} />)
     const slides = new File(['slides'], 'slides.pdf', { type: 'application/pdf' })
-    await user.upload(screen.getByLabelText('Upload presentation file'), slides)
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), slides)
     const language = screen.getByRole('combobox', { name: 'Output Language' })
     await user.selectOptions(language, 'German (Deutsch)')
     expect(language).toHaveValue('Deutsch')
@@ -720,7 +861,7 @@ describe('NewNoteDialog', () => {
 
     render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
 
-    expect(screen.getByRole('button', { name: 'note_generation model' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'GPT-4 · Studio' })).toBeInTheDocument()
     expect(screen.queryByTestId('model-selector')).not.toBeInTheDocument()
   })
 
@@ -763,10 +904,44 @@ describe('NewNoteDialog', () => {
     const secondSlide = new File(['second'], 'deck-2.pdf', { type: 'application/pdf' })
 
     await user.upload(slideInput, firstSlide)
-    await user.upload(screen.getByLabelText('Upload presentation file'), secondSlide)
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), secondSlide)
 
     expect(screen.getByText('deck-1.pdf')).toBeInTheDocument()
     expect(screen.getByText('deck-2.pdf')).toBeInTheDocument()
+  })
+
+  it('keeps the first slide when a second slide has the same name and explains the duplicate', async () => {
+    const user = userEvent.setup()
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+
+    const slideInput = document.querySelector('input[type="file"][accept=".pdf,.ppt,.pptx,.key"]') as HTMLInputElement
+    const firstSlide = new File(['first'], 'slides.pdf', { type: 'application/pdf' })
+    const secondSlide = new File(['second'], 'slides.pdf', { type: 'application/pdf' })
+    await user.upload(slideInput, firstSlide)
+    await user.upload(screen.getByLabelText('Upload slides (PDF)'), secondSlide)
+
+    expect(screen.getAllByText('slides.pdf')).toHaveLength(1)
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Two slide files are both named “slides.pdf”. The first one is kept. Rename the other file, then add it again.',
+    )
+
+    await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
+    await user.click(screen.getByRole('button', { name: 'Generate Note' }))
+    expect(mockOnSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: [expect.objectContaining({ name: 'slides.pdf', type: 'slides', file: firstSlide })],
+      }),
+    )
+  })
+
+  it('asks for a PDF when the initial slide is a PowerPoint file', () => {
+    const pptx = createNoteFile('slides', new File(['ppt'], 'deck.pptx'))
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} initialFiles={[pptx]} />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'PowerPoint and Keynote files need to be exported to PDF first. Choose the exported PDF.',
+    )
+    expect(screen.queryByText('deck.pptx')).not.toBeInTheDocument()
   })
 
   it('submits per-file selected sources for note generation', async () => {
@@ -900,6 +1075,56 @@ describe('NewNoteDialog', () => {
     )
   })
 
+  it('shows and requires the recording parsing model only while the recording uses screenshots', async () => {
+    mockTranscriptionResponse = { settings: null, issue: unconfiguredIssue }
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [{
+          id: 'text-only',
+          label: 'Text Only',
+          blocked: { lecture_parsing: { code: 'vision_unsupported', reason: 'This model cannot read images.' } },
+        }],
+        { is_default: true },
+      ),
+    ]
+    setDefaults('text-only', 'studio')
+    const user = userEvent.setup()
+    render(<NewNoteDialog isOpen onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    await screen.findByRole('link', { name: 'Set up transcription' })
+
+    const recordingInput = document.querySelector(
+      'input[type="file"][accept="audio/*,video/*,.ts"]',
+    ) as HTMLInputElement
+    await user.upload(recordingInput, new File(['recording'], 'lecture.mp4', { type: 'video/mp4' }))
+    await user.click(screen.getByRole('checkbox', { name: /I have subtitle file/ }))
+    await user.upload(screen.getByLabelText('Upload subtitle file'), new File(['text'], 'captions.srt'))
+    await user.click(screen.getByLabelText('Use screenshots'))
+    await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
+
+    expect(screen.queryByText('Parsing Model for Recording')).not.toBeInTheDocument()
+    const submit = screen.getByRole('button', { name: 'Generate Note' })
+    await waitFor(() => expect(submit).toBeEnabled())
+
+    await user.click(screen.getByLabelText('Use screenshots'))
+    expect(screen.getByText('Parsing Model for Recording')).toBeInTheDocument()
+    await waitFor(() => expect(submit).toBeDisabled())
+
+    await user.click(screen.getByLabelText('Use screenshots'))
+    await waitFor(() => expect(submit).toBeEnabled())
+    await user.click(submit)
+    expect(mockOnSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      recordingModel: undefined,
+      recordingProvider: undefined,
+    }))
+    const [options] = mockOnSubmit.mock.calls[0]
+    expect(options.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'recording', selectedSources: ['transcript'] }),
+    ]))
+  })
+
   it('keeps slides-only notes usable when transcription is not set up', async () => {
     mockTranscriptionResponse = { settings: null, issue: unconfiguredIssue }
     const user = userEvent.setup()
@@ -1000,6 +1225,7 @@ describe('NewNoteDialog', () => {
       expect.objectContaining({
         noteModel: 'gpt-5-codex',
         noteProvider: 'agent:codex',
+        mode: 'single',
         files: expect.arrayContaining([expect.objectContaining({ type: 'recording' })]),
       }),
     )
@@ -1103,6 +1329,159 @@ describe('NewNoteDialog', () => {
     expect(mockGetTranscriptionSettings).not.toHaveBeenCalled()
   })
 
+  it('explains the external Agent chapter writer options and disabled outline review', () => {
+    setExternalAgentDefault()
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+
+    const group = screen.getByRole('radiogroup', { name: 'Chapter writer' })
+    const wholeNote = within(group).getByRole('radio', { name: /Let Codex write the whole note/ })
+    const outline = within(group).getByRole('radio', {
+      name: /Let Codex write the outline; an API model writes the chapters/,
+    })
+    expect(wholeNote).toBeChecked()
+    expect(outline).not.toBeChecked()
+    expect(screen.getByText('Uses login quota, without outline review')).toBeInTheDocument()
+    expect(screen.queryByText('Chapters are billed by API usage')).not.toBeInTheDocument()
+
+    const review = screen.getByRole('checkbox', { name: /Review the outline before generating/ })
+    expect(review).toBeDisabled()
+    expect(review).not.toBeChecked()
+    expect(
+      screen.getByText('There is no separate outline step when writing the whole note at once'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByTestId('knowledge-suggestion-note'),
+    ).toHaveTextContent(
+      'After generation, knowledge suggestions are organized automatically with gpt-5-codex (Codex, Uses login quota).',
+    )
+    const change = screen.getByRole('link', { name: 'Change' })
+    expect(change).toHaveAttribute('href', '/setting?section=models#defaults')
+    expect(change).toHaveAttribute('target', '_blank')
+  })
+
+  it('sends the API chapter writer model and source when an external Agent writes the outline', async () => {
+    catalogState.sources = [
+      makeSource(
+        'studio',
+        'Studio',
+        'endpoint',
+        [
+          { id: 'gpt-4', label: 'GPT-4' },
+          { id: 'gpt-3.5-turbo', label: 'GPT-3.5 Turbo' },
+        ],
+        { is_default: true },
+      ),
+      makeSource('agent:codex', 'Codex', 'agent', [{ id: 'gpt-5-codex' }]),
+    ]
+    setDefaults('gpt-5-codex', 'agent:codex')
+    const user = userEvent.setup()
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+
+    await user.click(
+      screen.getByRole('radio', { name: /Let Codex write the outline; an API model writes the chapters/ }),
+    )
+    const agentMode = screen.getByTestId('agent-note-mode')
+    expect(within(agentMode).getByText('Chapters are billed by API usage')).toBeInTheDocument()
+    const chapterTrigger = within(agentMode).getByRole('button', { name: 'GPT-4 · Studio' })
+    expect(chapterTrigger).toHaveTextContent('GPT-4')
+    await user.click(chapterTrigger)
+    expect(screen.queryByRole('group', { name: 'Codex' })).not.toBeInTheDocument()
+    await user.click(within(screen.getByRole('group', { name: 'Studio' })).getByRole('option', { name: 'GPT-3.5 Turbo' }))
+
+    const review = screen.getByRole('checkbox', { name: /Review the outline before generating/ })
+    expect(review).toBeEnabled()
+    expect(
+      screen.getByTestId('knowledge-suggestion-note'),
+    ).toHaveTextContent(
+      'After generation, knowledge suggestions are organized automatically with GPT-3.5 Turbo (Studio, Billed by API usage).',
+    )
+
+    const slides = document.querySelector<HTMLInputElement>('input[type="file"][accept=".pdf,.ppt,.pptx,.key"]')
+    if (!slides) throw new Error('Missing slide picker')
+    await user.upload(slides, new File(['slides'], 'deck.pdf', { type: 'application/pdf' }))
+    await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
+    const submit = screen.getByRole('button', { name: 'Generate Note' })
+    await waitFor(() => expect(submit).toBeEnabled())
+    await user.click(submit)
+    expect(mockOnSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        noteModel: 'gpt-5-codex',
+        noteProvider: 'agent:codex',
+        mode: 'chaptered',
+        chapterModel: 'gpt-3.5-turbo',
+        chapterProvider: 'studio',
+      }),
+    )
+  })
+
+  it('uses the saved knowledge suggestion default when one exists', () => {
+    setDefaults('gpt-4', 'studio', 'saved', {
+      knowledge_suggestion: {
+        endpoint_id: 'studio',
+        model: 'gpt-3.5-turbo',
+        source: 'saved',
+        invalidated: null,
+      },
+    })
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    expect(screen.getByTestId('knowledge-suggestion-note')).toHaveTextContent(
+      'After generation, knowledge suggestions are organized automatically with GPT-3.5 Turbo (Studio, Billed by API usage).',
+    )
+  })
+
+  it('shows the retained knowledge suggestion default when it was invalidated', () => {
+    setDefaults('gpt-4', 'studio', 'saved', {
+      knowledge_suggestion: {
+        endpoint_id: 'studio',
+        model: 'gpt-4',
+        source: 'fallback',
+        invalidated: {
+          profile_id: 'p-old',
+          profile_name: 'Old Profile',
+          endpoint_id: 'studio',
+          model: 'gpt-removed',
+          reason: 'model_unavailable',
+        },
+      },
+    })
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    expect(screen.getByTestId('knowledge-suggestion-note')).toHaveTextContent(
+      'After generation, knowledge suggestions are organized automatically with gpt-removed (Studio, Billed by API usage).',
+    )
+  })
+
+  it('omits billing wording from the knowledge suggestion line on the hosted edition', () => {
+    mockLocalAuthMode = false
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    const line = screen.getByTestId('knowledge-suggestion-note')
+    expect(line).toHaveTextContent(
+      'After generation, knowledge suggestions are organized automatically with GPT-4 (Studio).',
+    )
+    expect(line).not.toHaveTextContent('Billed by API usage')
+    expect(line).not.toHaveTextContent('Uses login quota')
+  })
+
+  it('submits the selected source when two endpoints offer the same note model name', async () => {
+    catalogState.sources = [
+      makeSource('studio', 'Studio', 'endpoint', [{ id: 'gpt-4', label: 'GPT-4' }], { is_default: true }),
+      makeSource('other', 'Other', 'endpoint', [{ id: 'gpt-4', label: 'GPT-4' }]),
+    ]
+    const user = userEvent.setup()
+    render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
+    const slides = document.querySelector<HTMLInputElement>('input[type="file"][accept=".pdf,.ppt,.pptx,.key"]')
+    if (!slides) throw new Error('Missing slide picker')
+    await user.upload(slides, new File(['slides'], 'deck.pdf', { type: 'application/pdf' }))
+    await user.click(screen.getAllByRole('button', { name: 'GPT-4 · Studio' }).at(-1)!)
+    await user.click(within(screen.getByRole('group', { name: 'Other' })).getByRole('option', { name: 'GPT-4' }))
+    await user.click(screen.getByRole('checkbox', { name: 'terms_agree_local' }))
+    const submit = screen.getByRole('button', { name: 'Generate Note' })
+    await waitFor(() => expect(submit).toBeEnabled())
+    await user.click(submit)
+    expect(mockOnSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ noteModel: 'gpt-4', noteProvider: 'other' }),
+    )
+  })
+
   it('should not render helper annotation copy for cost or parsing model hints', async () => {
     const user = userEvent.setup()
     render(<NewNoteDialog isOpen={true} onClose={mockOnClose} onSubmit={mockOnSubmit} />)
@@ -1147,17 +1526,11 @@ describe('NewNoteDialog warning dialog', () => {
     localStorage.clear()
     i18nState.language = 'en'
     mockIsAdmin = false
-    mockSelectedModels = ['gpt-4']
-    mockAvailableModels = [
-      { id: 'gpt-4', name: 'GPT-4' },
-      { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo' },
-    ]
-    mockAvailableModelsByPurpose = {
-      note_generation: [{ id: 'gpt-4', name: 'GPT-4' }],
-      parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-      slide_parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-      lecture_parsing: [{ id: 'gpt-4', name: 'GPT-4' }],
-    }
+    mockLocalAuthMode = true
+    mockTranscriptionResponse = { settings: null, issue: null }
+    catalogState.status = 'ready'
+    catalogState.sources = [makeSource('studio', 'Studio', 'endpoint', undefined, { is_default: true })]
+    setDefaults()
   })
 
   it('keeps the draft and attached materials open when buying tokens', async () => {

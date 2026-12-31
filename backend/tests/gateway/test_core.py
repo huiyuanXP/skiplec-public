@@ -318,6 +318,23 @@ def test_openai_responses_protocol_maps_request_and_response(gateway_http):
     assert payload["usage"] == {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12, "call_id": payload["call_id"]}
 
 
+def test_openai_responses_protocol_maps_reasoning_effort(gateway_http):
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"output_text": "hi"}, request=request)
+
+    gateway_http["handler"] = handler
+    prepared = make_prepared(make_endpoint(driver="openai_responses", protocol="openai_responses"))
+
+    prepared.complete([{"role": "user", "content": "hello"}], extra={"reasoning_effort": "high"})
+
+    body = json.loads(captured[0].content)
+    assert body["reasoning"] == {"effort": "high"}
+    assert "reasoning_effort" not in body
+
+
 def test_upstream_timeout_maps_to_504_with_call_id(gateway_http, monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("slow upstream", request=request)

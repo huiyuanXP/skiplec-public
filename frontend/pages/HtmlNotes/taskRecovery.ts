@@ -4,8 +4,15 @@ import { captureError } from '../../lib/errors'
 import type { TaskStatus, UnfinishedTaskFolder } from '../../services/api/types'
 import type { GeneratingNote, GeneratingStage, StageStatus } from '../../types'
 import { taskStageText, watchTaskWithStage, type WatchTaskResult } from './noteGenerationTaskPoller'
-import { runNoteStreamingForGeneratingNote, type StreamingDeps } from './noteGenerationStreaming'
+import {
+  retrySelectionFields,
+  runNoteStreamingForGeneratingNote,
+  type StreamingDeps,
+} from './noteGenerationStreaming'
 import { followNoteTask, loadOutlineReview } from './followNoteTask'
+import { isAgentSource } from '../../lib/endpointState'
+import { isDismissed } from '../../lib/dismissals'
+import type { NoteStreamSelection } from '../../types'
 
 export interface TaskRecoveryDeps extends StreamingDeps {
   existingNotes?: GeneratingNote[]
@@ -21,12 +28,48 @@ const isParsing = (task: TaskStatus) => task.type === 'slides' || task.type === 
 const isNoteTask = (task: TaskStatus) => task.type === 'note_generation' || task.type === 'note_enrichment'
 const isFailed = (task: TaskStatus) => ['failed', 'cancelled', 'timed_out', 'error'].includes(task.status)
 
+/** The failure card a reader removed stays gone across refreshes until a newer note task writes. */
+export function enrichmentDismissalKey(taskId: string): string {
+  return `skiplec.enrichment.dismissed:${taskId}`
+}
+
 function latestTasks(tasks: TaskStatus[]): TaskStatus[] {
   const latest = new Map<string, TaskStatus>()
   for (const task of [...tasks].sort((a, b) => b.created_at.localeCompare(a.created_at))) {
     if (!latest.has(task.type)) latest.set(task.type, task)
   }
   return [...latest.values()]
+}
+
+/** Transcript-only recordings run no LLM work, so their stage carries no parsing model. */
+function recordingUsesScreenshots(task: TaskStatus): boolean {
+  const result = task.result as {
+    workflow?: { recording?: { sources?: unknown }; selected_sources?: unknown }
+    inputs?: { selected_sources?: unknown }
+  } | undefined
+  const sources = result?.workflow?.recording?.sources
+    ?? result?.workflow?.selected_sources
+    ?? result?.inputs?.selected_sources
+  if (Array.isArray(sources)) return sources.includes('screenshot')
+  if (typeof sources === 'string') {
+    return sources.split(',').some((source) => source.trim().toLowerCase() === 'screenshot')
+  }
+  return true
+}
+
+/** Note choice recorded with a folder, including an external Agent's writing shape and chapter writer. */
+function folderNoteSelection(folder: UnfinishedTaskFolder, fallbackProvider: string): NoteStreamSelection {
+  const provider = folder.note_provider || fallbackProvider
+  const model = folder.note_model || folder.model
+  if (!isAgentSource(provider)) return { model, provider }
+  if (folder.note_mode !== 'chaptered') return { model, provider, mode: 'single' }
+  return {
+    model,
+    provider,
+    mode: 'chaptered',
+    ...(folder.chapter_model ? { chapterModel: folder.chapter_model } : {}),
+    ...(folder.chapter_provider ? { chapterProvider: folder.chapter_provider } : {}),
+  }
 }
 
 function toStage(task: TaskStatus, t: StreamingDeps['t']): GeneratingStage {
@@ -44,7 +87,8 @@ function toStage(task: TaskStatus, t: StreamingDeps['t']): GeneratingStage {
             : 'processing'
   return {
     name,
-    selection: isParsing(task) && task.result?.workflow?.provider
+    selection: isParsing(task) && task.model && task.result?.workflow?.provider
+      && (task.type !== 'recording' || recordingUsesScreenshots(task))
       ? { model: task.model, provider: task.result.workflow.provider }
       : undefined,
     label,
@@ -89,8 +133,21 @@ export async function recoverActiveTasks(
         model: task.model,
         note_model: noteSelection?.model || task.model,
         note_provider: noteSelection?.provider || '',
+        note_mode: noteSelection?.mode || '',
+        chapter_model: task.result?.chapter_selection?.model || '',
+        chapter_provider: task.result?.chapter_selection?.provider || '',
         provider: task.result?.workflow?.provider || deps.provider,
       })
+    }
+    for (const [folderKey, folder] of inventory) {
+      const noteTask = latestTasks(folder.tasks).find(isNoteTask)
+      if (
+        noteTask?.type === 'note_enrichment' &&
+        isFailed(noteTask) &&
+        isDismissed(enrichmentDismissalKey(noteTask.task_id))
+      ) {
+        inventory.delete(folderKey)
+      }
     }
     deps.setGeneratingNotes((prev) =>
       prev.filter(
@@ -126,9 +183,8 @@ export async function recoverActiveTasks(
       const review = reviewNote ? await loadOutlineReview(folder.task_folder) : undefined
       const stages = parsing.map((task) => {
         const stage = toStage(task, deps.t)
-        return stage.selection
-          ? stage
-          : { ...stage, selection: { model: task.model, provider: folder.provider || deps.provider } }
+        if (stage.selection || (task.type === 'recording' && !recordingUsesScreenshots(task))) return stage
+        return { ...stage, selection: { model: task.model, provider: folder.provider || deps.provider } }
       })
       stages.push(
         noteTask && noteTask.status !== 'completed'
@@ -136,6 +192,14 @@ export async function recoverActiveTasks(
           : { name: 'note', label: deps.t('Note Generation'), status: 'pending', progress: 0 },
       )
       const failed = stages.find((stage) => stage.status === 'error')
+      const savedSelection = folderNoteSelection(folder, deps.provider)
+      const noteSelection: NoteStreamSelection =
+        noteTask?.type === 'note_enrichment'
+          ? {
+              model: noteTask.model,
+              provider: noteTask.result?.workflow?.provider || savedSelection.provider,
+            }
+          : savedSelection
       const note: GeneratingNote = {
         id,
         taskId: activeNote?.task_id || parsing[0]?.task_id || '',
@@ -173,12 +237,8 @@ export async function recoverActiveTasks(
         retryParams: {
           files: parsing.map((task) => ({ type: task.type as 'slides' | 'recording', name: task.original_filename })),
           language: '',
+          ...retrySelectionFields(noteSelection),
           model: folder.model,
-          noteModel: folder.note_model,
-          provider:
-            (noteTask?.type === 'note_enrichment' && noteTask.result?.workflow?.provider) ||
-            folder.note_provider ||
-            deps.provider,
         },
       }
       // React may run the updater after this call has claimed the poll.
@@ -277,16 +337,24 @@ async function resumePolling(
     )
     return
   }
-  const model = folder.note_model || folder.model
-  const provider = folder.note_provider || deps.provider
+  // The folder already has its note; the unfinished work is an enrichment the reader retries
+  // from the card, so the newly transcribed recording continues it.
+  if (latestTasks(folder.tasks).find(isNoteTask)?.type === 'note_enrichment') {
+    deps.setGeneratingNotes((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status: 'error' } : item)),
+    )
+    return
+  }
+  const selection = folderNoteSelection(folder, deps.provider)
   await runNoteStreamingForGeneratingNote(
     id,
     folder.task_folder,
-    model,
+    selection.model,
     '',
     fetchNotes,
     selectNote,
-    { ...deps, provider },
+    { ...deps, provider: selection.provider },
     true,
+    selection,
   )
 }

@@ -70,7 +70,10 @@ interface PdfEngine {
   cancelled: boolean
 }
 
-type DocumentTarget = { setDocument(pdfDocument: PDFDocumentProxy | null): void }
+type DocumentTarget = {
+  setDocument(pdfDocument: PDFDocumentProxy | null): void
+  _pagesCapability?: { promise: Promise<unknown> }
+}
 
 function normalizeScale(scale: number): number {
   if (!Number.isFinite(scale)) return 1
@@ -508,7 +511,11 @@ export function usePdfViewer(options: {
       resizeObserver?.disconnect()
       if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
       abortController.abort()
-      ;(viewer as unknown as DocumentTarget).setDocument(null)
+      const documentTarget = viewer as unknown as DocumentTarget
+      documentTarget.setDocument(null)
+      // A first-page read still in flight rejects once the transport is destroyed;
+      // PDFViewer 4 records that rejection on its reset pages promise, which has no observer.
+      void documentTarget._pagesCapability?.promise.catch(() => undefined)
       linkService.setDocument(null)
       const task = engine.loadingTask
       if (task) void task.destroy().catch(() => undefined)

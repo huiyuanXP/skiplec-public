@@ -789,6 +789,144 @@ it('keeps the selected provider for a namespaced regeneration model', async () =
   finishStream()
   await run
 })
+it('sends the explicit selection source and single mode and stores them for retries', async () => {
+  const { deps, note } = setup()
+  deps.setGeneratingNotes((prev) =>
+    prev.map((n) => ({
+      ...n,
+      retryParams: { files: [], language: 'zh', model: 'old', provider: 'old', noteModel: 'old' },
+    })),
+  )
+  const run = runNoteStreamingForGeneratingNote(
+    'gen', 'folder', 'old', 'zh', vi.fn(), vi.fn(), deps, true,
+    { model: 'gpt-5-codex', provider: 'agent:codex', mode: 'single' },
+  )
+  const call = vi.mocked(apiService.generateNoteStream).mock.calls[0]
+  expect(call[1]).toBe('gpt-5-codex')
+  expect(call[3]).toBe('agent:codex')
+  expect(call[6]).toEqual({ reviewOutline: true, mode: 'single' })
+  expect(note().retryParams).toMatchObject({
+    model: 'gpt-5-codex',
+    provider: 'agent:codex',
+    noteModel: 'gpt-5-codex',
+    mode: 'single',
+  })
+  expect(note().retryParams?.chapterModel).toBeUndefined()
+  expect(note().retryParams?.chapterProvider).toBeUndefined()
+  finishStream()
+  await run
+})
+
+it('sends the Agent outline and API chapter writer source with chaptered mode', async () => {
+  const { deps, note } = setup()
+  deps.setGeneratingNotes((prev) =>
+    prev.map((n) => ({
+      ...n,
+      retryParams: { files: [], language: 'zh', model: 'old', provider: 'old' },
+    })),
+  )
+  const run = runNoteStreamingForGeneratingNote(
+    'gen', 'folder', 'old', 'zh', vi.fn(), vi.fn(), deps, true,
+    {
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    },
+  )
+  const call = vi.mocked(apiService.generateNoteStream).mock.calls[0]
+  expect(call[1]).toBe('gpt-5-codex')
+  expect(call[3]).toBe('agent:codex')
+  expect(call[6]).toEqual({
+    reviewOutline: true,
+    mode: 'chaptered',
+    chapterModel: 'gpt-4',
+    chapterProvider: 'studio',
+  })
+  expect(note().retryParams).toMatchObject({
+    model: 'gpt-5-codex',
+    provider: 'agent:codex',
+    noteModel: 'gpt-5-codex',
+    mode: 'chaptered',
+    chapterModel: 'gpt-4',
+    chapterProvider: 'studio',
+  })
+  finishStream()
+  await run
+})
+
+it('clears the Agent mode and chapter source from retry parameters when a new stream uses an Endpoint', async () => {
+  const { deps, note } = setup()
+  deps.setGeneratingNotes((prev) =>
+    prev.map((n) => ({
+      ...n,
+      retryParams: {
+        files: [],
+        language: 'zh',
+        model: 'gpt-5-codex',
+        provider: 'agent:codex',
+        noteModel: 'gpt-5-codex',
+        mode: 'chaptered',
+        chapterModel: 'gpt-4',
+        chapterProvider: 'studio',
+      },
+    })),
+  )
+  const run = runNoteStreamingForGeneratingNote(
+    'gen', 'folder', 'gpt-4', 'zh', vi.fn(), vi.fn(), deps, true,
+    { model: 'gpt-4', provider: 'studio' },
+  )
+  expect(note().retryParams).toMatchObject({ model: 'gpt-4', provider: 'studio', noteModel: 'gpt-4' })
+  expect(note().retryParams).not.toHaveProperty('mode')
+  expect(note().retryParams).not.toHaveProperty('chapterModel')
+  expect(note().retryParams).not.toHaveProperty('chapterProvider')
+  finishStream()
+  await run
+})
+
+it('changes only the chapter writer when a model is chosen while reviewing an Agent outline', async () => {
+  const { deps, note } = setup()
+  deps.setGeneratingNotes((prev) =>
+    prev.map((n) => ({
+      ...n,
+      retryParams: {
+        files: [],
+        language: 'zh',
+        model: 'gpt-5-codex',
+        provider: 'agent:codex',
+        noteModel: 'gpt-5-codex',
+        mode: 'chaptered',
+        chapterModel: 'gpt-4',
+        chapterProvider: 'studio',
+      },
+    })),
+  )
+  vi.mocked(apiService.submitOutlineReview).mockResolvedValue({ taskId: 'task-1', taskFolder: 'folder' })
+
+  await runNoteStreamingForGeneratingNote('gen', 'folder', 'gpt-5-codex', 'zh', vi.fn(), vi.fn(), deps, true, {
+    taskId: 'task-1',
+    outline: reviewDoc,
+    selection: { model: 'qwen', provider: 'backup' },
+  })
+
+  expect(note().retryParams).toMatchObject({
+    model: 'gpt-5-codex',
+    provider: 'agent:codex',
+    noteModel: 'gpt-5-codex',
+    mode: 'chaptered',
+    chapterModel: 'qwen',
+    chapterProvider: 'backup',
+  })
+  expect(apiService.submitOutlineReview).toHaveBeenCalledWith(
+    'folder',
+    'task-1',
+    reviewDoc,
+    expect.any(Function),
+    expect.any(Function),
+    { model: 'qwen', provider: 'backup' },
+  )
+})
 
 
 describe('retryOutlineReviewForGeneratingNote', () => {

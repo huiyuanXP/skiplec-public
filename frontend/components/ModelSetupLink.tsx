@@ -8,13 +8,15 @@ import { cn } from '@/lib/utils'
 interface ModelSetupLinkProps {
   /** Settings item fragment inside Models, such as `mineru`. */
   item?: string
+  /** Visible text replacing the default link label. */
+  label?: string
   /** Close the surrounding dialog or popover before leaving. */
   onBeforeNavigate?: () => void
   className?: string
 }
 
 /** Text link to the model settings that saves any open workspace before leaving. */
-export function ModelSetupLink({ item, onBeforeNavigate, className }: ModelSetupLinkProps): JSX.Element | null {
+export function ModelSetupLink({ item, label, onBeforeNavigate, className }: ModelSetupLinkProps): JSX.Element | null {
   const { t } = useTranslation()
   const { navigate } = useWorkspaceNavigation()
   // Hosted accounts cannot edit Endpoints or keys, so the settings link stays self-hosted only.
@@ -32,7 +34,7 @@ export function ModelSetupLink({ item, onBeforeNavigate, className }: ModelSetup
         navigate(settingsSectionUrl('models', item))
       }}
     >
-      {t('Open model settings')}
+      {label ?? t('Open model settings')}
     </button>
   )
 }

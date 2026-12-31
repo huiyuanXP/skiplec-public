@@ -43,7 +43,8 @@ assert(['chromium', 'webkit'].includes(engine), `SMOKE_BROWSER must be chromium 
 
 async function launchBrowser() {
   if (engine === 'webkit') return webkit.launch()
-  const attempts = [{ channel: 'chrome', headless: true }, { headless: true }]
+  // The browser package-lock.json pins comes first: a machine's own Chrome can be any version.
+  const attempts = [{ headless: true }, { channel: 'chrome', headless: true }]
   const failures = []
 
   for (const options of attempts) {

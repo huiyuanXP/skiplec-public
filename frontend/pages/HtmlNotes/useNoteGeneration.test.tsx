@@ -1,7 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiService, type StreamingNoteMessage, type TaskStatus } from '../../services/api'
+import { apiService, type StreamingNoteMessage, type TaskStatus, type UnfinishedTaskFolder } from '../../services/api'
 import type { GeneratingNote, NoteFile } from '../../types'
 import type { UseNoteGenerationReturn } from './useNoteGeneration'
 import { useNoteGeneration } from './useNoteGeneration'
@@ -9,6 +9,7 @@ import { GeneratingNotePanel } from './GeneratingNotePanel'
 import { ApiError } from '../../services/api/client'
 import { registerNoteGenerationApi } from '../../services/api/noteGenerationApi'
 import { captureError } from '../../lib/errors'
+import { trackNoteGenerationFailed } from '../../lib/analytics'
 
 const navigationState = vi.hoisted(() => ({ navigate: vi.fn() }))
 
@@ -27,6 +28,51 @@ vi.mock('../../contexts/EndpointConfigContext', () => ({
   useEndpointConfig: () => ({ endpointId: 'slides-a' }),
 }))
 vi.mock('../../contexts/TokenContext', () => ({ useToken: () => ({ refreshBalance: vi.fn() }) }))
+const catalogState = vi.hoisted(() => ({
+  status: 'ready' as const,
+  error: null,
+  refresh: async () => undefined,
+  sources: ['A', 'B', 'parse-endpoint', 'note-endpoint', 'slides-a'].map((source) => ({
+    source,
+    provider_id: 'pi',
+    endpoint_id: source,
+    label: source,
+    kind: 'endpoint' as 'endpoint' | 'agent',
+    driver: 'openai_chat',
+    is_default: source === 'A',
+    usable: true,
+    code: '',
+    reason: '',
+    models: ['shared', 'other', 'parse-model', 'note-model', 'm'].map((id) => ({
+      id,
+      label: id,
+      thinking_options: [],
+      blocked: {},
+    })),
+  })),
+}))
+const agentCodexSource = {
+  source: 'agent:codex',
+  provider_id: 'codex',
+  endpoint_id: '',
+  label: 'Codex',
+  kind: 'agent' as const,
+  driver: '',
+  is_default: false,
+  usable: true,
+  code: '',
+  reason: '',
+  models: ['gpt-5-codex'].map((id) => ({
+    id,
+    label: id,
+    thinking_options: [],
+    blocked: {},
+  })),
+}
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState,
+  useOptionalModelCatalog: () => catalogState,
+}))
 vi.mock('../../contexts/WorkspaceExitContext', () => ({
   useWorkspaceNavigation: () => ({
     navigate: navigationState.navigate,
@@ -44,7 +90,7 @@ const creation = vi.hoisted(() => ({
 }))
 vi.mock('../../services/api/presignedUpload', () => ({
   uploadFilePresigned: creation.upload,
-  shouldUsePresignedUpload: () => false,
+  uploadMaterialAdditionPresigned: creation.upload,
 }))
 vi.mock('../../services/api', async () => ({
   API_BASE_URL: '/api',
@@ -114,6 +160,67 @@ describe('retrying the last failed images of a note', () => {
     expect(fetchNotes).toHaveBeenCalled()
     expect(result.current.selectedGeneratingNoteId).toBeNull()
   })
+
+  it('keeps the card editable when the last failed images finish but the Agent chapter writer is unavailable', () => {
+    vi.clearAllMocks()
+    const previous = catalogState.sources
+    catalogState.sources = [
+      ...previous,
+      {
+        source: 'agent:codex',
+        provider_id: 'codex',
+        endpoint_id: '',
+        label: 'Codex',
+        kind: 'agent',
+        driver: '',
+        is_default: false,
+        usable: true,
+        code: '',
+        reason: '',
+        models: ['gpt-5-codex'].map((id) => ({
+          id,
+          label: id,
+          thinking_options: [],
+          blocked: {},
+        })),
+      },
+    ]
+    try {
+      const { result } = renderHook(() => useNoteGeneration())
+      act(() => {
+        result.current.setGeneratingNotes([{
+          id: 'card',
+          taskId: '',
+          taskFolder: 'folder',
+          title: 'Lecture',
+          content: '',
+          createdAt: new Date(),
+          status: 'partial_failure',
+          stages: [{ name: 'note', label: 'Note Generation', status: 'pending', progress: 0 }],
+          retryParams: {
+            files: [],
+            language: 'en',
+            model: 'parse-model',
+            noteModel: 'gpt-5-codex',
+            provider: 'agent:codex',
+            mode: 'chaptered',
+            chapterModel: 'removed-model',
+            chapterProvider: 'removed',
+          },
+        }])
+      })
+      act(() => result.current.handleFailedImagesUpdate('card', [], vi.fn(), vi.fn()))
+      expect(apiService.generateNoteStream).not.toHaveBeenCalled()
+      expect(result.current.generatingNotes[0].status).toBe('error')
+      expect(result.current.generatingNotes[0].stages?.[0]).toMatchObject({
+        name: 'note',
+        status: 'error',
+        errorMessage: 'Source removed · Choose another model.',
+      })
+    } finally {
+      catalogState.sources = previous
+    }
+  })
 })
 
 let currentHook: UseNoteGenerationReturn | null = null
@@ -131,11 +238,9 @@ function InteractionHarness({ note }: { note?: GeneratingNote }) {
     <GeneratingNotePanel
       generatingNote={generatingNote}
       retrySelection={generation.retrySelection}
-      defaultModel="note-model"
-      provider="slides-a"
       onRetryModelSelect={generation.handleRetryModelSelect}
-      onRetryStage={(generatingId, stageName, overrideModel) => {
-        void generation.handleRetryStage(generatingId, stageName, overrideModel)
+      onRetryStage={(generatingId, stageName) => {
+        void generation.handleRetryStage(generatingId, stageName)
       }}
       onFailedImagesUpdate={generation.handleFailedImagesUpdate}
       onSkipFailedAndGenerate={generation.handleSkipFailedAndGenerate}
@@ -179,7 +284,7 @@ describe('changing models before a parsing task exists', () => {
         slidesProvider: 'parse-endpoint', slidesModel: 'shared',
         recordingProvider: 'parse-endpoint', recordingModel: 'shared',
         noteProvider, noteModel: 'shared',
-      }, '', '', vi.fn(), vi.fn(), vi.fn())
+      }, vi.fn(), vi.fn(), vi.fn())
     })
     return { pending, unmount: view.unmount }
   }
@@ -227,7 +332,7 @@ describe('changing models before a parsing task exists', () => {
     expect(path).toBe('/file_parser/' + stage)
     expect(retryPath).toBe(path)
     for (const body of [first, second]) {
-      expect(body.getAll(files.length > 1 ? 'uploaded_s3_keys' : 'uploaded_s3_key'))
+      expect(body.getAll(stage === 'recording' ? 'uploaded_s3_key' : 'uploaded_s3_keys'))
         .toEqual(files.map((file) => 'key/' + file.name))
       expect(body.get('task_folder')).toBe(first.get('task_folder'))
       expect(body.get('topic')).toBe('Waves')
@@ -250,8 +355,12 @@ describe('changing models before a parsing task exists', () => {
     fireEvent.click(screen.getByRole('button', { name: 'note_generation' }))
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await act(() => pending)
+    for (const [, body] of creation.postForm.mock.calls.slice(0, 2)) {
+      expect(body.has('model')).toBe(false)
+      expect(body.has('provider')).toBe(false)
+    }
     expect(Object.fromEntries(creation.postForm.mock.calls[1][1])).toMatchObject({
-      model: 'shared', provider: 'parse-endpoint', note_model: 'other', note_provider: 'B',
+      note_model: 'other', note_provider: 'B',
     })
     checkNote(true)
   })
@@ -377,6 +486,10 @@ describe('changing models before a parsing task exists', () => {
       retryRow('Recording')
       await waitFor(() => expect(finish).toBeDefined())
       await retry(error, purpose)
+      if (changeNote) {
+        await waitFor(() => expect(currentHook!.generatingNotes[0].retryParams)
+          .toMatchObject({ noteModel: 'other', provider: 'B' }))
+      }
       await act(() => pending)
       expect(currentHook!.generatingNotes[0].status).toBe('generating')
       expect(apiService.generateNoteStream).not.toHaveBeenCalled()
@@ -507,11 +620,12 @@ describe('dispatching from a recovered generation card', () => {
     vi.mocked(apiService.generateNoteStream).mockResolvedValue({ taskId: 'note', taskFolder: 'folder' })
   })
 
-  async function recover(tasks: TaskStatus[]) {
+  async function recover(tasks: TaskStatus[], folderOverrides: Partial<UnfinishedTaskFolder> = {}) {
     vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
       folders: [{
         task_folder: 'folder', title: 'Lecture', created_at: '', can_generate: true,
-        model: 'parse-model', provider: 'B', note_model: 'note-model', note_provider: 'A', tasks,
+        model: 'parse-model', provider: 'B', note_model: 'note-model', note_provider: 'A',
+        note_mode: '', chapter_model: '', chapter_provider: '', tasks, ...folderOverrides,
       }],
     })
     render(<InteractionHarness />)
@@ -568,6 +682,72 @@ describe('dispatching from a recovered generation card', () => {
     if (status === 'failed') fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(apiService.generateNoteStream).toHaveBeenCalledTimes(1))
     expect(vi.mocked(apiService.generateNoteStream).mock.calls[0].slice(0, 4)).toEqual(['folder', 'note-model', '', 'A'])
+  })
+
+  it('leaves the note source unselected when a recovered folder has no recorded note provider', async () => {
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [{
+        task_folder: 'folder', title: 'Lecture', created_at: '', can_generate: true,
+        model: 'parse-model', provider: 'B', note_model: 'note-model', note_provider: '',
+        note_mode: '', chapter_model: '', chapter_provider: '', tasks: [],
+      }],
+    })
+    render(<InteractionHarness />)
+    await act(() => currentHook!.recoverActiveTasks(vi.fn(), vi.fn()))
+    expect(currentHook!.generatingNotes[0].retryParams).toMatchObject({
+      noteModel: 'note-model',
+      provider: '',
+    })
+  })
+
+  it('retries a recovered chaptered Agent note with the Agent outline and its saved chapter Endpoint', async () => {
+    const previous = catalogState.sources
+    catalogState.sources = [...previous, agentCodexSource]
+    try {
+      await recover(
+        [
+          { ...parseTask, status: 'completed' },
+          { ...parseTask, task_id: 'note', type: 'note_generation', status: 'failed' },
+        ],
+        {
+          note_model: 'gpt-5-codex',
+          note_provider: 'agent:codex',
+          note_mode: 'chaptered',
+          chapter_model: 'm',
+          chapter_provider: 'A',
+        },
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(apiService.generateNoteStream).toHaveBeenCalledTimes(1))
+      const call = vi.mocked(apiService.generateNoteStream).mock.calls[0]
+      expect(call.slice(0, 4)).toEqual(['folder', 'gpt-5-codex', '', 'agent:codex'])
+      expect(call[6]).toMatchObject({ mode: 'chaptered', chapterModel: 'm', chapterProvider: 'A' })
+    } finally {
+      catalogState.sources = previous
+    }
+  })
+
+  it('sends single mode when a recovered Agent note continues generation after parsing completes', async () => {
+    const previous = catalogState.sources
+    catalogState.sources = [...previous, agentCodexSource]
+    try {
+      await recover(
+        [{ ...parseTask, status: 'processing' }],
+        {
+          note_model: 'gpt-5-codex',
+          note_provider: 'agent:codex',
+          note_mode: 'single',
+        },
+      )
+      await waitFor(() => expect(apiService.generateNoteStream).toHaveBeenCalledTimes(1))
+      const call = vi.mocked(apiService.generateNoteStream).mock.calls[0]
+      expect(call.slice(0, 4)).toEqual(['folder', 'gpt-5-codex', '', 'agent:codex'])
+      expect(call[6]).toMatchObject({ mode: 'single' })
+      expect(call[6]).not.toHaveProperty('chapterModel')
+      expect(call[6]).not.toHaveProperty('chapterProvider')
+    } finally {
+      catalogState.sources = previous
+    }
   })
 
   it.each([
@@ -658,5 +838,150 @@ describe('reselecting a model on a paused outline review', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(apiService.generateNoteStream).toHaveBeenCalledOnce())
     expect(vi.mocked(apiService.generateNoteStream).mock.calls[0].slice(0, 4)).toEqual(['folder', 'other', 'en', 'B'])
+  })
+})
+
+describe('continuing after failed images with an Agent note shape', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    vi.mocked(apiService.generateNoteStream).mockResolvedValue({ taskId: 'note', taskFolder: 'folder' })
+  })
+
+  it.each([
+    {
+      name: 'a chaptered Agent',
+      savedProvider: 'agent:codex',
+      savedModel: 'gpt-5-codex',
+      shape: { mode: 'chaptered' as const, chapterModel: 'gpt-4', chapterProvider: 'studio' },
+      next: { model: 'gpt-5-codex', provider: 'agent:codex' },
+      expected: { mode: 'chaptered', chapterModel: 'gpt-4', chapterProvider: 'studio' },
+    },
+    {
+      name: 'a single Agent',
+      savedProvider: 'agent:codex',
+      savedModel: 'gpt-5-codex',
+      shape: { mode: 'single' as const },
+      next: { model: 'gpt-5-codex', provider: 'agent:codex' },
+      expected: { mode: 'single' },
+    },
+    {
+      name: 'an Endpoint replacing a chaptered Agent',
+      savedProvider: 'agent:codex',
+      savedModel: 'gpt-5-codex',
+      shape: { mode: 'chaptered' as const, chapterModel: 'gpt-4', chapterProvider: 'studio' },
+      next: { model: 'note-model', provider: 'note-api' },
+      expected: {},
+    },
+    {
+      name: 'an Endpoint replacing a single Agent',
+      savedProvider: 'agent:codex',
+      savedModel: 'gpt-5-codex',
+      shape: { mode: 'single' as const },
+      next: { model: 'note-model', provider: 'note-api' },
+      expected: {},
+    },
+  ])('keeps the generation shape for $name', async ({ savedProvider, savedModel, shape, next, expected }) => {
+    const { result } = renderHook(() => useNoteGeneration())
+    act(() => {
+      result.current.setGeneratingNotes([{
+        id: 'card',
+        taskId: '',
+        taskFolder: 'folder',
+        title: 'Lecture',
+        content: '',
+        createdAt: new Date(),
+        status: 'partial_failure',
+        stages: [{ name: 'note', label: 'Note Generation', status: 'pending', progress: 0 }],
+        retryParams: {
+          files: [],
+          language: 'en',
+          model: 'parse-model',
+          noteModel: savedModel,
+          provider: savedProvider,
+          ...shape,
+        },
+      }])
+    })
+    await act(async () => {
+      await result.current.handleSkipFailedAndGenerate('card', next.model, next.provider)
+    })
+    const call = vi.mocked(apiService.generateNoteStream).mock.calls[0]
+    expect(call.slice(1, 4)).toEqual([next.model, 'en', next.provider])
+    expect(call[6]).toMatchObject(expected)
+    if (expected.mode === undefined) {
+      expect(call[6]).not.toHaveProperty('mode')
+      expect(call[6]).not.toHaveProperty('chapterModel')
+      expect(call[6]).not.toHaveProperty('chapterProvider')
+    }
+  })
+})
+
+describe('outline review analytics', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    {
+      name: 'the saved Endpoint note model',
+      retryParams: { files: [], model: 'parse-model', noteModel: 'note-model', provider: 'A', language: 'en' },
+      expected: 'note-model',
+    },
+    {
+      name: 'the saved chapter writer for a chaptered Agent',
+      retryParams: {
+        files: [],
+        model: 'gpt-5-codex',
+        noteModel: 'gpt-5-codex',
+        provider: 'agent:codex',
+        mode: 'chaptered' as const,
+        chapterModel: 'chapter-writer',
+        chapterProvider: 'studio',
+        language: 'en',
+      },
+      expected: 'chapter-writer',
+    },
+  ])('reports $name when an outline resumes without a new choice', async ({ retryParams, expected }) => {
+    vi.clearAllMocks()
+    const api = registerNoteGenerationApi({} as never)
+    vi.mocked(apiService.submitOutlineReview).mockImplementation(api.submitOutlineReview)
+    const outline = {
+      lecture_title: 'Lecture',
+      summary: '',
+      glossary: [],
+      skipped_keys: [],
+      chapters: [{
+        id: 1,
+        title: 'Vectors',
+        summary: '',
+        slide_keys: ['p1'],
+        context_keys: [],
+        time_range: null,
+        max_chars: 3000,
+        refers_to: [],
+      }],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(
+        [{ type: 'start', task_id: 'review' }, { type: 'error', message: 'Chapter failed' }]
+          .map((event) => 'data: ' + JSON.stringify(event) + '\n\n')
+          .join(''),
+      ),
+    ))
+    render(<InteractionHarness note={{
+      id: 'card',
+      taskId: 'review',
+      taskFolder: 'folder',
+      title: 'Lecture',
+      content: '',
+      createdAt: new Date(),
+      status: 'awaiting_review',
+      stages: [{ name: 'note', label: 'Note', status: 'pending', progress: 0 }],
+      retryParams,
+      outlineReview: { taskId: 'review', outline },
+    }} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start generating' }))
+    expect(await screen.findByText('Chapter failed')).toBeVisible()
+    expect(trackNoteGenerationFailed).toHaveBeenCalledWith({ model: expected })
   })
 })

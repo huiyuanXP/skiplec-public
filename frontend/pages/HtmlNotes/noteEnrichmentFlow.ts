@@ -126,9 +126,9 @@ async function runEnrichmentTask({
 /**
  * Enrich an existing note with its lecture recording.
  *
- * Uploads the recording into the note's task folder for transcript-only parsing, starts the
- * `note_enrichment` task with that parse task id, and watches both on one generating card.
- * The backend records the current note as a checkpoint before rewriting it.
+ * Uploads the recording into the note's dedicated staging prefix for transcript-only parsing,
+ * starts the `note_enrichment` task with that parse task id, and watches both on one generating
+ * card. The backend records the current note as a checkpoint before rewriting it.
  */
 export async function runNoteEnrichmentFlow(
   request: NoteEnrichmentRequest,
@@ -163,7 +163,7 @@ export async function runNoteEnrichmentFlow(
 
   let recordingTaskId: string
   try {
-    const response = await apiService.parseRecordingPresigned(
+    const response = await apiService.addRecording(
       request.recording,
       {
         model,
@@ -181,7 +181,6 @@ export async function runNoteEnrichmentFlow(
             return { ...n, stages }
           }),
         ),
-      undefined,
       generationTasks.deletionSignalFor(generatingId),
     )
     recordingTaskId = response.task_id

@@ -7,6 +7,9 @@ background tasks for each upload type.
 
 import json
 import os
+import shutil
+import tempfile
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import (
@@ -28,22 +31,29 @@ from app.document_parsing.helpers import (
     create_task_identifier,
     parse_selected_sources,
     parse_similarity_threshold,
+    resolve_note_generation_selection,
     validate_user_model_access,
 )
-from app.document_parsing.presigned_upload import validate_s3_key, validate_task_folder
+from app.document_parsing.presigned_upload import (
+    added_material_staging_filename,
+    validate_s3_key,
+    validate_task_folder,
+)
 from app.document_parsing.screenshot_pipeline import ScreenshotSpec
+from app.document_parsing.source_files import (
+    available_source_name,
+    check_upload_type,
+    decode_uploaded_subtitle,
+)
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
+from app.document_parsing.unfinished_folders import has_finished_note, task_folder_inventory
 from app.gateway.capabilities import Capability
-from app.gateway.errors import AgentProviderError
 from app.kernel.artifact_legacy import register_source_artifacts, uploaded_source_reference
 from app.kernel.artifacts import best_effort_record, pin_source_references, workspace_for_task_folder
-from app.llm.agent_provider_registry import get_agent_provider
 from app.llm.endpoint_config_service import canonical_endpoint_id, resolve_endpoint_for_dispatch
-from app.llm.model_source import agent_provider_id
-from app.note_generation.chaptered.pipeline import resolve_generation_mode
 from app.note_generation.topic import save_topic
-from app.notes import trash
+from app.notes import source_materials, trash
 from app.notes.placement import save_initial_placement
 from app.shared.document_ownership import paper_document_ids
 from app.shared.file_saver import cleanup_temp_file, sanitize_filename, save_file
@@ -56,6 +66,170 @@ from app.transcription.stt_service import require_transcription
 
 logger = get_logger(__name__)
 router = APIRouter()
+
+
+@dataclass(frozen=True)
+class _StoredRecordingInputs:
+    media_key: str
+    media_name: str
+    media_temp_path: str | None = None
+    subtitle_key: str | None = None
+    subtitle_temp_path: str | None = None
+
+
+def _spool_upload(upload: UploadFile, filename: str) -> str:
+    suffix_name = sanitize_filename(filename) or "upload"
+    descriptor, path = tempfile.mkstemp(suffix=f"_{suffix_name}")
+    try:
+        with os.fdopen(descriptor, "wb") as buffer:
+            shutil.copyfileobj(upload.file, buffer)
+    except Exception:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _cleanup_stored_recording(stored: _StoredRecordingInputs) -> None:
+    if stored.media_temp_path:
+        cleanup_temp_file(stored.media_temp_path)
+    if stored.subtitle_temp_path:
+        cleanup_temp_file(stored.subtitle_temp_path)
+
+
+def _verify_subtitle_encoding(subtitle_file: UploadFile) -> None:
+    try:
+        subtitle_file.file.seek(0)
+        data = subtitle_file.file.read()
+    finally:
+        subtitle_file.file.seek(0)
+    decode_uploaded_subtitle(data)
+
+
+def _store_recording_inputs(
+    current_user: CurrentUser,
+    username: str,
+    task_identifier: str,
+    *,
+    adding: bool,
+    uploaded_s3_key: str | None,
+    recording_file: UploadFile | None,
+    recording_name: str,
+    subtitle_file: UploadFile | None,
+    subtitle_filename: str | None,
+) -> _StoredRecordingInputs:
+    """Store the recording and its subtitle and return their keys and temporary files."""
+    if adding:
+        media_temp: str | None = None
+        subtitle_temp: str | None = None
+        try:
+            if uploaded_s3_key and not S3Service().object_exists(uploaded_s3_key):
+                raise Exception(f"Presigned upload S3 key not found: {uploaded_s3_key}")
+            if recording_file is not None:
+                media_temp = _spool_upload(recording_file, recording_name)
+            if subtitle_file is not None:
+                subtitle_temp = _spool_upload(
+                    subtitle_file, subtitle_filename or subtitle_file.filename or "subtitle"
+                )
+            added = source_materials.add_recording(
+                current_user,
+                task_identifier,
+                filename=recording_name,
+                uploaded_s3_key=uploaded_s3_key,
+                media_path=media_temp,
+                subtitle_path=subtitle_temp,
+                subtitle_filename=subtitle_filename if subtitle_file else None,
+            )
+        except Exception:
+            if media_temp:
+                cleanup_temp_file(media_temp)
+            if subtitle_temp:
+                cleanup_temp_file(subtitle_temp)
+            raise
+        return _StoredRecordingInputs(
+            media_key=added.media_key,
+            media_name=added.media_name,
+            media_temp_path=media_temp,
+            subtitle_key=added.subtitle_key,
+            subtitle_temp_path=subtitle_temp,
+        )
+
+    media_temp = None
+    subtitle_temp = None
+    try:
+        if uploaded_s3_key:
+            file_key = uploaded_s3_key
+            if not S3Service().object_exists(file_key):
+                raise Exception(f"Presigned upload S3 key not found: {file_key}")
+        else:
+            if recording_file is None:
+                raise Exception("Recording file is missing")
+            save_result = save_file(
+                recording_file,
+                custom_filename=recording_name,
+                subdir=f"task/{task_identifier}",
+                user=username,
+            )
+            media_temp = save_result["file_path"]
+            logger.info(
+                "Recording upload staged",
+                extra={
+                    "event_domain": "storage",
+                    "event_action": "recording_upload_handoff",
+                    "event_outcome": "success",
+                    "fields": {"file_path": save_result["file_path"]},
+                },
+            )
+            file_key = save_result["s3_key"]
+            if not save_result["s3_uploaded"]:
+                raise Exception("Failed to upload recording to object storage")
+
+        subtitle_key = None
+        if subtitle_file is not None:
+            logger.info(
+                "Subtitle upload provided",
+                extra={
+                    "event_domain": "storage",
+                    "event_action": "subtitle_upload_handoff",
+                    "event_outcome": "unknown",
+                    "fields": {"filename": subtitle_file.filename},
+                },
+            )
+            subtitle_save_result = save_file(
+                subtitle_file,
+                custom_filename=subtitle_filename or subtitle_file.filename,
+                subdir=f"task/{task_identifier}",
+                user=username,
+            )
+            subtitle_temp = subtitle_save_result["file_path"]
+            logger.info(
+                "Subtitle upload staged",
+                extra={
+                    "event_domain": "storage",
+                    "event_action": "subtitle_upload_handoff",
+                    "event_outcome": "success",
+                    "fields": {"file_path": subtitle_save_result["file_path"]},
+                },
+            )
+            subtitle_key = subtitle_save_result["s3_key"]
+            if not subtitle_save_result["s3_uploaded"]:
+                raise Exception("Failed to upload subtitle to object storage")
+    except Exception:
+        if media_temp:
+            cleanup_temp_file(media_temp)
+        if subtitle_temp:
+            cleanup_temp_file(subtitle_temp)
+        raise
+    return _StoredRecordingInputs(
+        media_key=file_key,
+        media_name=recording_name,
+        media_temp_path=media_temp,
+        subtitle_key=subtitle_key,
+        subtitle_temp_path=subtitle_temp,
+    )
+
 
 def _validate_task_folder(task_folder: str | None, username: str, clerk_user_id: str) -> str | None:
     """Validate an optional task_folder; None passes through."""
@@ -270,13 +444,15 @@ def _upload_providers(
     purpose: str,
     note_provider: str,
     note_model: str | None,
-) -> tuple[str, str]:
-    """Check every stage against its own source and capability before storing the upload."""
+    mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
+) -> tuple[str, str, str, str, str]:
+    """Check every stage against its own source and capability before storing the upload.
+
+    Returns ``(parse_provider, note_provider, note_mode, chapter_model, chapter_provider)``.
+    """
     provider = canonical_endpoint_id(provider)
-    note_source = canonical_endpoint_id(note_provider) if note_model else ""
-    note_needs = (
-        Capability.TOOLS if resolve_generation_mode() == "chaptered" else Capability.CHAT
-    )
     parse_endpoint = ""
     if parse_model is not None:
         parse_endpoint = resolve_endpoint_for_dispatch(
@@ -284,37 +460,32 @@ def _upload_providers(
         )
         validate_user_model_access(user.effective_role, parse_model, purpose, parse_endpoint)
     if note_model:
-        note_dispatch = note_source or provider
-        try:
-            note_endpoint = resolve_endpoint_for_dispatch(
-                user.clerk_user_id, note_dispatch, note_model, needs=note_needs
-            )
-        except AgentProviderError as exc:
-            agent_id = agent_provider_id(note_dispatch)
-            if (
-                exc.code == "capability_unsupported"
-                and note_needs == Capability.TOOLS
-                and agent_id is not None
-            ):
-                agent = get_agent_provider(user.clerk_user_id, agent_id)
-                label = agent.label if agent is not None else (exc.provider or agent_id)
-                raise AgentProviderError(
-                    "capability_unsupported",
-                    f"{label} runs one-shot tasks in Skiplec, and writing a note by chapters needs "
-                    "Skiplec's tool loop. Start the new note again and choose a Pi model as the "
-                    "note generation model.",
-                    provider=exc.provider or agent_id,
-                ) from exc
-            raise
-        validate_user_model_access(
-            user.effective_role, note_model, "note_generation", note_endpoint
+        selection = resolve_note_generation_selection(
+            user,
+            canonical_endpoint_id(note_provider) or provider,
+            note_model,
+            mode,
+            chapter_model,
+            chapter_provider,
         )
         if parse_model is None:
-            return note_endpoint, note_endpoint
-        return parse_endpoint, note_endpoint
+            return (
+                selection.provider,
+                selection.provider,
+                selection.mode,
+                selection.chapter_model,
+                selection.chapter_provider,
+            )
+        return (
+            parse_endpoint,
+            selection.provider,
+            selection.mode,
+            selection.chapter_model,
+            selection.chapter_provider,
+        )
     if parse_model is None:
         parse_endpoint = resolve_endpoint_for_dispatch(user.clerk_user_id, provider, None)
-    return parse_endpoint, ""
+    return parse_endpoint, "", "", "", ""
 
 
 @router.post("/slides")
@@ -332,6 +503,9 @@ def parse_slides(
     task_folder: str | None = Form(None),
     note_model: str | None = Form(None),
     note_provider: str = Form(""),
+    mode: str | None = Form(None),
+    chapter_model: str = Form(""),
+    chapter_provider: str = Form(""),
     topic: str | None = Form(None),
     folder_id: str | None = Form(None),
     course_id: str | None = Form(None),
@@ -347,8 +521,22 @@ def parse_slides(
     """
     username = current_user.username
     _validate_task_folder(task_folder, username, current_user.clerk_user_id)
-    provider, resolved_note_provider = _upload_providers(
-        current_user, provider, model, "slide_parsing", note_provider, note_model
+    (
+        provider,
+        resolved_note_provider,
+        note_mode,
+        resolved_chapter_model,
+        resolved_chapter_provider,
+    ) = _upload_providers(
+        current_user,
+        provider,
+        model,
+        "slide_parsing",
+        note_provider,
+        note_model,
+        mode,
+        chapter_model,
+        chapter_provider,
     )
     slide_sources = parse_selected_sources(
         selected_sources,
@@ -387,6 +575,16 @@ def parse_slides(
         original_filenames = [f.filename for f in files]
         logger.info(f"Starting slides parsing task for {len(files)} files")
 
+    checked_names = [sanitize_filename(name or "") for name in original_filenames]
+    for filename in checked_names:
+        check_upload_type(filename, "slides")
+    duplicate_detail = "Two slide files have the same name. Rename one of them, then upload again."
+    lowered_names = [name.lower() for name in checked_names]
+    if len(set(lowered_names)) != len(lowered_names):
+        raise HTTPException(status_code=400, detail=duplicate_detail)
+    if use_presigned and len(set(all_presigned_keys)) != len(all_presigned_keys):
+        raise HTTPException(status_code=400, detail=duplicate_detail)
+
     task_identifier = task_folder if task_folder else create_task_identifier()
     logger.info("Slides task identifier generated")
     if task_folder and not use_presigned:
@@ -412,8 +610,12 @@ def parse_slides(
     }
     if note_model:
         workflow_meta["note_model"] = note_model
+        workflow_meta["mode"] = note_mode
     if resolved_note_provider:
         workflow_meta["note_provider"] = resolved_note_provider
+    if resolved_chapter_model:
+        workflow_meta["chapter_model"] = resolved_chapter_model
+        workflow_meta["chapter_provider"] = resolved_chapter_provider
     task_manager.update_task_status(
         task.id,
         TaskStatus.UPLOADING,
@@ -575,7 +777,7 @@ def parse_recording(
     file: UploadFile | None = File(None),
     uploaded_s3_key: str | None = Form(None),
     uploaded_filename: str | None = Form(None),
-    model: str = Form(...),
+    model: str = Form(""),
     provider: str = Form(""),
     subtitle_file: UploadFile | None = File(None),
     similarity_threshold: str | None = Form(None),
@@ -584,6 +786,9 @@ def parse_recording(
     task_folder: str | None = Form(None),
     note_model: str | None = Form(None),
     note_provider: str = Form(""),
+    mode: str | None = Form(None),
+    chapter_model: str = Form(""),
+    chapter_provider: str = Form(""),
     topic: str | None = Form(None),
     folder_id: str | None = Form(None),
     course_id: str | None = Form(None),
@@ -604,9 +809,24 @@ def parse_recording(
         default_sources=["transcript", "screenshot"],
         empty_error="At least one recording source must be selected",
     )
-    provider, resolved_note_provider = _upload_providers(
-        current_user, provider, model if "screenshot" in recording_sources else None,
-        "lecture_parsing", note_provider, note_model,
+    if "screenshot" in recording_sources and not model.strip():
+        raise HTTPException(status_code=422, detail="Choose a model for recording screenshots.")
+    (
+        provider,
+        resolved_note_provider,
+        note_mode,
+        resolved_chapter_model,
+        resolved_chapter_provider,
+    ) = _upload_providers(
+        current_user,
+        provider,
+        model if "screenshot" in recording_sources else None,
+        "lecture_parsing",
+        note_provider,
+        note_model,
+        mode,
+        chapter_model,
+        chapter_provider,
     )
 
     # Block parse when balance is already negative
@@ -620,10 +840,25 @@ def parse_recording(
     if not use_presigned and not file:
         raise HTTPException(status_code=400, detail="Either file or uploaded_s3_key must be provided")
 
+    adding = bool(
+        task_folder
+        and (
+            (
+                use_presigned
+                and added_material_staging_filename(username, task_folder, uploaded_s3_key or "") is not None
+            )
+            or (
+                not use_presigned
+                and has_finished_note(task_folder_inventory(username).get(task_folder))
+            )
+        )
+    )
+
     if uploaded_s3_key:
         validate_s3_key(uploaded_s3_key, username)
         raw_filename = uploaded_filename or uploaded_s3_key.split("/")[-1]
         original_filename = sanitize_filename(raw_filename)
+        recording_storage_name = os.path.basename(uploaded_s3_key)
         logger.info(
             "Presigned recording parsing requested",
             extra={
@@ -634,7 +869,12 @@ def parse_recording(
             },
         )
     else:
-        original_filename = file.filename
+        original_filename = (
+            sanitize_filename(file.filename or "")
+            if adding
+            else available_source_name(file.filename or "", ())
+        )
+        recording_storage_name = original_filename
         logger.info(
             "Recording parsing requested",
             extra={
@@ -643,6 +883,14 @@ def parse_recording(
                 "event_outcome": "unknown",
                 "fields": {"filename": original_filename},
             },
+        )
+
+    subtitle_filename = None
+    if subtitle_file:
+        subtitle_filename = (
+            sanitize_filename(subtitle_file.filename or "") or "subtitle"
+            if adding
+            else available_source_name(subtitle_file.filename or "", (recording_storage_name,))
         )
 
     task_identifier = task_folder if task_folder else create_task_identifier()
@@ -656,10 +904,13 @@ def parse_recording(
 
     if subtitle_file and not recording_spec.transcript_enabled:
         raise HTTPException(status_code=400, detail="Subtitle upload requires transcript source to be selected")
-    if task_folder and not use_presigned:
-        _prepare_source_upload(username, task_identifier, original_filename)
-    if task_folder and subtitle_file and subtitle_file.filename:
-        _prepare_source_upload(username, task_identifier, subtitle_file.filename)
+    if subtitle_file:
+        _verify_subtitle_encoding(subtitle_file)
+    if task_folder and not adding:
+        if not use_presigned:
+            _prepare_source_upload(username, task_identifier, original_filename)
+        if subtitle_file and subtitle_filename:
+            _prepare_source_upload(username, task_identifier, subtitle_filename)
 
     # Create task FIRST so it exists in DB even if upload fails.
     # This prevents "task disappears on refresh" when uploads are slow or crash.
@@ -678,8 +929,12 @@ def parse_recording(
     }
     if note_model:
         rec_workflow_meta["note_model"] = note_model
+        rec_workflow_meta["mode"] = note_mode
     if resolved_note_provider:
         rec_workflow_meta["note_provider"] = resolved_note_provider
+    if resolved_chapter_model:
+        rec_workflow_meta["chapter_model"] = resolved_chapter_model
+        rec_workflow_meta["chapter_provider"] = resolved_chapter_provider
     task_manager.update_task_status(
         task.id,
         TaskStatus.UPLOADING,
@@ -688,74 +943,23 @@ def parse_recording(
         },
     )
 
+    stored: _StoredRecordingInputs | None = None
     try:
         # Stored before the inputs are recorded: a task that retry can dispatch always has its topic.
         save_topic(resolve_user_task_folder(username, task_identifier), topic)
         save_initial_placement(current_user, task_identifier, folder_id, course_id)
-
-        if use_presigned:
-            # File already uploaded to S3 via presigned URL
-            file_key = uploaded_s3_key
-            # Verify the object actually exists in S3
-            s3 = S3Service()
-            if not s3.object_exists(file_key):
-                raise Exception(f"Presigned upload S3 key not found: {file_key}")
-        else:
-            save_result = save_file(
-                file,
-                custom_filename=file.filename,
-                subdir=f"task/{task_identifier}",
-                user=username,
-            )
-            logger.info(
-                "Recording upload staged",
-                extra={
-                    "event_domain": "storage",
-                    "event_action": "recording_upload_handoff",
-                    "event_outcome": "success",
-                    "fields": {"file_path": save_result["file_path"]},
-                },
-            )
-            file_key = save_result["s3_key"]
-            if not save_result["s3_uploaded"]:
-                cleanup_temp_file(save_result["file_path"])
-                raise Exception("Failed to upload recording to object storage")
-
-        # Save subtitle file if provided
-        subtitle_save_result = None
-        if subtitle_file:
-            logger.info(
-                "Subtitle upload provided",
-                extra={
-                    "event_domain": "storage",
-                    "event_action": "subtitle_upload_handoff",
-                    "event_outcome": "unknown",
-                    "fields": {"filename": subtitle_file.filename},
-                },
-            )
-            subtitle_save_result = save_file(
-                subtitle_file,
-                custom_filename=subtitle_file.filename,
-                subdir=f"task/{task_identifier}",
-                user=username,
-            )
-            logger.info(
-                "Subtitle upload staged",
-                extra={
-                    "event_domain": "storage",
-                    "event_action": "subtitle_upload_handoff",
-                    "event_outcome": "success",
-                    "fields": {"file_path": subtitle_save_result["file_path"]},
-                },
-            )
-
-        subtitle_key = None
-        if subtitle_save_result:
-            subtitle_key = subtitle_save_result["s3_key"]
-            if not subtitle_save_result["s3_uploaded"]:
-                cleanup_temp_file(subtitle_save_result["file_path"])
-                raise Exception("Failed to upload subtitle to object storage")
-
+        stored = _store_recording_inputs(
+            current_user,
+            username,
+            task_identifier,
+            adding=adding,
+            uploaded_s3_key=uploaded_s3_key,
+            recording_file=file,
+            recording_name=original_filename,
+            subtitle_file=subtitle_file,
+            subtitle_filename=subtitle_filename,
+        )
+        original_filename = stored.media_name
     except Exception as e:
         error_msg = str(e)
         logger.error(
@@ -772,23 +976,27 @@ def parse_recording(
             TaskStatus.FAILED,
             error_message=error_msg,
         )
+        if stored is not None:
+            _cleanup_stored_recording(stored)
+        if isinstance(e, (HTTPException, StorageWriteError)):
+            raise
         raise HTTPException(status_code=500, detail=error_msg) from e
 
     recording_specs: list[dict[str, Any]] = [
         {
             "kind": "source.recording",
-            "s3_key": file_key,
-            "file_path": None if use_presigned else save_result.get("file_path"),
-            "filename": os.path.basename(file_key or "recording"),
+            "s3_key": stored.media_key,
+            "file_path": stored.media_temp_path,
+            "filename": os.path.basename(stored.media_key or "recording"),
         }
     ]
-    if subtitle_key and subtitle_save_result:
+    if stored.subtitle_key:
         recording_specs.append(
             {
                 "kind": "source.subtitle",
-                "s3_key": subtitle_key,
-                "file_path": subtitle_save_result.get("file_path"),
-                "filename": os.path.basename(subtitle_key or "subtitle"),
+                "s3_key": stored.subtitle_key,
+                "file_path": stored.subtitle_temp_path,
+                "filename": os.path.basename(stored.subtitle_key or "subtitle"),
             }
         )
     _register_uploaded_sources(username, task_identifier, recording_specs)
@@ -800,8 +1008,8 @@ def parse_recording(
         result={
             "workflow": rec_workflow_meta,
             "inputs": {
-                "file_key": file_key,
-                "subtitle_key": subtitle_key,
+                "file_key": stored.media_key,
+                "subtitle_key": stored.subtitle_key,
             },
         },
     )
@@ -809,10 +1017,10 @@ def parse_recording(
     try:
         dispatch_recording_task(
             task_id=task.id,
-            file_key=file_key,
+            file_key=stored.media_key,
             model=model,
             original_filename=original_filename,
-            subtitle_key=subtitle_key,
+            subtitle_key=stored.subtitle_key,
             username=username,
             task_folder=task_identifier,
             provider=provider,
@@ -834,17 +1042,11 @@ def parse_recording(
             TaskStatus.FAILED,
             error_message=error_msg,
         )
-        if not use_presigned:
-            cleanup_temp_file(save_result["file_path"])
-        if subtitle_save_result:
-            cleanup_temp_file(subtitle_save_result["file_path"])
+        _cleanup_stored_recording(stored)
         raise HTTPException(status_code=500, detail=f"Failed to start recording parsing: {error_msg}") from e
 
     # Clean up temp files after the task is dispatched
-    if not use_presigned:
-        cleanup_temp_file(save_result["file_path"])
-    if subtitle_save_result:
-        cleanup_temp_file(subtitle_save_result["file_path"])
+    _cleanup_stored_recording(stored)
 
     return {
         "task_id": task.id,

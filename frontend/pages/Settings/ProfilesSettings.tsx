@@ -1,14 +1,16 @@
-import { useState } from 'react'
-import { Loader2, Pencil, Plus, Save, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Check, Loader2, Pencil, Plus, Save, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { explainError, explainFailure } from '@/lib/providerErrors'
 import { DeleteConfirmDialog } from '../../components/DeleteConfirmDialog'
 import { IS_LOCAL_AUTH_MODE } from '../../contexts/AuthContext'
 import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
 import { useOptionalModelDefaults } from '../../contexts/ModelDefaultsContext'
 import { useProfiles } from '../../contexts/ProfilesContext'
-import { endpointIssue, isEndpointEnabled } from '../../lib/endpointState'
-import type { AgentProviderModel, EndpointConfig, Profile, ProfileInput } from '../../services/api'
+import { agentSource, isEndpointEnabled } from '../../lib/endpointState'
+import { explainBlock, findModel, findSource, modelBlock } from '../../lib/modelCatalog'
+import type { AgentProviderOption, EndpointConfig, Profile, ProfileInput } from '../../services/api'
 import { ApiError } from '../../services/api/client'
 import { cn } from '@/lib/utils'
 import {
@@ -18,6 +20,7 @@ import {
   controlQuietButton,
   rowList,
 } from '@/components/ui/controls'
+import { MENU_ITEM_CLASS, MenuButton } from '@/components/ui/Menu'
 import { PageSection } from '@/components/ui/PageSection'
 import { SectionNotice } from '@/components/ui/SectionNotice'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -84,8 +87,8 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
   const { t } = useTranslation()
   const { providers, profiles, loading, error, refresh, saveProfile, deleteProfile } = useProfiles()
   const modelDefaults = useOptionalModelDefaults()
-  const config = useEndpointConfig()
-  const { endpoints } = config
+  const catalog = useModelCatalog()
+  const { endpoints } = useEndpointConfig()
   const purposes = usePurposeSnapshot()
     .items.filter((purpose) => purpose.defaultable)
     .sort((left, right) => left.order - right.order)
@@ -100,6 +103,17 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
   const [isSaving, setIsSaving] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<Profile | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [awaitingDefaultError, setAwaitingDefaultError] = useState(false)
+
+  useEffect(() => {
+    if (!awaitingDefaultError) return
+    setAwaitingDefaultError(false)
+    setStatus({
+      type: 'error',
+      cause: modelDefaults?.error ?? t('Failed to save profile.'),
+      fallback: 'Failed to save profile.',
+    })
+  }, [awaitingDefaultError, modelDefaults?.error, t])
 
   if (!active) return null
 
@@ -108,20 +122,31 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
   const providerLabel = (providerId: string): string =>
     providers.find((provider) => provider.provider_id === providerId)?.label ?? providerId
   const selectedProvider = providers.find((provider) => provider.provider_id === form.provider_id)
-  const isPi = selectedProvider ? selectedProvider.extends === 'pi' : form.provider_id === 'pi'
-  const formIssue = IS_LOCAL_AUTH_MODE && isPi && form.endpoint_id ? endpointIssue(config, form.endpoint_id) : null
+  const isPiProvider = (providerId: string): boolean => {
+    const provider = providers.find((item) => item.provider_id === providerId)
+    return provider ? provider.extends === 'pi' : providerId === 'pi'
+  }
+  const isPi = isPiProvider(form.provider_id)
+  const catalogReady = catalog.status === 'ready'
+  const sources = catalog.sources
+  const formSource = isPi ? form.endpoint_id : form.provider_id ? agentSource(form.provider_id) : ''
+
+  // An Endpoint missing from the catalog or disabled there keeps its saved value and explains why.
+  const endpointIssue = (sourceId: string): string | null => {
+    if (!IS_LOCAL_AUTH_MODE || !catalogReady) return null
+    const source = findSource(sources, sourceId)
+    if (!source) return 'Endpoint removed'
+    if (!source.usable && source.code === 'endpoint_disabled') return 'Endpoint disabled'
+    return null
+  }
+  const formIssue = isPi && form.endpoint_id ? endpointIssue(form.endpoint_id) : null
   const endpointOptions: EndpointConfig[] = (endpoints ?? []).filter(
     (endpoint) => isEndpointEnabled(endpoint) || endpoint.endpoint_id === form.endpoint_id,
   )
-  const visibleModels: AgentProviderModel[] = (selectedProvider?.models ?? [])
-    .filter((model) => !model.hidden)
-    .filter((model) => !isPi || model.endpoint_id === form.endpoint_id)
-  const selectedModel = selectedProvider?.models.find((model) => model.id === form.model)
+  const visibleModels = formSource ? findSource(sources, formSource)?.models ?? [] : []
   const modeOptions = selectedProvider?.modes ?? []
-  const thinkingOptions =
-    selectedModel && selectedModel.thinking_options.length > 0
-      ? selectedModel.thinking_options
-      : (selectedProvider?.thinking_options ?? [])
+  const thinkingOptions: AgentProviderOption[] =
+    formSource && form.model ? findModel(sources, formSource, form.model)?.thinking_options ?? [] : []
 
   const formOpen = initialForm !== null
   const unsaved = formOpen && (Object.keys(initialForm) as (keyof ProfileFormState)[])
@@ -156,25 +181,22 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
 
   function updateEndpointField(endpointId: string): void {
     setForm((current) => {
-      const provider = providers.find((item) => item.provider_id === current.provider_id)
-      const modelStillAvailable = (provider?.models ?? []).some(
-        (model) =>
-          model.id === current.model &&
-          !model.hidden &&
-          model.endpoint_id === endpointId,
-      )
-      return { ...current, endpoint_id: endpointId, model: modelStillAvailable ? current.model : '' }
+      const modelStillAvailable = Boolean(current.model && findModel(sources, endpointId, current.model))
+      return {
+        ...current,
+        endpoint_id: endpointId,
+        model: modelStillAvailable ? current.model : '',
+        thinking: modelStillAvailable ? current.thinking : '',
+      }
     })
   }
 
   function updateModelField(modelId: string): void {
     setForm((current) => {
-      const provider = providers.find((item) => item.provider_id === current.provider_id)
-      const model = provider?.models.find((item) => item.id === modelId)
-      const nextThinkingOptions =
-        model && model.thinking_options.length > 0
-          ? model.thinking_options
-          : (provider?.thinking_options ?? [])
+      const source = isPiProvider(current.provider_id)
+        ? current.endpoint_id
+        : agentSource(current.provider_id)
+      const nextThinkingOptions = findModel(sources, source, modelId)?.thinking_options ?? []
       return {
         ...current,
         model: modelId,
@@ -196,7 +218,6 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
     setStatus(null)
     try {
       await saveProfile(editingProfileId, toProfileInput(form))
-      if (editingProfileId) await modelDefaults?.refreshDefaults()
       closeForm()
       setStatus({ type: 'success', text: t('Profile saved.') })
     } catch (saveError: unknown) {
@@ -224,6 +245,13 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
       .map((purpose) => t(purpose.labelKey))
   }
 
+  async function handleSetDefault(purposeId: string, profileId: string): Promise<void> {
+    setStatus(null)
+    setAwaitingDefaultError(false)
+    const saved = await modelDefaults?.saveProfileDefault(purposeId, profileId)
+    if (saved === false) setAwaitingDefaultError(true)
+  }
+
   async function handleDelete(): Promise<void> {
     if (!pendingDelete) return
     const deletedProfileId = pendingDelete.profile_id
@@ -232,7 +260,6 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
     try {
       await deleteProfile(deletedProfileId)
       if (editingProfileId === deletedProfileId) closeForm()
-      await modelDefaults?.refreshDefaults()
       setStatus({ type: 'success', text: t('Profile deleted.') })
     } catch (deleteError: unknown) {
       setStatus({ type: 'error', cause: deleteError, fallback: 'Failed to delete profile.' })
@@ -243,6 +270,7 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
   }
 
   const defaultsKnown = modelDefaults?.defaults != null
+  const savingDefault = modelDefaults?.savingPurpose != null
   const deletePurposes = pendingDelete && defaultsKnown ? purposesUsing(pendingDelete.profile_id) : []
   const deleteDescription = !defaultsKnown
     ? t('Deleting this profile returns any purpose that uses it to automatic selection.')
@@ -295,7 +323,8 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
             {profiles.map((profile) => {
               const provider = providers.find((item) => item.provider_id === profile.provider_id)
               const profileIsPi = provider ? provider.extends === 'pi' : profile.provider_id === 'pi'
-              const issue = IS_LOCAL_AUTH_MODE && profileIsPi && profile.endpoint_id ? endpointIssue(config, profile.endpoint_id) : null
+              const issue = profileIsPi && profile.endpoint_id ? endpointIssue(profile.endpoint_id) : null
+              const profileSource = profileIsPi ? profile.endpoint_id : agentSource(profile.provider_id)
               const details = [
                 profileIsPi ? endpointName(profile.endpoint_id || '') : null,
                 profile.mode,
@@ -318,6 +347,64 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    <MenuButton
+                      label={t('Set as default')}
+                      menuLabel={t('Set as default')}
+                      hint={profile.name}
+                      align="end"
+                      disabled={!modelDefaults || savingDefault}
+                      className={controlQuietButton}
+                      rootClassName="relative shrink-0"
+                      menu={(close) => (
+                        <>
+                          {purposes.map((purpose) => {
+                            const block = catalogReady
+                              ? modelBlock(sources, purpose.id, profileSource, profile.model)
+                              : null
+                            const reason = block ? explainBlock(block, t) : null
+                            const current = modelDefaults?.defaults?.[purpose.id]
+                            const isCurrent =
+                              current?.source === 'saved' && current.profile_id === profile.profile_id
+                            return (
+                              <button
+                                key={purpose.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isCurrent}
+                                aria-label={t(purpose.labelKey)}
+                                aria-description={reason ?? undefined}
+                                tabIndex={-1}
+                                disabled={Boolean(block)}
+                                className={cn(MENU_ITEM_CLASS, 'items-start disabled:opacity-100')}
+                                onClick={() => {
+                                  close()
+                                  void handleSetDefault(purpose.id, profile.profile_id)
+                                }}
+                              >
+                                <span
+                                  className="flex size-4 shrink-0 items-center justify-center pt-0.5"
+                                  aria-hidden="true"
+                                >
+                                  {isCurrent && <Check className="size-3.5" />}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className={cn('block break-words', block && 'text-muted-foreground')}>
+                                    {t(purpose.labelKey)}
+                                  </span>
+                                  {reason && (
+                                    <span className="mt-0.5 block break-words text-xs text-muted-foreground">
+                                      {reason}
+                                    </span>
+                                  )}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </>
+                      )}
+                    >
+                      {t('Set as default')}
+                    </MenuButton>
                     <Tooltip>
                       <button
                         type="button"

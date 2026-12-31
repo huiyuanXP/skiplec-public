@@ -65,10 +65,10 @@ const betaEndpoint = {
 }
 
 function Probe(): JSX.Element {
-  const { endpointId, availableModels, config, saveEndpoint } = useEndpointConfig()
+  const { endpointId, saveEndpoint } = useEndpointConfig()
   return (
     <>
-      <output>{`${endpointId}:${availableModels[0]?.id ?? 'none'}:${config.selectedModels.join(',') || 'none'}`}</output>
+      <output>{endpointId}</output>
       <button
         type="button"
         onClick={() =>
@@ -145,17 +145,7 @@ describe('EndpointConfigProvider', () => {
     await waitFor(() => expect(mockGetEndpointConfigs).toHaveBeenCalledTimes(2))
   })
 
-  it('publishes a newly active endpoint and its models atomically', async () => {
-    let resolveBetaModels!: (value: { models: { id: string; name: string }[] }) => void
-    const betaModels = new Promise<{ models: { id: string; name: string }[] }>((resolve) => {
-      resolveBetaModels = resolve
-    })
-    mockGetEndpointModels.mockImplementation((endpointId: string) =>
-      endpointId === 'beta'
-        ? betaModels
-        : Promise.resolve({ models: [{ id: 'alpha-model', name: 'alpha-model' }] }),
-    )
-
+  it('publishes a saved active endpoint and its id', async () => {
     const user = userEvent.setup()
     render(
       <EndpointConfigProvider>
@@ -163,25 +153,19 @@ describe('EndpointConfigProvider', () => {
       </EndpointConfigProvider>,
     )
 
-    expect(await screen.findByText('alpha:alpha-model:not-the-default')).toBeInTheDocument()
+    expect(await screen.findByText('alpha')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save beta' }))
-    await waitFor(() => expect(mockGetEndpointModels).toHaveBeenCalledWith('beta'))
 
-    expect(screen.getByText('alpha:alpha-model:not-the-default')).toBeInTheDocument()
-
-    resolveBetaModels({ models: [{ id: 'beta-model', name: 'beta-model' }] })
-    expect(await screen.findByText('beta:beta-model:not-the-default')).toBeInTheDocument()
+    expect(await screen.findByText('beta')).toBeInTheDocument()
   })
 })
 
 function ManagementProbe(): JSX.Element {
-  const { endpoints, chatModels, endpointStatus, testEndpoint, setEndpointEnabled, reorderEndpoints, saveEndpoint } =
+  const { endpoints, endpointStatus, testEndpoint, setEndpointEnabled, reorderEndpoints, saveEndpoint } =
     useEndpointConfig()
   return (
     <>
       <output aria-label="order">{endpoints.map((item) => item.endpoint_id).join(',')}</output>
-      <output aria-label="models">{chatModels.map((model) => model.id).join(',')}</output>
-      <output aria-label="names">{chatModels.map((model) => model.name).join(',')}</output>
       <output aria-label="status">{JSON.stringify(endpointStatus)}</output>
       <button type="button" onClick={() => void testEndpoint('alpha', 'm1').catch(() => undefined)}>
         Test alpha
@@ -311,18 +295,6 @@ describe('endpoint management state', () => {
     )
   })
 
-  it('drops a disabled endpoint from the chat models', async () => {
-    mockSetEndpointEnabled.mockResolvedValue({ ...beta, enabled: false })
-    const user = userEvent.setup()
-    renderProbe()
-    await waitFor(() => expect(screen.getByLabelText('models')).toHaveTextContent('not-the-default,beta-model'))
-
-    await user.click(screen.getByRole('button', { name: 'Hide beta' }))
-
-    await waitFor(() => expect(screen.getByLabelText('models')).toHaveTextContent(/^not-the-default$/))
-    expect(mockSetEndpointEnabled).toHaveBeenCalledWith('beta', false, undefined)
-  })
-
   it('applies a new endpoint order immediately and reloads the list when saving it fails', async () => {
     mockReorderEndpointConfigs.mockRejectedValue(new Error('Server error'))
     const user = userEvent.setup()
@@ -366,28 +338,6 @@ describe('endpoint management state', () => {
     await waitFor(() => expect(screen.getByLabelText('status')).toHaveTextContent('{}'))
   })
 
-  it('keeps the catalog of a newer save when the first read\'s model list answers late', async () => {
-    let resolveFirst!: (value: { models: { id: string; name: string }[] }) => void
-    mockGetEndpointModels.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveFirst = resolve
-      }),
-    )
-    mockSaveEndpointConfig.mockResolvedValue({ ...beta, is_active: true })
-    const user = userEvent.setup()
-    renderProbe()
-    await waitFor(() => expect(screen.getByLabelText('order')).toHaveTextContent('alpha,beta'))
-
-    await user.click(screen.getByRole('button', { name: 'Save beta' }))
-    await waitFor(() => expect(screen.getByLabelText('models')).toHaveTextContent('beta-model,not-the-default'))
-    await act(async () => {
-      resolveFirst({ models: [{ id: 'beta-model', name: 'Stale alpha name' }] })
-    })
-
-    expect(screen.getByLabelText('names')).not.toHaveTextContent('Stale alpha name')
-    expect(screen.getByLabelText('names')).toHaveTextContent('beta-model')
-  })
-
   it('keeps a saved endpoint at its list position', async () => {
     mockSaveEndpointConfig.mockResolvedValue({ ...beta, display_name: 'Beta renamed' })
     const user = userEvent.setup()
@@ -421,7 +371,6 @@ describe('endpoint state per edition', () => {
       endpoints,
       configStatus,
       activeEndpoint,
-      availableModels,
       modelsError,
       isLoading,
       refreshEndpoints,
@@ -429,9 +378,7 @@ describe('endpoint state per edition', () => {
     return (
       <>
         <output aria-label="state">
-          {`${endpointId}|${endpoints.map((item) => item.endpoint_id).join(',')}|${availableModels
-            .map((model) => model.id)
-            .join(',')}|${modelsError ?? '-'}|${isLoading ? 'loading' : 'idle'}`}
+          {`${endpointId}|${endpoints.map((item) => item.endpoint_id).join(',')}|${modelsError ?? '-'}|${isLoading ? 'loading' : 'idle'}`}
         </output>
         <output aria-label="config status">{configStatus}</output>
         <output aria-label="active endpoint">{activeEndpoint?.endpoint_id ?? ''}</output>
@@ -451,9 +398,8 @@ describe('endpoint state per edition', () => {
     })
   })
 
-  it('renders the served built-in endpoint and its real model list in the hosted edition', async () => {
+  it('renders the served built-in endpoint in the hosted edition', async () => {
     mockGetEndpointConfigs.mockResolvedValue({ active_endpoint_id: 'builtin', endpoints: [builtinEndpoint] })
-    mockGetEndpointModels.mockResolvedValue({ models: [{ id: 'served-model', name: 'Served model' }] })
 
     render(
       <EndpointConfigProvider>
@@ -461,7 +407,7 @@ describe('endpoint state per edition', () => {
       </EndpointConfigProvider>,
     )
 
-    expect(await screen.findByText('builtin|builtin|served-model|-|idle')).toBeInTheDocument()
+    expect(await screen.findByText('builtin|builtin|-|idle')).toBeInTheDocument()
   })
 
   it('stays empty without inventing an endpoint when the hosted edition serves nothing yet', async () => {
@@ -473,40 +419,7 @@ describe('endpoint state per edition', () => {
       </EndpointConfigProvider>,
     )
 
-    expect(await screen.findByText('|||-|idle')).toBeInTheDocument()
-  })
-
-  it('shows a served empty catalog as a legitimate empty state in the hosted edition', async () => {
-    mockGetEndpointConfigs.mockResolvedValue({
-      active_endpoint_id: 'builtin',
-      endpoints: [{ ...builtinEndpoint, model_ids: [] }],
-    })
-    mockGetEndpointModels.mockResolvedValue({ models: [] })
-
-    render(
-      <EndpointConfigProvider>
-        <StateProbe />
-      </EndpointConfigProvider>,
-    )
-
-    expect(await screen.findByText('builtin|builtin||-|idle')).toBeInTheDocument()
-  })
-
-  it('falls back to the configured model list when local discovery returns nothing', async () => {
-    mockIsLocalMode = true
-    mockGetEndpointConfigs.mockResolvedValue({
-      active_endpoint_id: 'lab',
-      endpoints: [{ ...builtinEndpoint, endpoint_id: 'lab', is_system: false, model_ids: ['gpt-6-luna'] }],
-    })
-    mockGetEndpointModels.mockResolvedValue({ models: [] })
-
-    render(
-      <EndpointConfigProvider>
-        <StateProbe />
-      </EndpointConfigProvider>,
-    )
-
-    expect(await screen.findByText('lab|lab|gpt-6-luna|-|idle')).toBeInTheDocument()
+    expect(await screen.findByText('||-|idle')).toBeInTheDocument()
   })
 
   it.each([
@@ -535,54 +448,14 @@ describe('endpoint state per edition', () => {
     )
 
     expect(
-      await screen.findByText('|||Failed to load endpoint configuration. network down|idle'),
+      await screen.findByText('||Failed to load endpoint configuration. network down|idle'),
     ).toBeInTheDocument()
     expect(screen.getByLabelText('config status')).toHaveTextContent('failed')
 
     mockGetEndpointConfigs.mockResolvedValue({ active_endpoint_id: 'builtin', endpoints: [builtinEndpoint] })
-    mockGetEndpointModels.mockResolvedValue({ models: [{ id: 'served-model', name: 'Served model' }] })
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
 
-    expect(await screen.findByText('builtin|builtin|served-model|-|idle')).toBeInTheDocument()
-    expect(screen.getByLabelText('config status')).toHaveTextContent('ready')
-  })
-
-  it('publishes the stored configuration and its server default before the model list answers', async () => {
-    mockIsLocalMode = true
-    mockGetEndpointConfigs.mockResolvedValue({ active_endpoint_id: 'builtin', endpoints: [builtinEndpoint] })
-    mockGetEndpointModels.mockReturnValue(new Promise(() => undefined))
-
-    render(
-      <EndpointConfigProvider>
-        <StateProbe />
-      </EndpointConfigProvider>,
-    )
-
-    // The saved model ids stand in for the catalog, and `isLoading` still covers the catalog request.
-    expect(await screen.findByText('builtin|builtin|gpt-4o-mini|-|loading')).toBeInTheDocument()
-    expect(screen.getByLabelText('config status')).toHaveTextContent('ready')
-    expect(screen.getByLabelText('active endpoint')).toHaveTextContent('builtin')
-  })
-
-  it('never lists the previous endpoint\'s models for a new default', async () => {
-    mockGetEndpointConfigs.mockResolvedValueOnce({ active_endpoint_id: 'builtin', endpoints: [builtinEndpoint] })
-    mockGetEndpointModels.mockResolvedValueOnce({ models: [{ id: 'served-model', name: 'Served model' }] })
-    const user = userEvent.setup()
-    render(
-      <EndpointConfigProvider>
-        <StateProbe />
-      </EndpointConfigProvider>,
-    )
-    expect(await screen.findByText('builtin|builtin|served-model|-|idle')).toBeInTheDocument()
-
-    mockGetEndpointConfigs.mockResolvedValue({
-      active_endpoint_id: 'other',
-      endpoints: [{ ...builtinEndpoint, endpoint_id: 'other', model_ids: ['other-saved'] }],
-    })
-    mockGetEndpointModels.mockReturnValue(new Promise(() => undefined))
-    await user.click(screen.getByRole('button', { name: 'Refresh' }))
-
-    expect(await screen.findByText('other|other|other-saved|-|loading')).toBeInTheDocument()
+    expect(await screen.findByText('builtin|builtin|-|idle')).toBeInTheDocument()
     expect(screen.getByLabelText('config status')).toHaveTextContent('ready')
   })
 
@@ -765,24 +638,5 @@ describe('endpoint settings while the model list is slow', () => {
     expect(await screen.findByText('Endpoint saved.')).toBeInTheDocument()
     expect(screen.queryByText('Connection failed')).not.toBeInTheDocument()
     expect(screen.queryByText(/401 Unauthorized/)).not.toBeInTheDocument()
-  })
-})
-
-describe('buildChatModels', () => {
-  it('merges selected models of every keyed endpoint, active endpoint first, tagged with their endpoint', async () => {
-    const { buildChatModels } = await import('./EndpointConfigContext')
-    const active = { ...alphaEndpoint, endpoint_id: 'studio', model_ids: ['claude-opus-5-5', 'shared'] }
-    const backup = { ...alphaEndpoint, endpoint_id: 'backup', is_active: false, model_ids: ['qwen3.8:27b', 'shared'] }
-    const unkeyed = { ...alphaEndpoint, endpoint_id: 'lab', is_active: false, api_key_configured: false, model_ids: ['gpt-x'] }
-    const empty = { ...alphaEndpoint, endpoint_id: 'openrouter', is_active: false, model_ids: [] }
-    const hidden = { ...alphaEndpoint, endpoint_id: 'hidden', is_active: false, enabled: false, model_ids: ['hidden-model'] }
-
-    const models = buildChatModels([unkeyed, backup, active, empty, hidden], active, [{ id: 'claude-opus-5-5', name: 'Opus 5.5' }])
-
-    expect(models).toEqual([
-      { id: 'claude-opus-5-5', name: 'Opus 5.5', endpoint_id: 'studio' },
-      { id: 'shared', name: 'shared', endpoint_id: 'studio' },
-      { id: 'qwen3.8:27b', name: 'qwen3.8:27b', endpoint_id: 'backup' },
-    ])
   })
 })

@@ -84,7 +84,7 @@ function serveGeneration({ api, note, baseURL }, pdf) {
     if (method === 'POST' && path === `${parser}/slides`) {
       assert.equal(phase, 'confirmed')
       const fields = await form(request)
-      assert.equal(fields.get('uploaded_s3_key'), 'algebra.pdf')
+      assert.deepEqual(fields.getAll('uploaded_s3_keys'), ['algebra.pdf'])
       assert.equal(fields.get('task_folder'), review.task_folder)
       phase = 'parsing'
       return { json: { task_id: 'parse' } }
@@ -270,7 +270,7 @@ export default async function outline(options) {
   assert.ok(await page.getByRole('checkbox', { name: /Review the outline before generating/ }).isChecked())
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByText('Upload presentation file', { exact: true }).click(),
+    page.getByText('Upload slides (PDF)', { exact: true }).click(),
   ])
   await chooser.setFiles({ name: 'algebra.pdf', mimeType: 'application/pdf', buffer: pdf })
   const language = page.getByRole('combobox', { name: 'Output Language' })
@@ -374,7 +374,7 @@ export default async function outline(options) {
   await reviewCheckbox.uncheck()
   const [chooser2] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByText('Upload presentation file', { exact: true }).click(),
+    page.getByText('Upload slides (PDF)', { exact: true }).click(),
   ])
   await chooser2.setFiles({ name: 'algebra.pdf', mimeType: 'application/pdf', buffer: pdf })
   assert.equal(await page.getByRole('checkbox', { name: /configured services/ }).count(), 0, 'The terms are confirmed once')
@@ -390,7 +390,7 @@ export default async function outline(options) {
   assert.equal(await zhReviewCheckbox.isChecked(), false)
   const [chooser3] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByText('上传演示文稿', { exact: true }).click(),
+    page.getByText('上传课件（PDF）', { exact: true }).click(),
   ])
   await chooser3.setFiles({ name: 'algebra.pdf', mimeType: 'application/pdf', buffer: pdf })
   assert.equal(await page.getByRole('checkbox', { name: /所配置的服务/ }).count(), 0, 'The confirmation also holds after switching language')

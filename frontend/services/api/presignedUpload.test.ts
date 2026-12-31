@@ -1,41 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import {
-  shouldUsePresignedUpload,
-  PRESIGNED_UPLOAD_THRESHOLD,
-} from './presignedUpload'
 
 // Keep the real request layer; the token comes from localStorage.
 vi.mock('./client', async () => {
   const client = await vi.importActual<typeof import('./client')>('./client')
   return { API_BASE_URL: '/api', ApiError: client.ApiError, authFetch: client.authFetch }
-})
-
-describe('PRESIGNED_UPLOAD_THRESHOLD', () => {
-  it('is 50 MB', () => {
-    expect(PRESIGNED_UPLOAD_THRESHOLD).toBe(50 * 1024 * 1024)
-  })
-})
-
-describe('shouldUsePresignedUpload', () => {
-  it('returns false for small files below threshold', () => {
-    const smallFile = new File(['x'.repeat(100)], 'small.mp4', { type: 'video/mp4' })
-    expect(shouldUsePresignedUpload(smallFile)).toBe(false)
-  })
-
-  it('returns false for files exactly at threshold', () => {
-    const file = { size: PRESIGNED_UPLOAD_THRESHOLD } as File
-    expect(shouldUsePresignedUpload(file)).toBe(false)
-  })
-
-  it('returns true for files above threshold', () => {
-    const file = { size: PRESIGNED_UPLOAD_THRESHOLD + 1 } as File
-    expect(shouldUsePresignedUpload(file)).toBe(true)
-  })
-
-  it('returns true for large files', () => {
-    const file = { size: 500 * 1024 * 1024 } as File
-    expect(shouldUsePresignedUpload(file)).toBe(true)
-  })
 })
 
 describe('uploadFilePresigned', () => {
@@ -432,6 +400,72 @@ describe('uploadFilePresigned', () => {
     const result = await uploadFilePresigned(file, 'folder')
     expect(result.s3Key).toBe('users/test/tasks/folder/files/file.mp4')
     expect(result.filename).toBe('file.mp4')
+  })
+})
+
+describe('uploadMaterialAdditionPresigned', () => {
+  let mockFetch: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    mockFetch = vi.fn()
+    global.fetch = mockFetch
+    vi.restoreAllMocks()
+    window.localStorage.setItem('auth_token', 'mock-token')
+  })
+
+  it('requests the material-addition staging endpoint and confirms the returned key', async () => {
+    const { uploadMaterialAdditionPresigned } = await import('./presignedUpload')
+    const s3Key = `users/test/tasks/folder/.staging/additions/${'b'.repeat(32)}/lecture.m4a`
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        presigned_url: 'https://s3.amazonaws.com/bucket/key?signature=abc',
+        s3_key: s3Key,
+        task_folder: 'folder',
+        filename: 'lecture.m4a',
+        content_type: 'audio/mp4',
+        expires_in: 3600,
+      }),
+    })
+    const mockXHR = {
+      open: vi.fn(),
+      send: vi.fn().mockImplementation(function (this: typeof mockXHR) {
+        setTimeout(() => this.onload?.(), 0)
+      }),
+      setRequestHeader: vi.fn(),
+      abort: vi.fn(),
+      upload: { onprogress: null },
+      onload: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      status: 200,
+      statusText: 'OK',
+    }
+    vi.stubGlobal('XMLHttpRequest', vi.fn(() => mockXHR))
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        s3_key: s3Key,
+        verified: true,
+        actual_size: 10,
+        message: 'ok',
+      }),
+    })
+
+    const file = new File([new Uint8Array(10)], 'lecture.m4a', { type: 'audio/mp4' })
+    const result = await uploadMaterialAdditionPresigned(file, 'folder')
+
+    expect(result).toEqual({ s3Key, filename: 'lecture.m4a' })
+    const presignCall = mockFetch.mock.calls[0]
+    expect(presignCall[0]).toBe('/api/file_parser/upload/presign/material-addition')
+    expect(JSON.parse(presignCall[1].body)).toEqual({
+      filename: 'lecture.m4a',
+      task_folder: 'folder',
+      file_size: 10,
+      content_type: 'audio/mp4',
+    })
+    const confirmCall = mockFetch.mock.calls[1]
+    expect(confirmCall[0]).toBe('/api/file_parser/upload/confirm')
+    expect(JSON.parse(confirmCall[1].body)).toEqual({ s3_key: s3Key })
   })
 })
 

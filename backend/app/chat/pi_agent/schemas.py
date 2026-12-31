@@ -201,6 +201,8 @@ class PiProxyModel(BaseModel):
     # A closed set: the purpose also names the ledger row, and the ledger's own types stay server-side.
     purpose: Literal["chat", "vibe_study"] = "chat"
     plugin: Literal["", "vibe-study"] = ""
+    # The user-selected thinking effort; empty keeps the server's per-endpoint default.
+    effort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"] = ""
 
 
 class PiProxyTool(BaseModel):

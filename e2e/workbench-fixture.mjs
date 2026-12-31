@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 
 const models = [{ id: 'smoke-model', name: 'Smoke model' }]
 export const defaultChatInstruction = 'You are a rigorous professor. Be clear, structured, and grounded in the provided note context.'
-const endpoint = {
+export const testEndpoint = {
   endpoint_id: 'smoke',
   display_name: 'Smoke endpoint',
   driver: 'openai_chat',
@@ -18,6 +18,42 @@ const endpoint = {
   enabled: true,
   api_key_configured: true,
   api_key_hint: '',
+}
+const endpoint = testEndpoint
+export function modelCatalogFor(endpoints) {
+  return {
+    sources: endpoints.map((config) => {
+      const label = config.display_name || config.endpoint_id
+      const isDefault = Boolean(config.is_active)
+      const disabled = config.enabled === false
+      const keyMissing = !isDefault && config.api_key_configured === false
+      const usable = !disabled && !keyMissing
+      const models = []
+      const seen = new Set()
+      for (const modelId of config.model_ids ?? []) {
+        if (!modelId || seen.has(modelId)) continue
+        seen.add(modelId)
+        models.push({ id: modelId, label: modelId, thinking_options: [], blocked: {} })
+      }
+      return {
+        source: config.endpoint_id,
+        provider_id: 'pi',
+        endpoint_id: config.endpoint_id,
+        label,
+        kind: 'endpoint',
+        is_default: isDefault,
+        usable,
+        code: disabled ? 'endpoint_disabled' : keyMissing ? 'endpoint_key_missing' : '',
+        reason: disabled
+          ? `Endpoint '${label}' is disabled. Enable it or choose another endpoint.`
+          : keyMissing
+            ? `Endpoint '${label}' needs an API key.`
+            : '',
+        models,
+        driver: config.driver,
+      }
+    }),
+  }
 }
 const piProvider = {
   provider_id: 'pi',
@@ -238,6 +274,7 @@ export function workbenchResponse(note, { method, path, request }) {
                 profile_name: null,
                 endpoint_id: endpoint.endpoint_id,
                 model: models[0].id,
+                thinking: '',
                 source: 'fallback',
                 invalidated: null,
               },
@@ -247,17 +284,8 @@ export function workbenchResponse(note, { method, path, request }) {
       }
     case '/api/config/announcement':
       return { json: { en: '', zh: '' } }
-    case '/api/config/available-models':
-      return {
-        json: {
-          active_endpoint_id: endpoint.endpoint_id,
-          endpoint_models: models,
-          parsing: models,
-          slide_parsing: models,
-          lecture_parsing: models,
-          note_generation: models,
-        },
-      }
+    case '/api/settings/model-catalog':
+      return { json: modelCatalogFor([endpoint]) }
     case '/api/file_parser/tasks/active':
       return { json: { tasks: [] } }
     case '/api/file_parser/tasks/unfinished-folders':

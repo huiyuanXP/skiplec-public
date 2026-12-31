@@ -214,7 +214,13 @@ def test_pdf_reference_requires_readable_pages(ctx, kind):
     ("kind", "name", "valid", "invalid", "code"),
     [
         ("source.recording", "lecture.mp4", b"media", b"", "empty_file"),
-        ("source.subtitle", "lecture.srt", b"1\n00:00:00,000 --> 00:00:01,000\nHi", b"\xff", "unreadable_subtitle"),
+        (
+            "source.subtitle",
+            "lecture.srt",
+            b"1\n00:00:00,000 --> 00:00:01,000\nHi",
+            "今天學習數學，請翻到第三頁".encode("big5"),
+            "unreadable_subtitle",
+        ),
         ("source.subtitle", "lecture.txt", "你好".encode(), b" \n", "unreadable_subtitle"),
         ("source.paper_json", "paper.json", b'{"pages":[]}', b"[]", "invalid_json"),
         ("source.paper_json", "paper.json", b"{}", b"{", "invalid_json"),

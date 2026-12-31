@@ -42,6 +42,7 @@ def _entry(resolved: ResolvedModelDefault) -> ModelDefaultEntryResponse:
         model=resolved.model,
         source=resolved.source,  # type: ignore[arg-type]
         invalidated=invalidated,
+        thinking=resolved.thinking,
     )
 
 
@@ -79,6 +80,7 @@ def put_model_default(
                 purpose,
                 request.endpoint_id,
                 request.model,
+                request.thinking,
                 role=role,
             )
     except LookupError as exc:

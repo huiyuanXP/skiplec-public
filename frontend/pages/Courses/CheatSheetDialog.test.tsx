@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Course } from '../../services/api'
@@ -7,7 +7,7 @@ import { NotificationContainer, NotificationProvider } from '../../components/No
 import { PurposeCatalogProvider } from '../../platform/PurposeCatalogProvider'
 import { CORE_PURPOSES } from '../../platform/purposes'
 import { CheatSheetDialog } from './CheatSheetDialog'
-import { __resetAvailableModelsCache } from '../../components/UserModelSelector'
+import type { ModelCatalogSource, ModelDefaultEntry } from '../../services/api'
 import { testChineseErrors } from '@/test/localeI18n'
 
 vi.mock('react-i18next', async () => (await import('@/test/localeI18n')).keyLabelMock)
@@ -16,35 +16,42 @@ vi.mock('../../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <pre data-testid="rendered">{content}</pre>,
 }))
 
-const sheetState = vi.hoisted(() => ({
-  chatModels: [] as { id: string; name: string; endpoint_id: string }[],
-  availableModels: {
-    note_generation: [] as { id: string; name: string }[],
-    slide_parsing: [] as { id: string; name: string }[],
-    lecture_parsing: [] as { id: string; name: string }[],
-    parsing: [] as { id: string; name: string }[],
-  },
+function makeSource(
+  source: string,
+  label: string,
+  kind: 'endpoint' | 'agent' = 'endpoint',
+  models: { id: string; label?: string }[] = [{ id: 'm', label: 'M' }],
+): ModelCatalogSource {
+  return {
+    source,
+    provider_id: kind === 'agent' ? source.slice('agent:'.length) : 'pi',
+    endpoint_id: kind === 'endpoint' ? source : '',
+    label,
+    kind,
+    driver: kind === 'endpoint' ? 'openai_chat' : '',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    models: models.map((model) => ({
+      id: model.id,
+      label: model.label ?? model.id,
+      thinking_options: [],
+      blocked: {},
+    })),
+  }
+}
+
+const catalogState = vi.hoisted(() => ({
+  sources: [] as ModelCatalogSource[],
+  status: 'ready' as 'loading' | 'ready' | 'failed',
+  error: null as string | null,
+  refresh: async () => undefined,
 }))
 
 const modelDefaultsState = vi.hoisted(() => ({
   current: null as {
-    defaults: Record<
-      string,
-      {
-        profile_id?: string | null
-        profile_name?: string | null
-        endpoint_id: string
-        model: string
-        source: string
-        invalidated: null | {
-          profile_id: string
-          profile_name: string
-          endpoint_id: string
-          model: string
-          reason: string
-        }
-      }
-    > | null
+    defaults: Record<string, ModelDefaultEntry> | null
     loading?: boolean
     error?: string | null
     savingPurpose?: null
@@ -62,7 +69,6 @@ const { api, captureError, poll } = vi.hoisted(() => ({
     deleteCheatSheet: vi.fn(),
     downloadCheatSheet: vi.fn(),
     restoreTrashItem: vi.fn(),
-    getAvailableModels: vi.fn().mockImplementation(() => Promise.resolve(sheetState.availableModels)),
   },
   poll: vi.fn(),
   captureError: vi.fn((error: unknown) => (error instanceof Error ? error.message : String(error))),
@@ -73,14 +79,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
   apiService: api,
 }))
 
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => ({
-    activeEndpoint: { endpoint_id: 'lab', display_name: 'Lab', model_ids: [] },
-    endpoints: [{ endpoint_id: 'lab', display_name: 'Lab' }, { endpoint_id: 'p1', display_name: 'One' }],
-    chatModels: sheetState.chatModels,
-    isLoading: false,
-    modelsError: null,
-  }),
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState,
+  useOptionalModelCatalog: () => catalogState,
 }))
 
 vi.mock('../../contexts/ModelDefaultsContext', () => ({
@@ -91,6 +92,10 @@ vi.mock('../../contexts/ModelDefaultsContext', () => ({
 vi.mock('../../lib/errors', () => ({ captureError }))
 
 vi.mock('../../contexts/AuthContext', () => ({ IS_LOCAL_AUTH_MODE: true }))
+
+vi.mock('../../contexts/WorkspaceExitContext', () => ({
+  useWorkspaceNavigation: () => ({ leave: (action: () => void) => action(), navigate: vi.fn() }),
+}))
 
 // Polling timing is covered by pollCheatSheetTask.test.ts; here the poller is a controllable promise.
 vi.mock('./pollCheatSheetTask', async (importOriginal) => ({
@@ -155,12 +160,39 @@ function renderDialog(onClose = vi.fn()) {
   return render(dialog(onClose))
 }
 
+function setDefault(
+  model = 'm',
+  endpoint = 'p1',
+  source = 'saved',
+  invalidated: ModelDefaultEntry['invalidated'] = null,
+): void {
+  modelDefaultsState.current = {
+    defaults: {
+      cheatsheet: {
+        endpoint_id: endpoint,
+        model,
+        source,
+        invalidated,
+      },
+    },
+    saveDefault: vi.fn(),
+  }
+}
+
 beforeEach(() => {
-  __resetAvailableModelsCache()
   api.listCheatSheets.mockResolvedValue([])
-  sheetState.chatModels = []
-  sheetState.availableModels = { note_generation: [], slide_parsing: [], lecture_parsing: [], parsing: [] }
-  modelDefaultsState.current = null
+  catalogState.status = 'ready'
+  catalogState.sources = [
+    makeSource('p1', 'One', 'endpoint', [
+      { id: 'm', label: 'M' },
+      { id: 'cheat-default', label: 'Cheat Default' },
+      { id: 'cheat-other', label: 'Cheat Other' },
+      { id: 'endpoint-model', label: 'Endpoint Model' },
+    ]),
+    makeSource('lab', 'Lab'),
+    makeSource('agent:codex', 'Codex', 'agent', [{ id: 'gpt-5-codex' }]),
+  ]
+  setDefault()
 })
 
 afterEach(() => {
@@ -191,40 +223,26 @@ describe('CheatSheetDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Generate cheat sheet' }))
 
     expect(await screen.findByTestId('rendered')).toHaveTextContent('# First sheet')
-    expect(api.startCheatSheetGeneration).toHaveBeenCalledWith({ type: 'course', id: 'c1' })
+    expect(api.startCheatSheetGeneration).toHaveBeenCalledWith(
+      { type: 'course', id: 'c1' },
+      { model: 'm', provider: 'p1' },
+    )
     expect(poll).toHaveBeenCalledWith('t1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(api.getCheatSheet).toHaveBeenCalledWith('s1')
     expect(screen.queryByText(/No cheat sheet yet/)).not.toBeInTheDocument()
   })
 
   it('opens with the cheat sheet default model and sends it with generation', async () => {
-    sheetState.chatModels = [
-      { id: 'cheat-default', name: 'Cheat Default', endpoint_id: 'p1' },
-      { id: 'cheat-other', name: 'Cheat Other', endpoint_id: 'p1' },
-    ]
-    sheetState.availableModels = {
-      note_generation: [
-        { id: 'cheat-default', name: 'Cheat Default' },
-        { id: 'cheat-other', name: 'Cheat Other' },
-      ],
-      slide_parsing: [],
-      lecture_parsing: [],
-      parsing: [],
-    }
     const saveDefault = vi.fn()
-    modelDefaultsState.current = {
-      defaults: {
-        cheatsheet: { endpoint_id: 'p1', model: 'cheat-default', source: 'saved', invalidated: null },
-      },
-      saveDefault,
-    }
+    setDefault('cheat-default', 'p1')
+    modelDefaultsState.current = { ...modelDefaultsState.current!, saveDefault }
     api.startCheatSheetGeneration.mockResolvedValue({ task_id: 't1', status: 'pending', existing: false })
     poll.mockResolvedValue('s1')
     api.getCheatSheet.mockResolvedValue(sheet('s1', '# First sheet'))
     const user = userEvent.setup()
     renderDialog(vi.fn())
     await screen.findByText(/No cheat sheet yet/)
-    const selector = screen.getByRole('button', { name: 'cheatsheet model' })
+    const selector = screen.getByRole('button', { name: 'Cheat Default · One' })
     await waitFor(() => expect(selector).toHaveTextContent('Cheat Default'))
 
     await user.click(screen.getByRole('button', { name: 'Generate cheat sheet' }))
@@ -239,13 +257,6 @@ describe('CheatSheetDialog', () => {
   })
 
   it('sends an external Agent default model and provider with generation', async () => {
-    sheetState.chatModels = [{ id: 'endpoint-model', name: 'Endpoint Model', endpoint_id: 'p1' }]
-    sheetState.availableModels = {
-      note_generation: [{ id: 'endpoint-model', name: 'Endpoint Model' }],
-      slide_parsing: [],
-      lecture_parsing: [],
-      parsing: [],
-    }
     modelDefaultsState.current = {
       defaults: {
         cheatsheet: {
@@ -265,7 +276,7 @@ describe('CheatSheetDialog', () => {
     const user = userEvent.setup()
     renderDialog(vi.fn())
     await screen.findByText(/No cheat sheet yet/)
-    const selector = screen.getByRole('button', { name: 'cheatsheet model' })
+    const selector = screen.getByRole('button', { name: 'gpt-5-codex · Codex' })
     await waitFor(() => expect(selector).toHaveTextContent('gpt-5-codex'))
     const submit = screen.getByRole('button', { name: 'Generate cheat sheet' })
     expect(submit).toBeEnabled()
@@ -281,13 +292,6 @@ describe('CheatSheetDialog', () => {
   })
 
   it('keeps sending an offline external Agent default in the self-hosted edition', async () => {
-    sheetState.chatModels = [{ id: 'endpoint-model', name: 'Endpoint Model', endpoint_id: 'p1' }]
-    sheetState.availableModels = {
-      note_generation: [{ id: 'endpoint-model', name: 'Endpoint Model' }],
-      slide_parsing: [],
-      lecture_parsing: [],
-      parsing: [],
-    }
     modelDefaultsState.current = {
       defaults: {
         cheatsheet: {
@@ -313,7 +317,7 @@ describe('CheatSheetDialog', () => {
     const user = userEvent.setup()
     renderDialog(vi.fn())
     await screen.findByText(/No cheat sheet yet/)
-    const selector = screen.getByRole('button', { name: 'cheatsheet model' })
+    const selector = screen.getByRole('button', { name: 'gpt-5-codex · Codex' })
     await waitFor(() => expect(selector).toHaveTextContent('gpt-5-codex'))
     const submit = screen.getByRole('button', { name: 'Generate cheat sheet' })
     expect(submit).toBeEnabled()
@@ -330,32 +334,30 @@ describe('CheatSheetDialog', () => {
 
   it('waits for the saved choice, then blocks a removed endpoint until a manual replacement', async () => {
     const user = userEvent.setup()
-    sheetState.chatModels = [{ id: 'm', name: 'M', endpoint_id: 'lab' }]
-    sheetState.availableModels.note_generation = [{ id: 'm', name: 'M' }]
     modelDefaultsState.current = { defaults: null, loading: true, saveDefault: vi.fn() }
     const { rerender } = renderDialog()
     const submit = screen.getByRole('button', { name: 'Generate cheat sheet' })
     expect(submit).toBeDisabled()
-    modelDefaultsState.current = {
-      defaults: { cheatsheet: { endpoint_id: 'gone', model: 'm', source: 'saved', invalidated: null } },
-      saveDefault: vi.fn(),
-    }
+    setDefault('m', 'gone')
     rerender(dialog())
-    expect(screen.getByText('Endpoint removed')).toBeVisible()
+    expect(screen.getByText('Source removed')).toBeVisible()
     expect(submit).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'cheatsheet model' }))
-    await user.click(await screen.findByRole('button', { name: 'M' }))
+    await user.click(screen.getByRole('button', { name: 'Source removed' }))
+    await user.click(
+      within(screen.getByRole('group', { name: 'Lab' })).getByRole('option', { name: 'M' }),
+    )
     expect(submit).toBeEnabled()
     expect(api.startCheatSheetGeneration).not.toHaveBeenCalled()
   })
 
-  it('explains a failed default model read and keeps generating without a model', async () => {
+  it('explains a failed default model read and requires a model choice before generating', async () => {
+    const refreshDefaults = vi.fn()
     modelDefaultsState.current = {
       defaults: null,
       loading: false,
       error: 'defaults unavailable',
       savingPurpose: null,
-      refreshDefaults: vi.fn(),
+      refreshDefaults,
       saveDefault: vi.fn(),
     }
     api.startCheatSheetGeneration.mockResolvedValue({ task_id: 't1', status: 'pending', existing: false })
@@ -365,8 +367,20 @@ describe('CheatSheetDialog', () => {
     renderDialog(vi.fn())
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load your default model.')
+    expect(screen.getByRole('button', { name: 'Generate cheat sheet' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(refreshDefaults).toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Select Model' }))
+    await user.click(
+      await within(screen.getByRole('group', { name: 'Lab' })).findByRole('option', { name: 'M' }),
+    )
     await user.click(screen.getByRole('button', { name: 'Generate cheat sheet' }))
-    await waitFor(() => expect(api.startCheatSheetGeneration).toHaveBeenCalledWith({ type: 'course', id: 'c1' }))
+    await waitFor(() =>
+      expect(api.startCheatSheetGeneration).toHaveBeenCalledWith(
+        { type: 'course', id: 'c1' },
+        { model: 'm', provider: 'lab' },
+      ),
+    )
   })
 
   it('shows the worker step while generating and keeps the dialog closable', async () => {

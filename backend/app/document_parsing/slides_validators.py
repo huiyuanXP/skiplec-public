@@ -17,6 +17,7 @@ from app.document_parsing.source_facts import (
     reference_path,
     total_deck_pages,
 )
+from app.document_parsing.source_files import decode_subtitle
 from app.kernel.validation import Candidate, ValidationIssue, ValidationReport, report_of, validator
 from app.note_generation.chaptered.transcript import parse_transcript
 from app.shared.path_helper import UniversalFileHandler
@@ -145,7 +146,7 @@ def _check_text_source(kind: str, data: bytes, location: str) -> Iterator[Valida
         yield _error("invalid_json", location, "Expected a JSON object.", 'Use an object such as {"pages": []}.')
     else:
         try:
-            if parse_transcript(data.decode("utf-8")):
+            if parse_transcript(decode_subtitle(data)):
                 return
         except (ValueError, TypeError, OverflowError, RecursionError):
             pass

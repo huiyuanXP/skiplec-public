@@ -5,10 +5,12 @@ import { ModalFrame } from '@/components/ui/ModalFrame'
 import { controlButton, controlPrimaryButton } from '@/components/ui/controls'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { DefaultModelNotice } from '../../components/DefaultModelNotice'
+import { KnowledgeSuggestionNotice } from '../../components/KnowledgeSuggestionNotice'
 import { UserModelSelector } from '../../components/UserModelSelector'
-import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { endpointIssue } from '../../lib/endpointState'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { modelBlock } from '../../lib/modelCatalog'
 import { usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
+import type { GenerationModelSelection } from '../../services/api'
 import { useTranscriptionIssue } from '../../hooks/useTranscriptionIssue'
 import { TranscriptionNotice } from '../../components/TranscriptionNotice'
 import { ENRICH_RECORDING_ACCEPT } from './noteEnrichmentFlow'
@@ -31,9 +33,15 @@ function isAcceptedRecording(file: File): boolean {
 /** Pick a lecture recording and a model to enrich the selected note with. */
 export function EnrichNoteDialog({ isOpen, onClose, onConfirm }: EnrichNoteDialogProps): JSX.Element | null {
   const { t } = useTranslation()
+  const { sources, status: catalogStatus } = useModelCatalog()
   const modelSelection = usePurposeModelSelection('note_generation', { resetKey: isOpen })
   const selectedModel = modelSelection.model
-  const modelIssue = endpointIssue(useOptionalEndpointConfig(), modelSelection.provider)
+  const writerSelection: GenerationModelSelection | null =
+    selectedModel && modelSelection.provider
+      ? { model: selectedModel, provider: modelSelection.provider }
+      : null
+  const modelReady = catalogStatus === 'ready' && Boolean(selectedModel && modelSelection.provider) &&
+    modelBlock(sources, 'note_generation', modelSelection.provider, selectedModel) === null
   const [recording, setRecording] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -63,7 +71,7 @@ export function EnrichNoteDialog({ isOpen, onClose, onConfirm }: EnrichNoteDialo
     transcriptionStatus === 'blocked'
 
   async function handleConfirm(): Promise<void> {
-    if (submitting || !recording || !selectedModel || !!modelIssue || transcriptionBlocked) return
+    if (submitting || !recording || !modelReady || transcriptionBlocked) return
     setSubmitting(true)
     setSubmitError(null)
     try {
@@ -95,7 +103,7 @@ export function EnrichNoteDialog({ isOpen, onClose, onConfirm }: EnrichNoteDialo
             <button
               type="button"
               onClick={() => void handleConfirm()}
-              disabled={submitting || !recording || !selectedModel || !!modelIssue || transcriptionBlocked}
+              disabled={submitting || !recording || !modelReady || transcriptionBlocked}
               className={controlPrimaryButton}
             >
               {t('Enrich note')}
@@ -184,8 +192,8 @@ export function EnrichNoteDialog({ isOpen, onClose, onConfirm }: EnrichNoteDialo
             selectedModel={selectedModel}
             selectedProvider={modelSelection.provider || undefined}
             onModelSelect={modelSelection.select}
-            onModelSelectAuto={modelSelection.selectAuto}
           />
+          <KnowledgeSuggestionNotice writer={writerSelection} />
         </div>
       </div>
     </ModalFrame>

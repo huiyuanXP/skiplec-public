@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.core.config import settings
+
 
 class GatewayError(Exception):
     """Base failure raised by the model gateway."""
@@ -140,6 +142,68 @@ class UpstreamError(GatewayError):
         return not self.reached_upstream or (
             self.upstream_status is not None and self.upstream_status not in {504, 524}
         )
+
+
+REJECTION_KINDS = frozenset({"quota_exhausted", "invalid_key", "forbidden", "rate_limited"})
+
+_QUOTA_DETAILS = (
+    "insufficient_quota",
+    "insufficient balance",
+    "credit balance",
+    "exceeded your current quota",
+    "billing_hard_limit",
+    "quota exhausted",
+)
+_INVALID_KEY_DETAILS = (
+    "invalid api key",
+    "incorrect api key",
+    "api key not valid",
+    "invalid_api_key",
+    "authentication_error",
+)
+
+
+def upstream_rejection(status: int, detail: str | None) -> tuple[str, str] | None:
+    """(kind, message) when the provider refused the account rather than failing this one call."""
+    if not settings.is_local_mode:
+        return None
+    text = (detail or "").lower()
+    if status == 402 or (status in (400, 403, 429) and any(phrase in text for phrase in _QUOTA_DETAILS)):
+        return (
+            "quota_exhausted",
+            f"The model service has no remaining credit (HTTP {status}). "
+            "Top up with the provider, then try again.",
+        )
+    if status == 401 or (status in (400, 403) and any(phrase in text for phrase in _INVALID_KEY_DETAILS)):
+        return (
+            "invalid_key",
+            f"The model service rejected the API key (HTTP {status}). "
+            "Update the key in Settings → Models, then try again.",
+        )
+    if status == 403:
+        return (
+            "forbidden",
+            "The model service refused access (HTTP 403). "
+            "Check that this API key may use the selected model, then try again.",
+        )
+    if status == 429:
+        return (
+            "rate_limited",
+            "The model service is limiting requests (HTTP 429). Wait a while, then try again.",
+        )
+    return None
+
+
+def find_upstream_rejection(error: BaseException | None) -> UpstreamError | None:
+    """The upstream rejection carried by ``error`` or one of its causes."""
+    seen: set[int] = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, UpstreamError) and current.upstream_error_kind in REJECTION_KINDS:
+            return current
+        current = current.__cause__ or current.__context__
+    return None
 
 
 class UpstreamTimeoutError(GatewayError):

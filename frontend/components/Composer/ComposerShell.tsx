@@ -27,7 +27,7 @@ export function ComposerShell({
   return (
     <div data-composer="" className={cn(controlFieldShell, 'flex-col items-stretch gap-0', className)}>
       <div className="flex min-w-0 items-start gap-1 px-2 pt-2">{children}</div>
-      <div data-composer-row="" className="flex min-w-0 items-center gap-0.5 p-1.5">
+      <div data-composer-row="" className="composer-row flex min-w-0 items-center gap-0.5 p-1.5">
         {model != null && (
           <div data-composer-slot="model" className="min-w-0 shrink">
             {model}

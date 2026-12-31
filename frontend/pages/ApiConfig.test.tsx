@@ -3,7 +3,17 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { ApiConfig } from './ApiConfig'
-import { apiService, type AvailableModelsResponse } from '../services/api'
+import type { ModelCatalogSource } from '../services/api'
+import type { ModelCatalogStatus } from '../contexts/ModelCatalogContext'
+
+const catalog = vi.hoisted(() => ({
+  current: {
+    sources: [] as ModelCatalogSource[],
+    status: 'ready' as ModelCatalogStatus,
+    error: null as string | null,
+    refresh: vi.fn(),
+  },
+}))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -12,10 +22,8 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-vi.mock('../services/api', () => ({
-  apiService: {
-    getAvailableModels: vi.fn(),
-  },
+vi.mock('../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalog.current,
 }))
 
 let mockSelfHosted = true
@@ -25,13 +33,37 @@ vi.mock('../contexts/AuthContext', () => ({
   },
 }))
 
-const models = {
-  note_generation: [
-    { id: 'gpt-5.1', name: 'GPT-5.1' },
-    { id: 'qwen3.8:27b', name: 'qwen3.8:27b' },
-  ],
-  parsing: [{ id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' }],
-} as AvailableModelsResponse
+const sources: ModelCatalogSource[] = [
+  {
+    source: 'openrouter',
+    provider_id: 'pi',
+    endpoint_id: 'openrouter',
+    label: 'OpenRouter',
+    kind: 'endpoint',
+    driver: 'openai_chat',
+    is_default: true,
+    usable: true,
+    code: '',
+    reason: '',
+    models: [
+      { id: 'gpt-5.1', label: 'GPT-5.1', thinking_options: [], blocked: {} },
+      { id: 'qwen3.8:27b', label: 'qwen3.8:27b', thinking_options: [], blocked: {} },
+    ],
+  },
+  {
+    source: 'agent:claude',
+    provider_id: 'claude',
+    endpoint_id: '',
+    label: 'Claude Code',
+    kind: 'agent',
+    driver: '',
+    is_default: false,
+    usable: false,
+    code: 'provider_unavailable',
+    reason: 'The Skiplec daemon is not running.',
+    models: [],
+  },
+]
 
 const renderPage = () =>
   render(
@@ -44,11 +76,11 @@ describe('ApiConfig', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockSelfHosted = true
-    vi.mocked(apiService.getAvailableModels).mockResolvedValue(models)
+    catalog.current = { sources, status: 'ready', error: null, refresh: vi.fn() }
   })
 
-  it('shows one loading line until the models arrive', () => {
-    vi.mocked(apiService.getAvailableModels).mockReturnValue(new Promise(() => undefined))
+  it('shows one loading line until the catalog arrives', () => {
+    catalog.current = { sources: [], status: 'loading', error: null, refresh: vi.fn() }
     renderPage()
 
     expect(screen.getByRole('heading', { level: 1, name: 'API Configuration' })).toBeInTheDocument()
@@ -56,15 +88,26 @@ describe('ApiConfig', () => {
     expect(screen.queryByRole('region')).not.toBeInTheDocument()
   })
 
-  it('lists each purpose row by row and shows an id that differs from the name', async () => {
+  it('lists models grouped by source, showing an id that differs from the label', () => {
     renderPage()
 
-    const generation = await screen.findByRole('region', { name: 'Note generation' })
-    const rows = within(generation).getAllByRole('listitem')
+    const openrouter = screen.getByRole('region', { name: 'OpenRouter' })
+    const rows = within(openrouter).getAllByRole('listitem')
     expect(rows.map((row) => row.textContent)).toEqual(['GPT-5.1gpt-5.1', 'qwen3.8:27b'])
-    const parsing = screen.getByRole('region', { name: 'Parsing' })
-    expect(within(parsing).getByText('Gemini 2.5 Flash')).toBeInTheDocument()
-    expect(within(parsing).getByText('gemini-2.5-flash')).toBeInTheDocument()
+    const claude = screen.getByRole('region', { name: 'Claude Code' })
+    expect(within(claude).getByText('The Skiplec daemon is not running.')).toBeInTheDocument()
+  })
+
+  it('shows why source models cannot be picked on a source that still lists them', () => {
+    catalog.current = {
+      ...catalog.current,
+      sources: [{ ...sources[0], usable: false, code: 'endpoint_key_missing', reason: 'Add an API key.' }],
+    }
+    renderPage()
+
+    const openrouter = screen.getByRole('region', { name: 'OpenRouter' })
+    expect(within(openrouter).getByText('Add an API key.')).toBeInTheDocument()
+    expect(within(openrouter).getAllByRole('listitem')).toHaveLength(2)
   })
 
   it.each([
@@ -82,24 +125,29 @@ describe('ApiConfig', () => {
   })
 
   it('explains a failed load and retries it', async () => {
-    vi.mocked(apiService.getAvailableModels).mockRejectedValueOnce(new Error('Network error'))
+    const refresh = vi.fn()
+    catalog.current = { sources: [], status: 'failed', error: 'Network error', refresh }
     const user = userEvent.setup()
-    renderPage()
+    const { rerender } = renderPage()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load models')
+    expect(screen.getByRole('alert')).toHaveTextContent('Network error')
     await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(refresh).toHaveBeenCalledTimes(1)
 
-    expect(await screen.findByText('GPT-5.1')).toBeInTheDocument()
+    catalog.current = { sources, status: 'ready', error: null, refresh }
+    rerender(
+      <MemoryRouter>
+        <ApiConfig />
+      </MemoryRouter>,
+    )
+    expect(screen.getByText('GPT-5.1')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(apiService.getAvailableModels).toHaveBeenCalledTimes(2)
   })
 
-  it('says so when a purpose has no models', async () => {
-    vi.mocked(apiService.getAvailableModels).mockResolvedValue({ ...models, parsing: [] })
+  it('says so when the catalog has no sources', () => {
+    catalog.current = { sources: [], status: 'ready', error: null, refresh: vi.fn() }
     renderPage()
 
-    const parsing = await screen.findByRole('region', { name: 'Parsing' })
-    expect(within(parsing).getByText('No models available')).toBeInTheDocument()
-    expect(within(parsing).queryByRole('list')).not.toBeInTheDocument()
+    expect(screen.getByText('No models available')).toBeInTheDocument()
   })
 })

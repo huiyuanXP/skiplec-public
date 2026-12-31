@@ -515,6 +515,10 @@ class ChatConversation(SQLModel, table=True):
     legacy_note_state: str | None = Field(default=None, max_length=10)
     # Chat model selected for this conversation; restored when the conversation is reopened.
     model: str | None = Field(default=None, max_length=256)
+    # Source of the selected model: an Endpoint id or `agent:<provider_id>`; see app.llm.model_source.
+    provider: str | None = Field(default=None, max_length=128)
+    # Thinking effort selected for the model; empty means the model default.
+    thinking: str | None = Field(default=None, max_length=32)
     # Notes and courses pinned as selected sources for this conversation.
     resource_scope: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON_TYPE))
     # Per-conversation instruction overriding the user's stored chat instruction.
@@ -619,7 +623,7 @@ class ChatMessage(SQLModel, table=True):
 
     # Optional metadata for assistant messages
     model: str | None = Field(default=None, max_length=256)
-    provider: str | None = Field(default=None, max_length=32)
+    provider: str | None = Field(default=None, max_length=128)
     quoted_text: str | None = Field(default=None, sa_column=Column(Text(), nullable=True))
 
     # Flexible metadata storage (token counts, timing, etc.)

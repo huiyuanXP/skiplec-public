@@ -563,6 +563,30 @@ def test_recording_retry_checks_only_models_used_for_screenshots(authenticated_c
         assert task_manager.get_task(task.id).status == TaskStatus.FAILED
 
 
+@pytest.mark.parametrize(("sources", "expected"), [(["transcript"], 200), (["screenshot"], 422)])
+def test_recording_retry_requires_a_model_only_for_screenshots(authenticated_client_with_user, sources, expected):
+    client, username = authenticated_client_with_user
+    task = task_manager.create_task(
+        task_type=TaskType.RECORDING, model="", original_filename="clip.mp3",
+        clerk_user_id=f"clerk_{username}", short_id="audio",
+    )
+    task_manager.update_task_status(task.id, TaskStatus.FAILED, result={
+        "inputs": {"file_key": "clip.mp3"}, "workflow": {"recording": {"sources": sources}},
+    })
+    with patch("app.document_parsing.task_routes.dispatch_recording_task") as dispatch:
+        response = client.post(f"/api/file_parser/task/{task.id}/retry", data={"provider": "builtin"})
+    assert response.status_code == expected, response.text
+    if expected == 200:
+        assert dispatch.call_args.kwargs["model"] == ""
+        assert dispatch.call_args.kwargs["provider"] == "builtin"
+        assert dispatch.call_args.kwargs["spec"].sources == ("transcript",)
+        assert task_manager.get_task(task.id).status == TaskStatus.PENDING
+    else:
+        dispatch.assert_not_called()
+        assert task_manager.get_task(task.id).status == TaskStatus.FAILED
+        assert response.json()["detail"] == "Choose a model before retrying this task."
+
+
 def _frames_task(username, task_root, frames, failed_keys):
 
     from app.document_parsing.task_service import task_manager

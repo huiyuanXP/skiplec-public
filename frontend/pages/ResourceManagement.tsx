@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { explainError } from '@/lib/providerErrors'
+import { SLIDES_ACCEPT, SLIDES_NEED_PDF, slidesNeedPdf } from '@/lib/noteFiles'
 import { Captions, Presentation, Trash2, Upload, Video } from 'lucide-react'
 import { apiService, type SourceMaterial, type SourceMaterialRole, type SourceMaterialsLibrary } from '../services/api'
 import { describeApiError } from '../lib/describeApiError'
@@ -30,7 +31,7 @@ const ROLE_LABEL: Record<SourceMaterialRole, string> = {
   subtitle: 'Subtitle',
 }
 const ROLE_ACCEPT: Record<SourceMaterialRole, string> = {
-  slides: '.pdf,.ppt,.pptx,.key',
+  slides: SLIDES_ACCEPT,
   media: 'audio/*,video/*,.ts',
   subtitle: '.srt,.vtt,.txt',
 }
@@ -91,6 +92,10 @@ export function ResourceManagement(): JSX.Element {
 
   const handleReplace = async (taskId: string, material: SourceMaterial, key: string, file: File) => {
     clearRowError(key)
+    if (material.role === 'slides' && slidesNeedPdf(file.name)) {
+      setRowErrors((prev) => ({ ...prev, [key]: SLIDES_NEED_PDF }))
+      return
+    }
     const loadId = loadRequestRef.current
     setBusy({ key, percent: 0 })
     try {

@@ -6,22 +6,35 @@ import { NotificationProvider } from '../../components/NotificationSystem'
 import { NoteContentPanel } from './NoteContentPanel'
 
 let localAuthMode = true
-let endpointConfigState:
+let modelCatalogState:
   | {
-      configStatus: 'loading' | 'ready' | 'failed'
-      endpoints: Array<{ endpoint_id: string; enabled?: boolean; api_key_configured: boolean; model_ids: string[] }>
+      status: 'loading' | 'ready' | 'failed'
+      sources: Array<{
+        source: string
+        provider_id: string
+        endpoint_id: string
+        label: string
+        kind: 'endpoint' | 'agent'
+        driver: 'openai_chat' | ''
+        is_default: boolean
+        usable: boolean
+        code: string
+        reason: string
+        models: Array<{
+          id: string
+          label: string
+          thinking_options: Array<{ id: string; label: string }>
+          blocked: Record<string, { code: string; reason: string }>
+        }>
+      }>
     }
   | undefined
 const mockNavigate = vi.hoisted(() => vi.fn())
-let modelDefaultsState: { defaults: Record<string, unknown> } | null = null
 vi.mock('../../contexts/AuthContext', () => ({
   get IS_LOCAL_AUTH_MODE() { return localAuthMode },
 }))
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useOptionalEndpointConfig: () => endpointConfigState,
-}))
-vi.mock('../../contexts/ModelDefaultsContext', () => ({
-  useOptionalModelDefaults: () => modelDefaultsState,
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useOptionalModelCatalog: () => modelCatalogState,
 }))
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
@@ -74,8 +87,7 @@ describe('NoteContentPanel error state', () => {
     highlights.clear()
     scrollTo.mockClear()
     localAuthMode = true
-    endpointConfigState = undefined
-    modelDefaultsState = null
+    modelCatalogState = undefined
     mockNavigate.mockReset()
     vi.stubGlobal('CSS', { highlights })
     vi.stubGlobal(
@@ -102,8 +114,6 @@ describe('NoteContentPanel error state', () => {
     isNoteEditEnabled: true,
     imageDescriptions: { slides: null, frames: null },
     retrySelection: null,
-    defaultModel: '',
-    provider: 'openai',
     iframeRef: { current: null },
     tiptapEditorRef: { current: null },
     onRetryModelSelect: vi.fn(),
@@ -964,13 +974,36 @@ describe('NoteContentPanel error state', () => {
     expect(onNewNote).toHaveBeenCalledTimes(1)
   })
 
-  it('asks for a model setup with a settings link when no model is configured', () => {
-    endpointConfigState = {
-      configStatus: 'ready',
-      endpoints: [
-        { endpoint_id: 'off', enabled: false, api_key_configured: true, model_ids: ['m'] },
-        { endpoint_id: 'nokey', api_key_configured: false, model_ids: ['m'] },
-        { endpoint_id: 'nomodels', api_key_configured: true, model_ids: [] },
+  it('asks for a model setup with a settings link when no catalog source offers a usable model', () => {
+    modelCatalogState = {
+      status: 'ready',
+      sources: [
+        {
+          source: 'off',
+          provider_id: 'pi',
+          endpoint_id: 'off',
+          label: 'Off',
+          kind: 'endpoint',
+          driver: 'openai_chat',
+          is_default: true,
+          usable: false,
+          code: 'endpoint_disabled',
+          reason: 'Endpoint disabled.',
+          models: [],
+        },
+        {
+          source: 'nomodels',
+          provider_id: 'pi',
+          endpoint_id: 'nomodels',
+          label: 'No models',
+          kind: 'endpoint',
+          driver: 'openai_chat',
+          is_default: false,
+          usable: true,
+          code: '',
+          reason: '',
+          models: [],
+        },
       ],
     }
     render(
@@ -990,10 +1023,26 @@ describe('NoteContentPanel error state', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/setting?section=models')
   })
 
-  it('omits the model setup line when an endpoint has a key and selected models', () => {
-    endpointConfigState = {
-      configStatus: 'ready',
-      endpoints: [{ endpoint_id: 'ready', api_key_configured: true, model_ids: ['m'] }],
+  it('omits the model setup line when the catalog offers a usable model', () => {
+    modelCatalogState = {
+      status: 'ready',
+      sources: [
+        {
+          source: 'ready',
+          provider_id: 'pi',
+          endpoint_id: 'ready',
+          label: 'Ready',
+          kind: 'endpoint',
+          driver: 'openai_chat',
+          is_default: true,
+          usable: true,
+          code: '',
+          reason: '',
+          models: [
+            { id: 'm', label: 'm', thinking_options: [], blocked: {} },
+          ],
+        },
+      ],
     }
     render(
       <NoteContentPanel
@@ -1011,19 +1060,26 @@ describe('NoteContentPanel error state', () => {
     expect(screen.queryByRole('button', { name: 'Open model settings' })).not.toBeInTheDocument()
   })
 
-  it('omits the model setup line when a purpose default uses an external Agent', () => {
-    endpointConfigState = { configStatus: 'ready', endpoints: [] }
-    modelDefaultsState = {
-      defaults: {
-        chat: {
-          profile_id: 'p-codex',
-          profile_name: 'Codex Fast',
-          endpoint_id: 'agent:codex',
-          model: 'gpt-5-codex',
-          source: 'saved',
-          invalidated: null,
+  it('omits the model setup line when only an external Agent offers a usable model', () => {
+    modelCatalogState = {
+      status: 'ready',
+      sources: [
+        {
+          source: 'agent:codex',
+          provider_id: 'codex',
+          endpoint_id: '',
+          label: 'Codex',
+          kind: 'agent',
+          driver: '',
+          is_default: false,
+          usable: true,
+          code: '',
+          reason: '',
+          models: [
+            { id: 'gpt-5-codex', label: 'GPT 5 Codex', thinking_options: [], blocked: {} },
+          ],
         },
-      },
+      ],
     }
     render(
       <NoteContentPanel
@@ -1043,8 +1099,8 @@ describe('NoteContentPanel error state', () => {
 
   it.each([
     ['hosted edition', () => { localAuthMode = false }],
-    ['unloaded endpoint config', () => {
-      endpointConfigState = { configStatus: 'loading', endpoints: [] }
+    ['catalog still loading', () => {
+      modelCatalogState = { status: 'loading', sources: [] }
     }],
   ])('omits the model setup line for the %s', (_name, arrange) => {
     arrange()

@@ -426,8 +426,8 @@ def test_delete_referenced_profile_clears_purpose_default(self_hosted, unified_a
     assert profile_store.get_profile(_LOCAL_USER, profile_id) is None
 
 
-def test_ensure_pi_profile_reuses_plain_profile_and_creates_otherwise():
-    first = profile_service.ensure_pi_profile(UNIFIED_TEST_USER_CLERK_ID, "ep", "model-x")
+def test_ensure_profile_reuses_plain_profile_and_creates_otherwise():
+    first = profile_service.ensure_profile(UNIFIED_TEST_USER_CLERK_ID, "ep", "model-x")
     assert first.name == "model-x"
     assert first.provider_id == "pi"
     assert first.endpoint_id == "ep"
@@ -437,15 +437,15 @@ def test_ensure_pi_profile_reuses_plain_profile_and_creates_otherwise():
     assert first.system_prompt == ""
     assert len(first.profile_id) == 32
 
-    reused = profile_service.ensure_pi_profile(UNIFIED_TEST_USER_CLERK_ID, "ep", "model-x")
+    reused = profile_service.ensure_profile(UNIFIED_TEST_USER_CLERK_ID, "ep", "model-x")
     assert reused == first
     assert len(profile_store.list_profiles(UNIFIED_TEST_USER_CLERK_ID)) == 1
 
-    other_endpoint = profile_service.ensure_pi_profile(
+    other_endpoint = profile_service.ensure_profile(
         UNIFIED_TEST_USER_CLERK_ID, "ep2", "model-x"
     )
     assert other_endpoint.profile_id != first.profile_id
-    other_model = profile_service.ensure_pi_profile(
+    other_model = profile_service.ensure_profile(
         UNIFIED_TEST_USER_CLERK_ID, "ep", "model-y"
     )
     assert other_model.profile_id != first.profile_id
@@ -482,15 +482,15 @@ def test_ensure_pi_profile_reuses_plain_profile_and_creates_otherwise():
             model="model-z",
         ),
     )
-    with_prompt = profile_service.ensure_pi_profile(UNIFIED_TEST_USER_CLERK_ID, "ep3", "model-z")
-    with_mode = profile_service.ensure_pi_profile(UNIFIED_TEST_USER_CLERK_ID, "ep4", "model-z")
+    with_prompt = profile_service.ensure_profile(UNIFIED_TEST_USER_CLERK_ID, "ep3", "model-z")
+    with_mode = profile_service.ensure_profile(UNIFIED_TEST_USER_CLERK_ID, "ep4", "model-z")
     assert with_prompt.profile_id not in {"custom_prompt", "other_provider"}
     assert with_mode.profile_id not in {"custom_mode", "other_provider"}
     assert with_prompt.system_prompt == ""
     assert with_mode.mode == ""
 
     long_model = "m" * 140
-    created_long = profile_service.ensure_pi_profile(
+    created_long = profile_service.ensure_profile(
         UNIFIED_TEST_USER_CLERK_ID, "ep5", long_model
     )
     assert created_long.name == "m" * 120
@@ -512,3 +512,62 @@ def test_profiles_require_authentication(monkeypatch):
             anonymous.put("/api/settings/profiles/p1", json=_pi_payload()).status_code == 401
         )
         assert anonymous.delete("/api/settings/profiles/p1").status_code == 401
+
+
+def test_ensure_profile_keeps_external_source_and_thinking_in_the_name(self_hosted):
+    first = profile_service.ensure_profile(
+        UNIFIED_TEST_USER_CLERK_ID, "agent:claude", "claude-opus-5-6", "high"
+    )
+    assert (
+        first.name,
+        first.provider_id,
+        first.endpoint_id,
+        first.model,
+        first.thinking,
+    ) == ("Claude Code · claude-opus-5-6 · high", "claude", "", "claude-opus-5-6", "high")
+
+    reused = profile_service.ensure_profile(
+        UNIFIED_TEST_USER_CLERK_ID, "agent:claude", "claude-opus-5-6", "high"
+    )
+    assert reused == first
+    other_thinking = profile_service.ensure_profile(
+        UNIFIED_TEST_USER_CLERK_ID, "agent:claude", "claude-opus-5-6", "low"
+    )
+    assert other_thinking.profile_id != first.profile_id
+    assert other_thinking.name == "Claude Code · claude-opus-5-6 · low"
+    assert len(profile_store.list_profiles(UNIFIED_TEST_USER_CLERK_ID)) == 2
+
+
+def test_ensure_profile_names_and_validates_pi_thinking():
+    created = profile_service.ensure_profile(
+        UNIFIED_TEST_USER_CLERK_ID, "ep", "claude-opus-5-6", "high"
+    )
+    assert (created.name, created.thinking) == ("claude-opus-5-6 · high", "high")
+    with pytest.raises(profile_service.ProfileValidationError):
+        profile_service.ensure_profile(UNIFIED_TEST_USER_CLERK_ID, "ep", "pi-model-a", "low")
+
+
+def test_pi_profile_thinking_uses_the_model_efforts(self_hosted, unified_authenticated_client):
+    client = unified_authenticated_client
+    _create_endpoint(client, model_ids=("claude-opus-5-6", "pi-model-a"))
+
+    accepted = client.post(
+        "/api/settings/profiles",
+        json=_pi_payload(model="claude-opus-5-6", thinking="high"),
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["thinking"] == "high"
+
+    unsupported = client.post(
+        "/api/settings/profiles",
+        json=_pi_payload(model="claude-opus-5-6", thinking="minimal"),
+    )
+    assert unsupported.status_code == 422
+    assert "Thinking option 'minimal' is not available" in unsupported.json()["detail"]
+
+    unknown_model = client.post(
+        "/api/settings/profiles",
+        json=_pi_payload(model="pi-model-a", thinking="low"),
+    )
+    assert unknown_model.status_code == 422
+    assert "Thinking option 'low' is not available" in unknown_model.json()["detail"]

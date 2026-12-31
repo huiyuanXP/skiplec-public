@@ -12,7 +12,6 @@ const selectorProps = vi.hoisted(() => ({
   current: null as null | {
     selectedModel: string
     selectedProvider?: string
-    keepSelection?: boolean
     onModelSelect: (model: string, provider: string) => void
   },
 }))
@@ -28,7 +27,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../services/api', () => ({
   API_BASE_URL: '/api',
   apiService: {
-    parseRecordingPresigned: vi.fn(),
+    addRecording: vi.fn(),
     enrichNote: vi.fn(),
     getTaskStatus: vi.fn(),
     retryFailedImages: vi.fn(),
@@ -38,7 +37,6 @@ vi.mock('../../components/UserModelSelector', () => ({
   UserModelSelector: (props: {
     selectedModel: string
     selectedProvider?: string
-    keepSelection?: boolean
     onModelSelect: (model: string, provider: string) => void
   }) => {
     selectorProps.current = props
@@ -51,6 +49,34 @@ vi.mock('../../contexts/WorkspaceExitContext', () => ({
     navigate: navigateState.navigate,
     leave: (action: () => void) => action(),
   }),
+}))
+const catalogState = vi.hoisted(() => ({
+  status: 'ready' as const,
+  error: null,
+  refresh: async () => undefined,
+  sources: ['apiproxy', 'note-api', 'parse-api', 'recording-api', 'slides-api', 'new-api', 'mine', 'owned', 'studio']
+    .map((source) => ({
+      source,
+      provider_id: 'pi',
+      endpoint_id: source,
+      label: source,
+      kind: 'endpoint' as 'endpoint' | 'agent',
+      driver: 'openai_chat',
+      is_default: source === 'apiproxy',
+      usable: true,
+      code: '',
+      reason: '',
+      models: ['parse-model', 'note-model', 'chosen-model', 'frames', 'model', 'default', 'm'].map((id) => ({
+        id,
+        label: id,
+        thinking_options: [],
+        blocked: {},
+      })),
+    })),
+}))
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState,
+  useOptionalModelCatalog: () => catalogState,
 }))
 
 beforeEach(() => {
@@ -78,8 +104,6 @@ const note: GeneratingNote = {
 }
 const props = {
   retrySelection: null,
-  defaultModel: 'default',
-  provider: 'apiproxy',
   onRetryModelSelect: vi.fn(),
   onRetryStage: vi.fn(),
   onFailedImagesUpdate: vi.fn(),
@@ -105,6 +129,39 @@ it('shows a shared file and stage failure once and preserves distinct file error
   expect(screen.getAllByRole('button', { name: '跳过' })).toHaveLength(2)
 })
 
+it('offers only Retry for a single failed recording file and reports its stage and index', () => {
+  setTestLanguage('en')
+  const onRetryFile = vi.fn()
+  const failed: GeneratingNote = {
+    ...note,
+    status: 'generating',
+    stages: [{
+      name: 'recording', label: 'Recording', status: 'uploading', progress: 0,
+      fileUploads: [{ fileName: 'lecture.mp3', status: 'error', progress: 0, errorMessage: 'Network error during S3 upload' }],
+    }],
+  }
+  render(<GeneratingNotePanel {...props} generatingNote={failed} onRetryFile={onRetryFile} />)
+  expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Force Continue/ })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(onRetryFile).toHaveBeenCalledWith('unfinished', 'recording', 0)
+})
+
+it('keeps the single-file progress bar while its only file uploads', () => {
+  setTestLanguage('en')
+  const uploading: GeneratingNote = {
+    ...note,
+    status: 'generating',
+    stages: [{
+      name: 'recording', label: 'Recording', status: 'uploading', progress: 38,
+      fileUploads: [{ fileName: 'lecture.mp3', status: 'uploading', progress: 40 }],
+    }],
+  }
+  render(<GeneratingNotePanel {...props} generatingNote={uploading} />)
+  expect(screen.getByText('Uploading 38%')).toBeVisible()
+  expect(screen.queryByText('lecture.mp3')).not.toBeInTheDocument()
+})
+
 it('explains the screenshot failure once recording processing finishes', () => {
   setTestLanguage('zh')
   const screenshotFailure = { reason: 'incomplete', readable_seconds: 8.9, expected_seconds: 12.1 } as const
@@ -127,7 +184,7 @@ it('offers note generation with the saved note model for a completed parse', () 
   render(<GeneratingNotePanel {...props} generatingNote={note} />)
   expect(screen.getByText('note-model')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Generate Note' }))
-  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note', 'note-model')
+  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note')
 })
 it('keeps an orphan folder visible without offering generation from missing parsed content', () => {
   render(<GeneratingNotePanel {...props} generatingNote={{ ...note, canGenerateNote: false }} />)
@@ -190,7 +247,7 @@ it('labels enrichment steps and retries a failed enrichment note on the card', (
   expect(screen.getByRole('alert').textContent).toBe('already running')
   expect(screen.queryByRole('button', { name: 'Generate Note' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note', undefined)
+  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note')
 })
 
 it('keeps the retry button and plain timeout reason for normal generation', () => {
@@ -213,7 +270,7 @@ describe.each(['recording', 'note'] as const)('enrichment failure during %s', (s
     ['en', 'failed', 'Invalid or expired token', 'Invalid or expired token. Sign in again.', 'Invalid or expired token. Sign in again.'],
   ] as const)('shows the recovery step in %s for %s', async (language, status, message, plain, withStep) => {
     setTestLanguage(language)
-    vi.mocked(apiService.parseRecordingPresigned).mockResolvedValue({ task_id: 'recording', status: 'pending', message: '' })
+    vi.mocked(apiService.addRecording).mockResolvedValue({ task_id: 'recording', status: 'pending', message: '' })
     vi.mocked(apiService.enrichNote).mockResolvedValue({ task_id: 'note', task_folder: 'folder', status: 'pending', message: '' })
     vi.mocked(apiService.getTaskStatus).mockImplementation(async (id) => ({
       task_id: id, type: id === 'note' ? 'note_enrichment' : 'recording', progress: 0,
@@ -244,7 +301,7 @@ describe.each(['recording', 'note'] as const)('enrichment failure during %s', (s
     if (stage === 'note') {
       expect(screen.getByRole('alert').textContent).not.toMatch(/回到原笔记|Return to the original note/)
       fireEvent.click(screen.getByRole('button', { name: language === 'zh' ? '重试' : 'Retry' }))
-      expect(props.onRetryStage).toHaveBeenCalledWith(cards[0].id, 'note', undefined)
+      expect(props.onRetryStage).toHaveBeenCalledWith(cards[0].id, 'note')
     } else {
       expect(screen.queryByRole('button', { name: /Retry|重试/ })).toBeNull()
     }
@@ -454,7 +511,7 @@ it('uses the saved note provider on the Generate selector until the user reselec
   const { rerender } = render(<GeneratingNotePanel {...props} generatingNote={savedNote} />)
   expect(selectorProps.current?.selectedProvider).toBe('note-api')
   fireEvent.click(screen.getByRole('button', { name: 'Generate Note' }))
-  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note', 'note-model')
+  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note')
 
   rerender(
     <GeneratingNotePanel
@@ -465,7 +522,84 @@ it('uses the saved note provider on the Generate selector until the user reselec
   )
   expect(selectorProps.current?.selectedProvider).toBe('new-api')
   fireEvent.click(screen.getByRole('button', { name: 'Generate Note' }))
-  expect(props.onRetryStage).toHaveBeenLastCalledWith('unfinished', 'note', 'chosen-model')
+  expect(props.onRetryStage).toHaveBeenLastCalledWith('unfinished', 'note')
+})
+
+it('requires a valid chapter writer before retrying a chaptered Agent note', () => {
+  const previous = catalogState.sources
+  catalogState.sources = [
+    ...previous,
+    {
+      source: 'agent:codex',
+      provider_id: 'codex',
+      endpoint_id: '',
+      label: 'Codex',
+      kind: 'agent',
+      driver: '',
+      is_default: false,
+      usable: true,
+      code: '',
+      reason: '',
+      models: ['gpt-5-codex'].map((id) => ({
+        id,
+        label: id,
+        thinking_options: [],
+        blocked: {},
+      })),
+    },
+  ]
+  try {
+    const failed: GeneratingNote = {
+      ...note,
+      status: 'error',
+      stages: [{ name: 'note', label: 'Note Generation', status: 'error', progress: 0, errorMessage: 'Failed' }],
+      retryParams: {
+        files: [],
+        language: '',
+        model: 'gpt-5-codex',
+        noteModel: 'gpt-5-codex',
+        provider: 'agent:codex',
+        mode: 'chaptered',
+        chapterModel: 'removed-model',
+        chapterProvider: 'removed',
+      },
+    }
+    const { rerender } = render(<GeneratingNotePanel {...props} generatingNote={failed} />)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+    expect(screen.getByText('Source removed · Choose another model.')).toBeVisible()
+
+    rerender(
+      <GeneratingNotePanel
+        {...props}
+        retrySelection={{ generatingId: 'unfinished', stage: 'note', model: 'note-model', provider: 'note-api' }}
+        generatingNote={failed}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+    expect(screen.queryByText('Source removed · Choose another model.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note')
+  } finally {
+    catalogState.sources = previous
+  }
+})
+
+it('retries a transcript-only recording stage without asking for a parsing model', () => {
+  const failed: GeneratingNote = {
+    ...note,
+    status: 'error',
+    stages: [
+      { name: 'recording', label: 'Recording', status: 'error', progress: 0, taskId: 'recording-task' },
+      { name: 'note', label: 'Note Generation', status: 'pending', progress: 0 },
+    ],
+  }
+  render(<GeneratingNotePanel {...props} generatingNote={failed} />)
+
+  expect(selectorProps.current).toBeNull()
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  expect(retry).toBeEnabled()
+  fireEvent.click(retry)
+  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'recording')
 })
 
 it('retries a failed parsing stage with its own model and provider', () => {
@@ -491,7 +625,7 @@ it('retries a failed parsing stage with its own model and provider', () => {
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   const retries = screen.getAllByRole('button', { name: 'Retry' })
   fireEvent.click(retries[retries.length - 1])
-  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'slides', undefined)
+  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'slides')
 })
 
 it('offers only the regenerate page link for a failed stepwise regeneration', () => {
@@ -612,7 +746,7 @@ it('applies a reselected model only to the failed stage that owns the selector',
   const retries = screen.getAllByRole('button', { name: 'Retry' })
   await waitFor(() => expect(retries[1]).toBeEnabled())
   fireEvent.click(retries[0])
-  expect(props.onRetryStage).toHaveBeenLastCalledWith('unfinished', 'slides', 'chosen-model')
+  expect(props.onRetryStage).toHaveBeenLastCalledWith('unfinished', 'slides')
   fireEvent.click(retries[1])
-  expect(props.onRetryStage).toHaveBeenLastCalledWith('unfinished', 'recording', undefined)
+  expect(props.onRetryStage).toHaveBeenLastCalledWith('unfinished', 'recording')
 })

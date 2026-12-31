@@ -1,6 +1,6 @@
 # Skiplec testing map
 
-Run commands from the repository root in Bash. Install Python 3, Node.js 24, npm, pnpm and Docker with Compose and Buildx. For frontend checks, run `npm ci` followed by `npx playwright install --only-shell chromium`. Set `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=false` to leave the local app untouched after backend CI.
+Run commands from the repository root in Bash. Install Python 3, Node.js 24, npm, pnpm and Docker with Compose and Buildx. For frontend checks, run `npm ci` followed by `npx playwright install --only-shell chromium`. On Linux the browser checks also need Chinese, Japanese and Korean system fonts, for example the `fonts-noto-cjk` and `fonts-dejavu-core` packages. Set `SKIPLEC_RESTORE_LOCAL_AFTER_TESTS=false` to leave the local app untouched after backend CI.
 
 ## CI ladder
 

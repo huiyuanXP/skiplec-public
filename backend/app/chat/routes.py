@@ -20,7 +20,12 @@ from app.document_parsing.streaming import SyncStreamingResponse
 from app.gateway.billing import CallAttribution, negative_balance
 from app.gateway.capabilities import Capability
 from app.gateway.core import prepare_chat
-from app.gateway.errors import BillingBlockedError, GatewayError, InsufficientBalanceError
+from app.gateway.errors import (
+    BillingBlockedError,
+    GatewayError,
+    InsufficientBalanceError,
+    find_upstream_rejection,
+)
 from app.gateway.service import GatewayChatService, get_chat_service_for_config
 from app.llm.endpoint_config_service import EndpointRuntimeConfig
 from app.llm.gpt_handler import gpt_handler
@@ -56,6 +61,7 @@ def _generate_pi_proxy_response(
             model_id=request.model.id,
             context=request.context,
             options=request.options,
+            effort=request.model.effort,
         ):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
     except Exception as exc:
@@ -88,9 +94,11 @@ def _generate_pi_proxy_response(
                 call_id=call_id,
             )
         else:
+            rejection = find_upstream_rejection(exc)
             event = error_event(
                 provider_id=provider_id,
                 model_id=request.model.id,
+                error_message=rejection.message if rejection is not None else None,
                 call_id=call_id,
             )
         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

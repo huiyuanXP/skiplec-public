@@ -233,6 +233,9 @@ def test_reconcile_prerequisite_completion_dispatches_pending_note(monkeypatch):
         language="English",
         note_task_id="note-task",
         provider="builtin",
+        mode=None,
+        chapter_model="",
+        chapter_provider="",
     )
 
 
@@ -311,6 +314,10 @@ def test_oneoff_retry_loads_the_new_provider_and_model(monkeypatch, kind, task_t
     monkeypatch.setattr(task_routes.task_manager, "transition_task", fake_transition)
     monkeypatch.setattr(task_routes.trash, "ensure_live_task", lambda *args: None)
     monkeypatch.setattr(task_routes, "resolve_endpoint_for_dispatch", lambda uid, provider, model, **kwargs: provider)
+    monkeypatch.setattr(
+        "app.document_parsing.helpers.resolve_endpoint_for_dispatch",
+        lambda uid, provider, model, **kwargs: provider,
+    )
     monkeypatch.setattr(oneoff_runner, "_require_username", lambda uid: "testuser")
     for dispatch in ("dispatch_slides_task", "dispatch_recording_task", "dispatch_note_generation"):
         monkeypatch.setattr(task_routes, dispatch, MagicMock())

@@ -10,7 +10,7 @@ import {
 import type { ChatResourceScope, EndpointConfig, StreamingMessage } from '../../services/api'
 import { IMAGE_REJECTION_MESSAGE, modelAcceptsImages } from '../../services/api/chatLimits'
 import { API_BASE_URL, ApiError, getAuthToken } from '../../services/api/client'
-import { OUTPUT_LIMITS, outputLimitFor, type OutputPurpose } from '../outputLimits'
+import { MAX_OUTPUT_TOKENS, OUTPUT_LIMITS, outputLimitFor, type OutputPurpose } from '../outputLimits'
 import {
   createCurrentDocumentTool,
   createPageImageTool,
@@ -42,6 +42,14 @@ interface DocumentRequest {
   provider?: string
   driver?: EndpointConfig['driver']
   resource_scope: ChatResourceScope
+  thinking?: string
+}
+
+// High thinking efforts spend much of the output limit on reasoning, so the reply needs the largest limit.
+const HIGH_THINKING_EFFORTS = new Set(['high', 'xhigh', 'max'])
+
+function outputLimitWithThinking(limit: number, thinking: string | undefined): number {
+  return thinking && HIGH_THINKING_EFFORTS.has(thinking) ? MAX_OUTPUT_TOKENS : limit
 }
 
 function createProxyModel(request: DocumentRequest): Model<Api> {
@@ -55,7 +63,7 @@ function createProxyModel(request: DocumentRequest): Model<Api> {
     input: modelAcceptsImages(request.model) ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 128000,
-    maxTokens: OUTPUT_LIMITS.chat,
+    maxTokens: outputLimitWithThinking(OUTPUT_LIMITS.chat, request.thinking),
   }
 }
 
@@ -86,9 +94,14 @@ export async function runPiChatAgent(
 ): Promise<void> {
   signal?.throwIfAborted()
   const purpose = options.outputPurpose
-  const maxOutputTokens = outputLimitFor(purpose)
-  // `streamProxy` posts the model object, which carries the usage attribution to the proxy.
-  const model = { ...createProxyModel(request), purpose: options.purpose, plugin: options.plugin }
+  const maxOutputTokens = outputLimitWithThinking(outputLimitFor(purpose), request.thinking)
+  // `streamProxy` posts the model object, which carries the usage attribution and thinking effort to the proxy.
+  const model = {
+    ...createProxyModel(request),
+    purpose: options.purpose,
+    plugin: options.plugin,
+    ...(request.thinking ? { effort: request.thinking } : {}),
+  }
   const agent = createAgent({
     model,
     systemPrompt: options.systemPrompt,

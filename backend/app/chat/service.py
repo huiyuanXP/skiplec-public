@@ -153,6 +153,8 @@ def _record(conversation: ChatConversation) -> ConversationRecord:
         title=conversation.title,
         note_id=conversation.note_id if conversation.legacy_note_state is None else None,
         model=conversation.model,
+        provider=conversation.provider,
+        thinking=conversation.thinking,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
         resource_scope=conversation.resource_scope,
@@ -242,6 +244,8 @@ class ConversationService:
         messages: Sequence[NewMessage] = (),
         rebuild: bool = False,
         *,
+        provider: str | None = None,
+        thinking: str | None = None,
         resource_scope: dict | None = None,
         custom_instruction: str | None = None,
         import_id: str | None = None,
@@ -269,6 +273,8 @@ class ConversationService:
                 title,
                 note_id,
                 model=model,
+                provider=provider,
+                thinking=thinking,
                 created_at=created_at,
                 updated_at=updated_at,
                 messages=stamped,
@@ -284,6 +290,8 @@ class ConversationService:
                 title=title[:256],
                 note_id=note_id,
                 model=model,
+                provider=provider or None,
+                thinking=thinking or None,
                 resource_scope=resource_scope,
                 custom_instruction=custom_instruction,
                 created_at=created_at,
@@ -388,6 +396,9 @@ class ConversationService:
         title: str | None = None,
         model: str | None = None,
         replace_from: str | None = None,
+        *,
+        provider: str | None = None,
+        thinking: str | None = None,
     ) -> ConversationSummary | None:
         """Append a finished turn to an owned conversation; `replace_from` drops that message and its descendants."""
         now = _get_utc_now()
@@ -401,6 +412,8 @@ class ConversationService:
                 updated_at=updated_at,
                 title=title,
                 model=model,
+                provider=provider,
+                thinking=thinking,
                 replace_from=replace_from,
             )
         with self._get_session() as session:
@@ -411,6 +424,8 @@ class ConversationService:
                 conversation.title = title[:256]
             if model is not None:
                 conversation.model = model
+                conversation.provider = provider or None
+                conversation.thinking = thinking or None
             # Recency follows message activity, and a client clock running behind never moves it back.
             conversation.updated_at = max(conversation.updated_at, updated_at)
             session.add(conversation)
@@ -627,6 +642,8 @@ class ConversationService:
         title: str | None = None,
         model: str | None = None,
         *,
+        provider: str | None = None,
+        thinking: str | None = None,
         resource_scope=UNSET,
         custom_instruction=UNSET,
     ):
@@ -637,6 +654,8 @@ class ConversationService:
                 clerk_user_id,
                 title=title,
                 model=model,
+                provider=provider,
+                thinking=thinking,
                 resource_scope=resource_scope,
                 custom_instruction=custom_instruction,
             )
@@ -648,6 +667,8 @@ class ConversationService:
                 conversation.title = title[:256]
             if model is not None:
                 conversation.model = model
+                conversation.provider = provider or None
+                conversation.thinking = thinking or None
             if resource_scope is not UNSET:
                 conversation.resource_scope = resource_scope
             if custom_instruction is not UNSET:

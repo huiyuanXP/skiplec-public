@@ -16,6 +16,7 @@ interface Props {
   draft?: string
   onDraft?: (text: string) => void
   model?: ReactNode
+  effort?: ReactNode
 }
 
 /** Drafts can be shared by a card and its expanded view. */
@@ -29,6 +30,7 @@ export function StudyComposer({
   draft,
   onDraft,
   model,
+  effort,
 }: Props) {
   const { t } = useTranslation()
   const [local, setLocal] = useState('')
@@ -49,6 +51,7 @@ export function StudyComposer({
   return (
     <ComposerShell
       model={model}
+      effort={effort}
       actions={
         <Tooltip>
           <button

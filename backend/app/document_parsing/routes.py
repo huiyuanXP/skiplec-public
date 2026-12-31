@@ -29,6 +29,7 @@ from app.document_parsing.helpers import (
     create_task_identifier,
     parse_selected_sources,
     parse_similarity_threshold,
+    resolve_note_generation_selection,
     validate_user_model_access,
 )
 from app.document_parsing.note_routes import note_base_version
@@ -47,7 +48,6 @@ from app.document_parsing.upload_routes import _create_pdf_manifest, _register_u
 from app.document_parsing.upload_routes import router as upload_router
 from app.gateway.capabilities import Capability
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.note_generation.chaptered.pipeline import resolve_generation_mode
 from app.note_generation.topic import save_topic
 from app.notes.placement import save_initial_placement
 from app.shared.file_saver import cleanup_temp_file, save_file
@@ -74,6 +74,9 @@ def parse_slides_and_recording(
     recording_model: str | None = Form(None),
     note_model: str | None = Form(None),
     provider: str = Form(""),
+    mode: str | None = Form(None),
+    chapter_model: str = Form(""),
+    chapter_provider: str = Form(""),
     language: str = Form("中文"),
     subtitle_file: UploadFile | None = File(None),
     similarity_threshold: str | None = Form(None),
@@ -109,9 +112,6 @@ def parse_slides_and_recording(
     effective_recording_model = recording_model or model
     effective_note_model = note_model or model
     role = current_user.effective_role
-    note_needs = (
-        Capability.TOOLS if resolve_generation_mode() == "chaptered" else Capability.CHAT
-    )
     requested_provider = provider
     provider = resolve_endpoint_for_dispatch(
         clerk_user_id, requested_provider, effective_slides_model, needs=Capability.VISION
@@ -124,10 +124,15 @@ def parse_slides_and_recording(
         validate_user_model_access(
             role, effective_recording_model, "lecture_parsing", recording_provider
         )
-    note_provider = resolve_endpoint_for_dispatch(
-        clerk_user_id, requested_provider, effective_note_model, needs=note_needs
+    note_selection = resolve_note_generation_selection(
+        current_user,
+        requested_provider,
+        effective_note_model,
+        mode,
+        chapter_model,
+        chapter_provider,
     )
-    validate_user_model_access(role, effective_note_model, "note_generation", note_provider)
+    note_provider = note_selection.provider
     transcription = None
     if SOURCE_TRANSCRIPT in recording_sources and not subtitle_file:
         transcription = require_transcription(clerk_user_id)
@@ -247,13 +252,26 @@ def parse_slides_and_recording(
         short_id=task_identifier,
     )
 
+    note_result: dict[str, Any] = {
+        "note_base_version": note_base,
+        "note_selection": {
+            "model": effective_note_model,
+            "provider": note_provider,
+            "mode": note_selection.mode,
+        },
+    }
+    if note_selection.chapter_model:
+        note_result["chapter_selection"] = {
+            "model": note_selection.chapter_model,
+            "provider": note_selection.chapter_provider,
+        }
     note_task = task_manager.create_task(
         task_type=TaskType.NOTE_GENERATION,
         model=effective_note_model,
         original_filename=f"HTML Note generation for {task_identifier}",
         clerk_user_id=clerk_user_id,
         short_id=task_identifier,
-        result={"note_base_version": note_base},
+        result=note_result,
     )
 
     combined_specs: list[dict[str, Any]] = [
@@ -283,12 +301,14 @@ def parse_slides_and_recording(
             }
         )
     _register_uploaded_sources(username, task_identifier, combined_specs)
-    workflow = {
+    workflow: dict[str, Any] = {
         "task_folder": task_identifier,
         "slides_task_id": slides_task.id,
         "recording_task_id": recording_task.id,
         "note_task_id": note_task.id,
         "note_model": effective_note_model,
+        "note_provider": note_provider,
+        "mode": note_selection.mode,
         "slides_model": effective_slides_model,
         "recording_model": effective_recording_model,
         "language": language,
@@ -296,6 +316,9 @@ def parse_slides_and_recording(
         "slides": slides_spec.to_dict(),
         "recording": recording_spec.to_dict(),
     }
+    if note_selection.chapter_model:
+        workflow["chapter_model"] = note_selection.chapter_model
+        workflow["chapter_provider"] = note_selection.chapter_provider
 
     workflow_result = {
         "workflow": workflow,
@@ -324,9 +347,13 @@ def parse_slides_and_recording(
             language=language,
             task_folder=task_identifier,
             provider=provider,
+            note_provider=note_provider,
             slides_model=effective_slides_model,
             recording_model=effective_recording_model,
             note_model=effective_note_model,
+            mode=note_selection.mode,
+            chapter_model=note_selection.chapter_model,
+            chapter_provider=note_selection.chapter_provider,
             slides_spec=slides_spec,
             recording_spec=recording_spec,
         )

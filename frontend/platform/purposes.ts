@@ -48,7 +48,7 @@ export const CORE_PURPOSES: PurposeContribution[] = [
   {
     id: 'knowledge_suggestion',
     labelKey: 'Knowledge suggestions',
-    descriptionKey: 'Finds knowledge points in your notes; a cheap small model is enough.',
+    descriptionKey: 'Finds knowledge points in your notes. Automatic uses the model that wrote the note; a cheap small model is enough.',
     order: 5,
     defaultable: true,
     modelSource: 'note_generation',

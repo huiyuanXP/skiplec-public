@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toApiError } from '../../services/api/client'
 import { registerVibeStudyApi, type VibeBranchNode, type VibeExplanation, type VibeTree } from '../../services/api/vibeStudyApi'
-import { ApiError } from '../../services/api'
+import { ApiError, type ModelCatalogSource } from '../../services/api'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkbenchPanelOwner } from '../../platform/slots'
 import { VibePanel } from './vibeComponents'
@@ -50,7 +50,10 @@ const api = vi.hoisted(() => ({
 const agent = vi.hoisted(() => ({ explainNote: vi.fn(), exploreBranch: vi.fn() }))
 const modelDefaultsState = vi.hoisted(() => ({
   current: null as {
-    defaults: Record<string, { endpoint_id: string; model: string; source: string; invalidated: null }> | null
+    defaults: Record<
+      string,
+      { endpoint_id: string; model: string; thinking?: string; source: string; invalidated: null }
+    > | null
     loading?: boolean
     error?: string | null
     savingPurpose?: null
@@ -59,17 +62,14 @@ const modelDefaultsState = vi.hoisted(() => ({
   } | null,
 }))
 
-const openAIState = vi.hoisted(() => ({
-  activeEndpoint: { endpoint_id: 'p1', display_name: 'Endpoint One', model_ids: ['vibe-default', 'vibe-other'] },
-  endpoints: [{ endpoint_id: 'p1', display_name: 'Endpoint One', model_ids: ['vibe-default', 'vibe-other'] }],
-  chatModels: [
-    { id: 'vibe-default', name: 'Vibe Default', endpoint_id: 'p1' },
-    { id: 'vibe-other', name: 'Vibe Other', endpoint_id: 'p1' },
-  ],
-  isLoading: false,
-  modelsError: null,
+const catalogState = vi.hoisted(() => ({
+  current: {
+    sources: [] as ModelCatalogSource[],
+    status: 'ready' as 'loading' | 'ready' | 'failed',
+    error: null as string | null,
+    refresh: vi.fn(),
+  },
 }))
-
 
 vi.mock('../../services/api', () => {
   class ApiError extends Error {
@@ -82,10 +82,15 @@ vi.mock('../../services/api', () => {
   return { apiService: api, ApiError }
 })
 vi.mock('../../agents/vibeStudy/runVibeAgent', () => agent)
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router-dom')>()),
+  useNavigate: () => vi.fn(),
+}))
 vi.mock('../MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }))
 vi.mock('../ChatInterface/AgentStepTrail', () => ({ AgentStepTrail: () => null }))
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => openAIState,
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState.current,
+  useOptionalModelCatalog: () => catalogState.current,
 }))
 
 vi.mock('../../contexts/ModelDefaultsContext', () => ({
@@ -96,6 +101,40 @@ vi.mock('../../contexts/ModelDefaultsContext', () => ({
 
 const scope = { task_id: 'task-1', kind: 'html_note' } as never
 const SVG = '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>'
+
+const selectionOf = (model = 'qwen3.8:27b', provider = 'p1', thinking = '') => ({
+  model,
+  provider,
+  thinking,
+  select: vi.fn(),
+})
+
+function endpointSource(
+  source: string,
+  label: string,
+  models: string[],
+  extra: Partial<ModelCatalogSource> = {},
+): ModelCatalogSource {
+  return {
+    source,
+    provider_id: 'pi',
+    endpoint_id: source,
+    label,
+    kind: 'endpoint',
+    driver: 'openai_chat',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    models: models.map((id) => ({
+      id,
+      label: id === 'vibe-default' ? 'Vibe Default' : id === 'vibe-other' ? 'Vibe Other' : id,
+      thinking_options: [],
+      blocked: {},
+    })),
+    ...extra,
+  }
+}
 
 const stored = (overrides: Partial<VibeExplanation> = {}): VibeExplanation => ({
   mode: 'draw',
@@ -134,6 +173,8 @@ function withNotifications(node: JSX.Element) {
 function panel(props: {
   deepLearn?: DeepLearnRequest | null
   model?: string
+  selection?: ReturnType<typeof selectionOf>
+  unavailableReason?: string | null
   readAttempt?: number
   noteMarkdown?: string
 } = {}) {
@@ -142,7 +183,8 @@ function panel(props: {
       scope={scope}
       noteTitle="QA-Memory"
       noteMarkdown={props.noteMarkdown}
-      model={props.model ?? 'qwen3.8:27b'}
+      selection={props.selection ?? selectionOf(props.model)}
+      unavailableReason={props.unavailableReason ?? null}
       deepLearn={props.deepLearn ?? null}
       readAttempt={props.readAttempt}
     />,
@@ -154,7 +196,8 @@ function panelFor(taskId: string) {
     <VibeStudyPanel
       scope={{ task_id: taskId, kind: 'html_note' } as never}
       noteTitle="QA-Memory"
-      model="qwen3.8:27b"
+      selection={selectionOf()}
+      unavailableReason={null}
       deepLearn={null}
     />,
   )
@@ -164,6 +207,16 @@ beforeEach(() => {
   vi.clearAllMocks()
   runtime = createVibeRuntime()
   modelDefaultsState.current = null
+  catalogState.current = {
+    sources: [
+      endpointSource('p1', 'Endpoint One', ['qwen3.8:27b', 'vibe-default', 'vibe-other', 'test', 'm'], {
+        is_default: true,
+      }),
+    ],
+    status: 'ready',
+    error: null,
+    refresh: vi.fn(),
+  }
   api.getVibeExplanation.mockResolvedValue(null)
   api.deleteVibeExplanation.mockResolvedValue({ success: true, delete_id: 'task-1.0123456789ab' })
   api.listVibeRetells.mockResolvedValue({ task_id: 'task-1', entries: [] })
@@ -214,7 +267,15 @@ function createWorkbench() {
 describe('Vibe Study requests from Knowledge points', () => {
   it('starts the term once when the requested note finishes loading in StrictMode', async () => {
     modelDefaultsState.current = {
-      defaults: { vibe_study: { endpoint_id: 'p1', model: 'vibe-default', source: 'saved', invalidated: null } },
+      defaults: {
+        vibe_study: {
+          endpoint_id: 'p1',
+          model: 'vibe-default',
+          thinking: '',
+          source: 'saved',
+          invalidated: null,
+        },
+      },
       saveDefault: vi.fn(),
     }
     agent.exploreBranch.mockResolvedValue({ answer: 'A translation cache.', diagram: null })
@@ -247,7 +308,17 @@ describe('Vibe Study requests from Knowledge points', () => {
 
 describe('VibeStudyPanel without a note', () => {
   it('invites the learner to open a note', () => {
-    render(withNotifications(<VibeStudyPanel scope={null} noteTitle="" model="m" deepLearn={null} />))
+    render(
+      withNotifications(
+        <VibeStudyPanel
+          scope={null}
+          noteTitle=""
+          selection={selectionOf('m')}
+          unavailableReason={null}
+          deepLearn={null}
+        />,
+      ),
+    )
     expect(screen.getByText('Open a note to study it here.')).toBeInTheDocument()
     expect(api.getVibeExplanation).not.toHaveBeenCalled()
   })
@@ -891,7 +962,7 @@ describe('Retell', () => {
         target: { kind: 'explanation', created_at: '2026-01-01T00:00:00Z' },
         retelling: 'The TLB remembers recent translations.',
         language: 'en',
-        provider: null,
+        provider: 'p1',
         model: 'qwen3.8:27b',
       },
       { signal: expect.any(AbortSignal) },
@@ -1074,7 +1145,7 @@ describe('Deep dive', () => {
         target,
         retelling: 'It caches translations.',
         language: 'en',
-        provider: null,
+        provider: 'p1',
         model: 'qwen3.8:27b',
       },
       { signal: expect.any(AbortSignal) },
@@ -1236,19 +1307,23 @@ describe('Vibe Study as a study workspace', () => {
     start: 48,
     reference: 'The TLB is a translation cache.',
   }
-  const workspace = (extra = {}) =>
-    withNotifications(<VibeStudyPanel scope={scope} noteTitle="Memory" model="test" deepLearn={null} {...extra} />)
+  const workspace = (extra: Partial<Parameters<typeof VibeStudyPanel>[0]> = {}) =>
+    withNotifications(
+      <VibeStudyPanel
+        scope={scope}
+        noteTitle="Memory"
+        selection={selectionOf('test')}
+        unavailableReason={null}
+        deepLearn={null}
+        {...extra}
+      />,
+    )
   const answer = (text: string) => ({ answer: text, diagram: null })
 
   it('places the Vibe model beside Explain before an explanation exists', async () => {
-    const props = {
-      model: 'vibe-default',
-      selectedProvider: 'p1',
-      onModelSelect: vi.fn(),
-    }
-    render(withNotifications(
-      <VibeStudyPanel scope={scope} noteTitle="Memory" deepLearn={null} {...props} />,
-    ))
+    render(
+      workspace({ selection: selectionOf('vibe-default', 'p1') }),
+    )
 
     const explain = await screen.findByRole('button', { name: 'Explain this note' })
     const modelBefore = await screen.findByRole('button', { name: /Vibe Default/ })
@@ -1259,16 +1334,9 @@ describe('Vibe Study as a study workspace', () => {
 
   it('places the Vibe model in the bottom composer once an explanation exists', async () => {
     api.getVibeExplanation.mockResolvedValue(stored())
-    render(withNotifications(
-      <VibeStudyPanel
-        scope={scope}
-        noteTitle="Memory"
-        model="vibe-default"
-        selectedProvider="p1"
-        onModelSelect={vi.fn()}
-        deepLearn={null}
-      />,
-    ))
+    render(
+      workspace({ selection: selectionOf('vibe-default', 'p1') }),
+    )
 
     expect(await screen.findByText('The TLB caches page translations.')).toBeInTheDocument()
     const modelAfter = await screen.findByRole('button', { name: /Vibe Default/ })
@@ -1595,7 +1663,13 @@ describe('Vibe Study as a study workspace', () => {
     const saveDefault = vi.fn().mockResolvedValue(true)
     modelDefaultsState.current = {
       defaults: {
-        vibe_study: { endpoint_id: 'p1', model: 'vibe-default', source: 'saved', invalidated: null },
+        vibe_study: {
+          endpoint_id: 'p1',
+          model: 'vibe-default',
+          thinking: '',
+          source: 'saved',
+          invalidated: null,
+        },
       },
       saveDefault,
     }
@@ -1605,11 +1679,8 @@ describe('Vibe Study as a study workspace', () => {
         <VibeStudyPanel
           scope={scope}
           noteTitle="QA-Memory"
-          model={selection.model}
-          provider={selection.provider}
-          selectedProvider={selection.provider}
-          onModelSelect={selection.select}
-          onModelSelectAuto={selection.selectAuto}
+          selection={selection}
+          unavailableReason={null}
           deepLearn={null}
         />
       )
@@ -1636,29 +1707,33 @@ describe('Vibe Study as a study workspace', () => {
     const selector = await screen.findByRole('button', { name: /Vibe Default/ })
     await waitFor(() => expect(selector).toHaveTextContent('Vibe Default'))
     await user.click(selector)
-    await user.click(screen.getByRole('button', { name: /Vibe Other/ }))
+    await user.click(screen.getByRole('option', { name: /Vibe Other/ }))
 
     expect(saveDefault).not.toHaveBeenCalled()
     expect(selector).toHaveTextContent('Vibe Other')
 
     await user.click(selector)
-    await user.click(screen.getByRole('button', { name: /Set as default/ }))
+    await user.click(screen.getByRole('button', { name: /Set as the default model for Vibe Study/ }))
 
-    expect(saveDefault).toHaveBeenCalledWith('vibe_study', 'p1', 'vibe-other')
+    expect(saveDefault).toHaveBeenCalledWith('vibe_study', 'p1', 'vibe-other', '')
   })
 
   it('shows and switches the model while a knowledge point tree is loading', async () => {
     let finish: (value: VibeTree) => void = () => undefined
     api.getVibeTree.mockReturnValue(new Promise<VibeTree>((resolve) => (finish = resolve)))
     function Harness(): JSX.Element {
-      const [model, setModel] = useState('vibe-default')
+      const [selection, setSelection] = useState(selectionOf('vibe-default', 'p1'))
+      const current = {
+        ...selection,
+        select: (model: string, provider: string, thinking = '') =>
+          setSelection({ model, provider, thinking, select: vi.fn() }),
+      }
       return (
         <VibeStudyPanel
           scope={scope}
           noteTitle="Memory"
-          model={model}
-          selectedProvider="p1"
-          onModelSelect={(id) => setModel(id)}
+          selection={current}
+          unavailableReason={null}
           deepLearn={{ pointId: 'p1', term: 'QA-TLB', requestId: 1 }}
         />
       )
@@ -1669,7 +1744,7 @@ describe('Vibe Study as a study workspace', () => {
     const before = await screen.findByRole('button', { name: /Vibe Default/ })
     expect(before).toBeVisible()
     await user.click(before)
-    await user.click(screen.getByRole('button', { name: /Vibe Other/ }))
+    await user.click(screen.getByRole('option', { name: /Vibe Other/ }))
     expect(await screen.findByRole('button', { name: /Vibe Other/ })).toBeVisible()
     expect(screen.getAllByRole('button', { name: /Vibe (Default|Other)/ })).toHaveLength(1)
     await act(async () =>
@@ -1696,8 +1771,8 @@ describe('Vibe Study as a study workspace', () => {
         <VibeStudyPanel
           scope={scope}
           noteTitle="Memory"
-          model=""
-          onModelSelect={vi.fn()}
+          selection={selectionOf('', '')}
+          unavailableReason={null}
           deepLearn={{ pointId: 'p1', term: 'QA-TLB', requestId: 1 }}
         />,
       ),
@@ -1713,9 +1788,7 @@ describe('Vibe Study as a study workspace', () => {
     api.getVibeExplanation.mockResolvedValue(stored())
     render(
       workspace({
-        model: 'vibe-default',
-        selectedProvider: 'p1',
-        onModelSelect: vi.fn(),
+        selection: selectionOf('vibe-default', 'p1'),
         studySelection: passage,
       }),
     )
@@ -1756,5 +1829,117 @@ describe('Vibe Study as a study workspace', () => {
     expect(chinese.parentElement).toHaveAttribute('lang', 'ja')
     expect(chinese).toHaveAttribute('lang', 'zh-CN')
     expect(chinese.parentElement?.textContent).toBe(text)
+  })
+
+  it('sends the name-identical model on the second Endpoint with the chosen thinking effort', async () => {
+    modelDefaultsState.current = {
+      defaults: {
+        vibe_study: {
+          endpoint_id: 'ep1',
+          model: 'shared',
+          thinking: '',
+          source: 'saved',
+          invalidated: null,
+        },
+      },
+      saveDefault: vi.fn(),
+    }
+    const model = {
+      id: 'shared',
+      label: 'Shared Model',
+      thinking_options: [
+        { id: 'low', label: 'low' },
+        { id: 'high', label: 'high' },
+      ],
+      blocked: {},
+    }
+    catalogState.current = {
+      sources: [
+        endpointSource('ep1', 'Endpoint One', [], { is_default: true, models: [model] }),
+        endpointSource('ep2', 'Endpoint Two', [], {
+          driver: 'openai_responses',
+          models: [model],
+        }),
+      ],
+      status: 'ready',
+      error: null,
+      refresh: vi.fn(),
+    }
+    agent.explainNote.mockImplementation(() => new Promise(() => {}))
+    const user = userEvent.setup()
+    const { workbench } = createWorkbench()
+    render(workbench('task-1'))
+
+    await user.click(await screen.findByRole('button', { name: /Shared Model · Endpoint One/ }))
+    await user.click(
+      within(screen.getByRole('group', { name: 'Endpoint Two' })).getByRole('option', { name: 'Shared Model' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Thinking: Default' }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'High' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Explain this note' }))
+
+    await waitFor(() =>
+      expect(agent.explainNote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'shared',
+          provider: 'ep2',
+          driver: 'openai_responses',
+          thinking: 'high',
+        }),
+        expect.anything(),
+        expect.anything(),
+      ),
+    )
+  })
+
+  it('explains why an external Agent model cannot run and does not start a run', async () => {
+    modelDefaultsState.current = {
+      defaults: {
+        vibe_study: {
+          endpoint_id: 'agent:claude',
+          model: 'claude-opus-5-6',
+          thinking: '',
+          source: 'saved',
+          invalidated: null,
+        },
+      },
+      saveDefault: vi.fn(),
+    }
+    catalogState.current = {
+      sources: [
+        {
+          source: 'agent:claude',
+          provider_id: 'claude',
+          endpoint_id: '',
+          label: 'Claude Code',
+          kind: 'agent',
+          driver: '',
+          is_default: false,
+          usable: false,
+          code: 'provider_unavailable',
+          reason: "Agent Provider 'Claude Code' is unavailable.",
+          models: [
+            {
+              id: 'claude-opus-5-6',
+              label: 'Opus',
+              thinking_options: [],
+              blocked: {},
+            },
+          ],
+        },
+      ],
+      status: 'ready',
+      error: null,
+      refresh: vi.fn(),
+    }
+    const { workbench } = createWorkbench()
+    render(workbench('task-1'))
+
+    expect(
+      (await screen.findAllByText(/Agent Provider 'Claude Code' is unavailable/)).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Explain this note' })).toBeDisabled()
+    expect(agent.explainNote).not.toHaveBeenCalled()
   })
 })

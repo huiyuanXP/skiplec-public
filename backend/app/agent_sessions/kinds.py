@@ -30,6 +30,7 @@ class TurnPlan:
     max_tool_result_chars: int
     max_context_chars: int
     attribution: CallAttribution
+    effort: str | None = None
     tools: list[TurnTool] = field(default_factory=list)
     workspaces: frozenset[str] = frozenset()
     meta: dict[str, Any] = field(default_factory=dict)

@@ -38,6 +38,7 @@ from app.core.db_models import (
     TaskJob,
 )
 from app.document_parsing import upload_routes
+from app.document_parsing.source_files import SLIDES_NEED_PDF, SUBTITLE_UNREADABLE
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.document_parsing.upload_routes import _register_uploaded_sources
 from app.kernel.artifact_legacy import ensure_task_artifacts, register_source_artifacts, uploaded_source_reference
@@ -48,6 +49,7 @@ from app.kernel.artifacts import (
     workspace_for_task_folder,
 )
 from app.main import app
+from app.note_generation.stepwise.plan import load_regeneration_context
 from app.notes import routes as note_routes
 from app.notes import search_index, source_materials, source_materials_state, trash
 from app.notes.share_helpers import attach_shared_pdf_file
@@ -726,7 +728,7 @@ def test_pdf_target_hash_failure_cleans_inline_upload(harness, monkeypatch):
         staged.append(result["file_path"])
         return result
 
-    monkeypatch.setattr(upload_routes, "_upload_providers", lambda *args: ("builtin", ""))
+    monkeypatch.setattr(upload_routes, "_upload_providers", lambda *args: ("builtin", "", None, "", ""))
     monkeypatch.setattr(upload_routes, "save_file", track_upload)
     monkeypatch.setattr(UniversalFileHandler, "hash_file", lambda *args, **kwargs: None)
 
@@ -956,6 +958,37 @@ def test_replace_registers_recording_and_subtitle_source_kinds(harness):
     assert store.head(workspace, "source.subtitle", "lecture.srt").content_ref["size"] == len(b"new-subtitle")
 
 
+@pytest.mark.parametrize("body", ["今天學習數學，請翻到第三頁".encode("big5"), b""], ids=["big5", "empty"])
+def test_replace_rejects_an_unreadable_subtitle_and_keeps_the_original(harness, body):
+    harness.seed_recording_note(harness.alice, "recording")
+    before = harness.materials(harness.alice, "recording")
+    material_id = next(item["id"] for item in before if item["role"] == "subtitle")
+    original = harness.read_file(harness.alice, "recording", "lecture.srt")
+    assert original is not None
+    key = harness.staging_key(harness.alice, "recording", material_id, "lecture.srt")
+
+    response = harness.replace_staged(harness.alice, "recording", material_id, "lecture.srt", body)
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == SUBTITLE_UNREADABLE
+    assert harness.read_file(harness.alice, "recording", "lecture.srt") == original
+    assert harness.materials(harness.alice, "recording") == before
+    assert harness.source_change(harness.alice, "recording")["changed"] is False
+    assert not harness.object_exists(key)
+
+
+def test_replace_accepts_a_gbk_subtitle(harness):
+    harness.seed_recording_note(harness.alice, "recording")
+    material_id = next(item["id"] for item in harness.materials(harness.alice, "recording") if item["role"] == "subtitle")
+    body = "1\n00:00:00,000 --> 00:00:01,000\n今天学习数学。\n".encode("gbk")
+
+    response = harness.replace_staged(harness.alice, "recording", material_id, "lecture.srt", body)
+
+    assert response.status_code == 200, response.text
+    assert harness.read_file(harness.alice, "recording", "lecture.srt") == body
+    assert harness.source_change(harness.alice, "recording")["changed"] is True
+
+
 def test_replace_succeeds_when_source_artifact_registration_fails(harness, monkeypatch):
     harness.seed_slides_note(harness.alice, "lecture")
     material_id = harness.materials(harness.alice, "lecture")[0]["id"]
@@ -988,6 +1021,18 @@ def test_replace_rejects_bad_uploads_without_changing_the_material(harness, file
     response = harness.replace_staged(harness.alice, "lecture", material_id, filename, body)
 
     assert response.status_code == 400, response.text
+    assert harness.read_file(harness.alice, "lecture", "slides.pdf") == b"old-pdf"
+    assert harness.source_change(harness.alice, "lecture")["changed"] is False
+
+
+def test_replace_asks_for_a_pdf_export_instead_of_accepting_pptx(harness):
+    harness.seed_slides_note(harness.alice, "lecture")
+    material_id = harness.materials(harness.alice, "lecture")[0]["id"]
+
+    response = harness.replace_staged(harness.alice, "lecture", material_id, "deck.pptx", b"new-bytes")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == SLIDES_NEED_PDF
     assert harness.read_file(harness.alice, "lecture", "slides.pdf") == b"old-pdf"
     assert harness.source_change(harness.alice, "lecture")["changed"] is False
 
@@ -2529,6 +2574,67 @@ def test_task_inputs_with_legacy_storage_prefix_migrate_to_material_state(harnes
     assert harness.task_inputs(task_row_id)["keys"] == [new_key]
     stored = json.loads(harness.read_file(harness.alice, "legacy-prefix", SOURCE_MATERIALS_FILE))
     assert stored["materials"][0]["keys"] == [new_key]
+
+
+def test_listed_materials_include_a_recording_added_later(harness):
+    user = harness.alice
+    harness.seed_slides_note(user, "lecture")
+    harness.materials(user, "lecture")
+    recording_key = harness.put_file(user, "lecture", "supplement.mp3", b"audio")
+    harness.add_input_task(user, "lecture", {"file_key": recording_key}, task_type=TaskType.RECORDING)
+
+    listed = harness.materials(user, "lecture")
+
+    assert [(m["name"], m["role"]) for m in listed] == [
+        ("slides.pdf", "slides"),
+        ("supplement.mp3", "media"),
+    ]
+    assert _read_state_entries(harness, user) == [("slides", "slides.pdf"), ("media", "supplement.mp3")]
+    folder = resolve_user_task_folder(user, "lecture")
+    context = load_regeneration_context(str(folder), user, user)
+    assert context.recording.media_key == recording_key
+
+
+def test_supplemented_recording_pairs_only_with_its_own_subtitles(harness):
+    user = harness.alice
+    harness.put_note(user, "lecture")
+    old_media = harness.put_file(user, "lecture", "old.mp3", b"old-audio")
+    old_subtitle = harness.put_file(user, "lecture", "old.srt", b"1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+    harness.add_input_task(
+        user,
+        "lecture",
+        {"file_key": old_media, "subtitle_key": old_subtitle},
+        task_type=TaskType.RECORDING,
+    )
+    harness.materials(user, "lecture")
+    new_media = harness.put_file(user, "lecture", "new.mp3", b"new-audio")
+    harness.add_input_task(user, "lecture", {"file_key": new_media}, task_type=TaskType.RECORDING)
+    folder = resolve_user_task_folder(user, "lecture")
+
+    current = load_regeneration_context(str(folder), user, user).recording
+
+    assert os.path.basename(current.media_file or "") == "new.mp3"
+    assert current.subtitle_file is None
+
+    assert UniversalFileHandler.remove(os.path.join(folder, "new.mp3"), strict=True)
+
+    fallback = load_regeneration_context(str(folder), user, user).recording
+
+    assert os.path.basename(fallback.media_file or "") == "old.mp3"
+    assert os.path.basename(fallback.subtitle_file or "") == "old.srt"
+
+
+def test_recording_whose_file_is_gone_is_not_supplemented(harness):
+    user = harness.alice
+    harness.seed_slides_note(user, "lecture")
+    harness.materials(user, "lecture")
+    missing_key = build_s3_key(user, "lecture", "missing.mp3")
+    harness.add_input_task(user, "lecture", {"file_key": missing_key}, task_type=TaskType.RECORDING)
+
+    listed = harness.materials(user, "lecture")
+
+    assert [(m["name"], m["role"]) for m in listed] == [("slides.pdf", "slides")]
+    assert _read_state_entries(harness, user) == [("slides", "slides.pdf")]
 
 
 _MANIFEST_URL = "/task/lecture/pdf-manifest"

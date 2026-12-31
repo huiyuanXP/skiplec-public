@@ -39,6 +39,7 @@ from app.core.db_models import MAX_CONVERSATION_NOTE_ID_LENGTH
 from app.core.errors import capture_error
 from app.gateway.capabilities import Capability
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
+from app.llm.model_efforts import supported_efforts
 from app.llm.model_source import agent_provider_id
 from app.notes import trash
 from app.notes.chat_identity import NoteIdFormat, migrate_chat_note_ids, resolve_chat_key
@@ -101,7 +102,7 @@ class MessageInput(BaseModel):
     usage: MessageUsage | None = None
     quoted_text: str | None = Field(default=None, max_length=MAX_TEXT_LENGTH)
     model: str | None = Field(default=None, max_length=256)
-    provider: str | None = Field(default=None, max_length=32)
+    provider: str | None = Field(default=None, max_length=128)
     steps: list[dict[str, Any]] | None = Field(default=None, max_length=200)
     status: Literal["stopped", "failed"] | None = None
     error: str | None = Field(default=None, max_length=4000)
@@ -233,6 +234,8 @@ class ConversationResponse(BaseModel):
     updated_at: str
     note_id: str | None = None
     model: str | None = None
+    provider: str | None = None
+    thinking: str | None = None
     resource_scope: ChatSourceScope | None = None
     custom_instruction: str | None = None
     messages: list[MessageItem]
@@ -248,6 +251,8 @@ class ConversationListItem(BaseModel):
     updated_at: str
     note_id: str | None = None
     model: str | None = None
+    provider: str | None = None
+    thinking: str | None = None
     resource_scope: ChatSourceScope | None = None
     custom_instruction: str | None = None
     message_count: int
@@ -264,6 +269,8 @@ class ConversationFields(BaseModel):
     note_id: str | None = Field(default=None, min_length=1, max_length=MAX_CONVERSATION_NOTE_ID_LENGTH)
     note_id_format: NoteIdFormat | None = None
     model: ModelId | None = None
+    provider: str | None = Field(default=None, max_length=128)
+    thinking: str | None = Field(default=None, max_length=32)
     resource_scope: ChatSourceScope | None = None
     custom_instruction: str | None = Field(default=None, max_length=MAX_CHAT_INSTRUCTION_LENGTH)
 
@@ -307,7 +314,8 @@ class TurnQuestion(BaseModel):
 class StartTurnRequest(BaseModel):
     turn_id: str = Field(pattern=MESSAGE_ID_PATTERN)
     model: ModelId
-    provider: str | None = Field(default=None, max_length=32)
+    provider: str | None = Field(default=None, max_length=128)
+    thinking: str | None = Field(default=None, max_length=32)
     user_message: TurnQuestion | None = None
     parent_id: str | None = Field(default=None, pattern=MESSAGE_ID_PATTERN)
     replace_from: str | None = Field(default=None, pattern=MESSAGE_ID_PATTERN)
@@ -338,7 +346,10 @@ class AppendMessagesRequest(BaseModel):
 
     messages: list[MessageInput] = Field(min_length=1, max_length=MAX_MESSAGES_PER_REQUEST)
     title: Title | None = None
+    # A model is stored together with its source and thinking effort.
     model: ModelId | None = None
+    provider: str | None = Field(default=None, max_length=128)
+    thinking: str | None = Field(default=None, max_length=32)
     # A retry replaces the failed turn: this message and every later one are dropped before appending.
     replace_from: str | None = Field(default=None, pattern=MESSAGE_ID_PATTERN)
 
@@ -373,6 +384,8 @@ class UpdateConversationRequest(BaseModel):
 
     title: Title | None = None
     model: ModelId | None = None
+    provider: str | None = Field(default=None, max_length=128)
+    thinking: str | None = Field(default=None, max_length=32)
     resource_scope: ChatSourceScope | None = None
     custom_instruction: str | None = Field(default=None, max_length=MAX_CHAT_INSTRUCTION_LENGTH)
 
@@ -398,6 +411,8 @@ class UpdateConversationRequest(BaseModel):
         )
         if not changes_title_or_model and "resource_scope" not in fields and "custom_instruction" not in fields:
             raise ValueError("Provide a title, model, resource_scope or custom_instruction")
+        if ("provider" in fields or "thinking" in fields) and not ("model" in fields and self.model is not None):
+            raise ValueError("Changing the source or thinking effort requires a model")
         return self
 
 
@@ -436,6 +451,8 @@ def _list_item(summary: ConversationSummary) -> ConversationListItem:
         updated_at=_utc_iso(conversation.updated_at),
         note_id=conversation.note_id,
         model=conversation.model,
+        provider=conversation.provider,
+        thinking=conversation.thinking,
         resource_scope=_scope_model(conversation.resource_scope),
         custom_instruction=conversation.custom_instruction,
         message_count=summary.message_count,
@@ -459,6 +476,8 @@ def _response(conversation, messages) -> ConversationResponse:
         updated_at=_utc_iso(conversation.updated_at),
         note_id=conversation.note_id,
         model=conversation.model,
+        provider=conversation.provider,
+        thinking=conversation.thinking,
         resource_scope=_scope_model(conversation.resource_scope),
         custom_instruction=conversation.custom_instruction,
         messages=[_message_item(message) for message in messages],
@@ -477,6 +496,21 @@ def _validate_conversation_scope(current_user: CurrentUser, scope: ChatSourceSco
         validate_source_scope(current_user, scope)
     except ScopeAccessError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+
+
+def _validate_thinking(model: str | None, thinking: str | None) -> None:
+    """Reject a thinking effort the model does not offer; an empty value means the model default."""
+    if not thinking:
+        return
+    supported = supported_efforts(model or "")
+    if thinking in supported:
+        return
+    detail = (
+        f"Model '{model or ''}' supports these thinking efforts: {', '.join(supported)}"
+        if supported
+        else f"Model '{model or ''}' supports no thinking efforts"
+    )
+    raise HTTPException(status_code=422, detail=detail)
 
 
 def _migrate_history(user: CurrentUser) -> None:
@@ -533,6 +567,7 @@ def create_conversation(
     """
     request = request or CreateConversationRequest()
     _validate_conversation_scope(current_user, request.resource_scope)
+    _validate_thinking(request.model, request.thinking)
     key = _document_key(current_user, request.note_id, request.note_id_format)
     if request.note_id and not key:
         raise HTTPException(status_code=409, detail="Ambiguous chat note ID")
@@ -542,6 +577,8 @@ def create_conversation(
             title=request.title,
             note_id=key,
             model=request.model,
+            provider=request.provider,
+            thinking=request.thinking,
             messages=_new_messages(request.messages),
             rebuild=request.rebuild,
             import_id=str(request.import_id) if request.import_id else None,
@@ -592,6 +629,7 @@ def append_messages(
     Replaying a stored message id is a no-op. `replace_from` drops that message and the ones after it first,
     which is how a retry replaces the failed turn.
     """
+    _validate_thinking(request.model, request.thinking)
     try:
         summary = conversation_service.append_messages(
             conversation_id,
@@ -599,6 +637,8 @@ def append_messages(
             _new_messages(request.messages),
             title=request.title,
             model=request.model,
+            provider=request.provider,
+            thinking=request.thinking,
             replace_from=request.replace_from,
         )
     except MessageIdConflictError:
@@ -699,7 +739,10 @@ def update_conversation(
     if "title" in request.model_fields_set and request.title is not None:
         changes["title"] = request.title
     if "model" in request.model_fields_set and request.model is not None:
+        _validate_thinking(request.model, request.thinking)
         changes["model"] = request.model
+        changes["provider"] = request.provider or ""
+        changes["thinking"] = request.thinking or ""
     if "resource_scope" in request.model_fields_set:
         _validate_conversation_scope(current_user, request.resource_scope)
         changes["resource_scope"] = request.resource_scope.model_dump() if request.resource_scope else None
@@ -714,6 +757,8 @@ def update_conversation(
         "id": conversation.id,
         "title": conversation.title,
         "model": conversation.model,
+        "provider": conversation.provider,
+        "thinking": conversation.thinking,
         "resource_scope": conversation.resource_scope,
         "custom_instruction": conversation.custom_instruction,
     }
@@ -785,6 +830,8 @@ def _start_turn(
             title=create.title,
             note_id=key,
             model=request.model,
+            provider=request.provider,
+            thinking=request.thinking,
             resource_scope=create.resource_scope.model_dump() if create.resource_scope else None,
             custom_instruction=create.custom_instruction,
             keep=MAX_CONVERSATIONS_PER_USER,
@@ -835,6 +882,8 @@ def _start_turn(
             uid,
             turn_id=turn.id,
             model=request.model,
+            provider=request.provider,
+            thinking=request.thinking,
             parent_id=parent_id,
             question=message,
             replace_from=request.replace_from,
@@ -854,6 +903,7 @@ def start_turn(
 ) -> StartTurnResponse:
     if runtime.draining():
         raise HTTPException(503, "Server is shutting down")
+    _validate_thinking(request.model, request.thinking)
     if agent_provider_id(request.provider) is not None:
         resolve_endpoint_for_dispatch(
             current_user.clerk_user_id,

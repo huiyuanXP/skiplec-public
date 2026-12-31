@@ -156,9 +156,13 @@ const modelDisplayNames = new Map()
 
 async function modelDisplayName(model) {
   if (!modelDisplayNames.has(model)) {
-    const response = await api('/api/config/available-models')
-    for (const entry of response.data?.endpoint_models || []) {
-      if (entry?.id) modelDisplayNames.set(String(entry.id), String(entry.name || entry.id))
+    const response = await api('/api/settings/model-catalog')
+    for (const source of response.data?.sources || []) {
+      for (const entry of source?.models || []) {
+        if (entry?.id && !modelDisplayNames.has(String(entry.id))) {
+          modelDisplayNames.set(String(entry.id), String(entry.label || entry.id))
+        }
+      }
     }
   }
   return modelDisplayNames.get(model) || model

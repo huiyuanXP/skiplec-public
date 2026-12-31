@@ -141,6 +141,8 @@ export function registerChatApi(api: ApiClient) {
       import_last_message_at?: string
       note_id?: string
       model?: string
+      provider?: string | null
+      thinking?: string | null
       messages?: ConversationMessageInput[]
       rebuild?: boolean
       resource_scope?: ChatSourceScope | null
@@ -162,6 +164,8 @@ export function registerChatApi(api: ApiClient) {
       body: {
         title?: string
         model?: string
+        provider?: string | null
+        thinking?: string | null
         resource_scope?: ChatSourceScope | null
         custom_instruction?: string | null
       },

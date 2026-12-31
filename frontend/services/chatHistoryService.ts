@@ -39,6 +39,8 @@ function toSummary(conversation: ConversationSummary): ChatSessionSummary {
     noteId: conversation.note_id ?? '',
     title: conversation.title,
     model: conversation.model,
+    ...(conversation.provider ? { provider: conversation.provider } : {}),
+    ...(conversation.thinking ? { thinking: conversation.thinking } : {}),
     messageCount: conversation.message_count,
     createdAt: Date.parse(conversation.date),
     updatedAt: Date.parse(conversation.updated_at),
@@ -103,6 +105,8 @@ function toSession(conversation: Conversation): ChatSession {
     noteId: conversation.note_id ?? '',
     title: conversation.title,
     model: conversation.model,
+    ...(conversation.provider ? { provider: conversation.provider } : {}),
+    ...(conversation.thinking ? { thinking: conversation.thinking } : {}),
     createdAt: Date.parse(conversation.date),
     updatedAt: Date.parse(conversation.updated_at),
     messages: conversation.messages.map(toMessage),
@@ -219,6 +223,7 @@ export type SessionTurnRequest = {
   turnId: string
   model: string
   provider?: string | null
+  thinking?: string | null
   rewriteOf?: string
   documentScope?: ChatResourceScope | null
   resourceScope?: ChatSourceScope | null
@@ -244,6 +249,7 @@ export async function startSessionTurn(
     turn_id: request.turnId,
     model: request.model,
     provider: request.provider,
+    thinking: request.thinking,
     rewrite_of: request.rewriteOf,
     document_scope: request.documentScope,
     resource_scope: request.resourceScope,
@@ -276,6 +282,8 @@ export async function createSession(
   first: {
     title: string
     model?: string
+    provider?: string
+    thinking?: string
     messages: ReadonlyArray<ChatMessage>
     rebuild?: boolean
     resourceScope?: ChatSourceScope | null
@@ -289,6 +297,8 @@ export async function createSession(
     // A conversation with no owning note omits note_id entirely.
     ...(noteId ? { note_id: noteId } : {}),
     ...(first.model ? { model: first.model } : {}),
+    ...(first.provider !== undefined ? { provider: first.provider } : {}),
+    ...(first.thinking !== undefined ? { thinking: first.thinking } : {}),
     ...(first.rebuild ? { rebuild: true } : {}),
     ...(first.resourceScope !== undefined ? { resource_scope: first.resourceScope } : {}),
     ...(first.customInstruction !== undefined ? { custom_instruction: first.customInstruction } : {}),
@@ -344,8 +354,13 @@ export async function renameSession(id: string, title: string): Promise<void> {
   await apiService.updateConversation(id, { title })
 }
 
-export async function setSessionModel(id: string, model: string): Promise<void> {
-  await apiService.updateConversation(id, { model })
+export async function setSessionModel(
+  id: string,
+  model: string,
+  provider = '',
+  thinking = '',
+): Promise<void> {
+  await apiService.updateConversation(id, { model, provider, thinking })
 }
 
 /** Stores a conversation's source selection and custom instruction (`null` clears each field). */

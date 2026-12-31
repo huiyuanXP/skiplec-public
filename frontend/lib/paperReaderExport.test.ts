@@ -892,7 +892,7 @@ describe('paperReaderExport', () => {
     expect(html).toContain('<html lang="en">')
   })
 
-  it('renders Markdown and safe inline HTML in HTML/PDF export content', () => {
+  it('renders Markdown and shows non-typesetting HTML tags as text in HTML/PDF export content', () => {
     const html = buildPaperReaderExportHtml({
       title: 'Paper Title',
       blocks: [
@@ -911,9 +911,32 @@ describe('paperReaderExport', () => {
 
     expect(html).toContain('<h2>Section</h2>')
     expect(html).toContain('<li>one</li>')
-    expect(html).toContain('<div class="callout">Rendered HTML</div>')
+    expect(html).toContain('&lt;div class="callout"&gt;Rendered HTML&lt;/div&gt;')
     expect(html).toContain('<strong>译文</strong>')
-    expect(html).not.toContain('&lt;div class="callout"&gt;Rendered HTML&lt;/div&gt;')
+    expect(html).not.toContain('<div class="callout">Rendered HTML</div>')
+  })
+
+  it('shows type tags as text and keeps superscripts in HTML exports', () => {
+    const html = buildPaperReaderExportHtml({
+      title: 'Type Tags',
+      blocks: [
+        {
+          id: 'p1-types',
+          pageIndex: 0,
+          type: 'text',
+          bbox: [0, 0, 10, 10],
+          text: 'Use List<T> and Map<K, V> with x<sup>2</sup>',
+        },
+      ],
+      translations: {},
+      baseImagePath: '/api/paper_reader/task/task-paper/file/',
+      languageMode: 'source',
+    })
+
+    const document = new DOMParser().parseFromString(html, 'text/html')
+    const block = document.querySelector('.export-block.source')
+    expect(block?.textContent?.trim()).toBe('Use List<T> and Map<K, V> with x2')
+    expect(block?.querySelector('sup')?.textContent).toBe('2')
   })
 
   it('renders MinerU table equations and matching translated formulas as KaTeX', () => {

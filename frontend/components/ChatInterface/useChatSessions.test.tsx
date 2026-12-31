@@ -180,8 +180,8 @@ describe('useChatSessions', () => {
     expect(onRestoreModel.mock.calls).toEqual([[null]])
   })
 
-  it('restores the default for the draft after deleting the active conversation', async () => {
-    const stored = { ...SERVER_CONVERSATION, model: 'saved-model' }
+  it('restores the saved model, source and thinking effort and resets the draft after deleting it', async () => {
+    const stored = { ...SERVER_CONVERSATION, model: 'saved-model', provider: 'lab', thinking: 'high' }
     ;(apiService.listConversations as Mock).mockResolvedValueOnce([stored])
     ;(apiService.getConversation as Mock).mockResolvedValueOnce(stored)
     const onRestoreModel = vi.fn()
@@ -189,11 +189,40 @@ describe('useChatSessions', () => {
       useChatSessions({ noteId: 'note-a', showConversation: vi.fn(), detach: vi.fn(), onRestoreModel }),
     )
     await waitFor(() => expect(result.current.activeSessionId).toBe(stored.id))
-    expect(onRestoreModel.mock.calls).toEqual([['saved-model']])
+    expect(onRestoreModel.mock.calls).toEqual([[{ model: 'saved-model', provider: 'lab', thinking: 'high' }]])
 
     await act(async () => result.current.deleteSession(stored.id))
     expect(result.current.activeSessionId).toBeNull()
     expect(onRestoreModel).toHaveBeenLastCalledWith(null)
+  })
+
+  it('restores a saved model without a source with an empty source', async () => {
+    const stored = { ...SERVER_CONVERSATION, model: 'saved-model', provider: null, thinking: null }
+    ;(apiService.listConversations as Mock).mockResolvedValueOnce([stored])
+    ;(apiService.getConversation as Mock).mockResolvedValueOnce(stored)
+    const onRestoreModel = vi.fn()
+    const { result } = renderHook(() =>
+      useChatSessions({ noteId: 'note-a', showConversation: vi.fn(), detach: vi.fn(), onRestoreModel }),
+    )
+    await waitFor(() => expect(result.current.activeSessionId).toBe(stored.id))
+    expect(onRestoreModel.mock.calls).toEqual([[{ model: 'saved-model', provider: '', thinking: '' }]])
+  })
+
+  it('saves the model, source and thinking effort together on the active conversation', async () => {
+    ;(apiService.listConversations as Mock).mockResolvedValueOnce([SERVER_CONVERSATION])
+    ;(apiService.getConversation as Mock).mockResolvedValueOnce(SERVER_CONVERSATION)
+    const { result } = renderHook(() =>
+      useChatSessions({ noteId: 'note-a', showConversation: vi.fn(), detach: vi.fn(), onRestoreModel: vi.fn() }),
+    )
+    await waitFor(() => expect(result.current.activeSessionId).toBe(SERVER_CONVERSATION.id))
+
+    await act(async () => result.current.saveModel('saved-model', 'lab', 'high'))
+
+    expect(apiService.updateConversation).toHaveBeenCalledWith('created-1', {
+      model: 'saved-model',
+      provider: 'lab',
+      thinking: 'high',
+    })
   })
 
   it('explains opening and renaming failures while keeping the active conversation', async () => {
@@ -468,7 +497,7 @@ describe('useChatSessions', () => {
         openSession: { sessionId: string; nonce: number } | null
         showConversation: (messages: ChatMessage[]) => void
         detach: () => void
-        onRestoreModel: (model: string | null) => void
+        onRestoreModel: (selection: { model: string; provider: string; thinking: string } | null) => void
       }) =>
         useChatSessions({
           noteId: props.noteId,

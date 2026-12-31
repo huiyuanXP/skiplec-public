@@ -13,7 +13,8 @@ const FOLDER_A = `drag-alpha-${RUN_ID}`
 const FOLDER_B = `drag-beta-${RUN_ID}`
 
 async function launchBrowser() {
-  const attempts = [{ channel: 'chrome', headless: true }, { headless: true }]
+  // The browser package-lock.json pins comes first: a machine's own Chrome can be any version.
+  const attempts = [{ headless: true }, { channel: 'chrome', headless: true }]
   const failures = []
 
   for (const options of attempts) {

@@ -316,39 +316,37 @@ async function step2_verifyModels(page) {
 
   log(2, 'Verifying model availability for regular user...');
 
-  // 2a. Verify user-allowed models (whitelisted for note_generation & parsing)
-  log(2, 'Checking user-allowed models...');
-  const allowedModels = await page.evaluate(async () => {
+  // 2a. Verify the model catalog serves models for note generation and parsing
+  log(2, 'Checking the model catalog...');
+  const catalog = await page.evaluate(async () => {
     const token = localStorage.getItem('auth_token');
-    const resp = await fetch('/api/config/available-models', {
+    const resp = await fetch('/api/settings/model-catalog', {
       headers: token ? { 'Authorization': `Bearer ${token}` } : {},
     });
     if (resp.ok) return resp.json();
     return null;
   });
 
-  assert(allowedModels !== null, 'User-allowed models endpoint accessible');
-  if (allowedModels) {
-    const parsingCount = allowedModels.parsing?.length ?? 0;
-    const noteGenCount = allowedModels.note_generation?.length ?? 0;
-    assert(parsingCount > 0, `Parsing models available (${parsingCount} models)`);
-    assert(noteGenCount > 0, `Note generation models available (${noteGenCount} models)`);
-
-    if (allowedModels.parsing) {
-      log(2, `Parsing models: ${allowedModels.parsing.map(m => m.id).join(', ')}`);
-    }
-    if (allowedModels.note_generation) {
-      log(2, `Note generation models: ${allowedModels.note_generation.map(m => m.id).join(', ')}`);
-    }
+  assert(catalog !== null, 'Model catalog endpoint accessible');
+  if (catalog) {
+    const usableModels = (catalog.sources || [])
+      .filter(source => source.usable)
+      .flatMap(source => (source.models || []).map(model => ({ ...model, source: source.source, blocked: model.blocked || {} })));
+    const noteGenModels = usableModels.filter(model => !model.blocked.note_generation);
+    const parsingModels = usableModels.filter(model => !model.blocked.slide_parsing || !model.blocked.lecture_parsing);
+    assert(parsingModels.length > 0, `Parsing models available (${parsingModels.length} models)`);
+    assert(noteGenModels.length > 0, `Note generation models available (${noteGenModels.length} models)`);
+    log(2, `Parsing models: ${parsingModels.map(model => model.id).join(', ')}`);
+    log(2, `Note generation models: ${noteGenModels.map(model => model.id).join(', ')}`);
 
     if (parsingModel) {
       assert(
-        allowedModels.parsing?.some(model => model.id === parsingModel),
-        `Parsing model "${parsingModel}" is available`
+        parsingModels.some(model => model.id === parsingModel),
+        `Parsing model "${parsingModel}" is available`,
       );
     }
   }
-  ok(2, 'User-allowed models verified');
+  ok(2, 'Model catalog verified');
 
   // 2b. Verify the account has selected chat models.
   log(2, 'Checking chat models...');
@@ -445,57 +443,44 @@ async function createNoteFromFiles(page, stepNum, label, files, options = {}) {
     assert(await card.first().isVisible(), `[${label}] Slides file uploaded`);
   }
 
+  async function chooseParsingModel(section, query, description) {
+    const trigger = section.locator('div.relative > button').first();
+    await trigger.click();
+    const search = page.getByRole('combobox', { name: /Search models|搜索模型/ });
+    await search.waitFor();
+    await search.fill(query);
+    await page.waitForTimeout(300);
+    const option = page.getByRole('listbox', { name: /Models|模型/ }).getByRole('option').filter({ hasText: query }).first();
+    if (await option.isVisible().catch(() => false)) {
+      const selectedText = (await option.textContent())?.trim() ?? '';
+      await option.click();
+      log(stepNum, `[${label}] ${description} → "${selectedText.slice(0, 50)}"`);
+    } else {
+      fail(stepNum, `[${label}] Model "${query}" not found for ${description}`);
+    }
+    await page.waitForTimeout(300);
+  }
+
   // Override ALL parsing model selectors (recording and/or slides) to a vision-capable model.
   // Regular users auto-select first in whitelist which may not be vision-capable.
   if (options.overrideParsingModel) {
     log(stepNum, `[${label}] Overriding parsing models to "${options.overrideParsingModel}"...`);
-    const modelSections = dialog.locator('.border-l-2');
+    const modelSections = dialog.locator('section').filter({ has: dialog.locator('div.relative > button') });
     const sectionCount = await modelSections.count();
     for (let i = 0; i < sectionCount; i++) {
-      const section = modelSections.nth(i);
-      const dropdownTrigger = section.locator('button').first();
-      await dropdownTrigger.click();
-      await page.waitForTimeout(500);
-
-      const dropdown = page.locator('.absolute.z-10').last();
-      const searchInput = dropdown.locator('input[type="text"]');
-      await searchInput.fill(options.overrideParsingModel);
-      await page.waitForTimeout(500);
-
-      const firstResult = dropdown.locator('ul li button').first();
-      if (await firstResult.isVisible().catch(() => false)) {
-        const selectedText = await firstResult.textContent();
-        await firstResult.click();
-        log(stepNum, `[${label}] Parsing model ${i + 1}/${sectionCount} → "${selectedText.trim().slice(0, 50)}"`);
-      } else {
-        fail(stepNum, `[${label}] Model "${options.overrideParsingModel}" not found in dropdown ${i + 1}`);
-      }
-      await page.waitForTimeout(300);
+      await chooseParsingModel(
+        modelSections.nth(i),
+        options.overrideParsingModel,
+        `Parsing model ${i + 1}/${sectionCount}`,
+      );
     }
   }
 
   // Override only the recording model (legacy, for targeted overrides)
   if (options.overrideRecordingModel && files.recording && !options.overrideParsingModel) {
     log(stepNum, `[${label}] Overriding recording model to "${options.overrideRecordingModel}"...`);
-    const modelSection = dialog.locator('.border-l-2').first();
-    const dropdownTrigger = modelSection.locator('button').first();
-    await dropdownTrigger.click();
-    await page.waitForTimeout(500);
-
-    const dropdown = page.locator('.absolute.z-10').last();
-    const searchInput = dropdown.locator('input[type="text"]');
-    await searchInput.fill(options.overrideRecordingModel.slice(0, 12));
-    await page.waitForTimeout(500);
-
-    const firstResult = dropdown.locator('ul li button').first();
-    if (await firstResult.isVisible().catch(() => false)) {
-      const selectedText = await firstResult.textContent();
-      await firstResult.click();
-      log(stepNum, `[${label}] Recording model → "${selectedText.trim().slice(0, 50)}"`);
-    } else {
-      fail(stepNum, `[${label}] Model "${options.overrideRecordingModel}" not found in dropdown`);
-    }
-    await page.waitForTimeout(300);
+    const modelSection = dialog.locator('section').filter({ has: dialog.locator('div.relative > button') }).first();
+    await chooseParsingModel(modelSection, options.overrideRecordingModel.slice(0, 12), 'Recording model');
   }
 
   await screenshot(page, `step${stepNum}-${slug}-dialog`);

@@ -5,6 +5,7 @@ import type {
   ChapterRegenerateRequest,
   EnrichNoteParams,
   GenerationModelSelection,
+  NoteGenerationMode,
   OutlineDoc,
   OutlineReviewResponse,
   RegenerateCatalog,
@@ -13,6 +14,8 @@ import type {
   TaskResponse,
   StreamingNoteMessage,
 } from './types'
+
+export type { NoteGenerationMode } from './types'
 
 /** POST `formData` to a note SSE route and relay each message; an `error` message rejects. */
 async function streamNote(
@@ -71,7 +74,8 @@ export function registerNoteGenerationApi(api: ApiClient) {
 
     /**
      * Stream a note generation. `reviewOutline` (chaptered mode) ends the stream after the outline with an
-     * `outline_review` message; the task then waits for `submitOutlineReview`.
+     * `outline_review` message; the task then waits for `submitOutlineReview`. `mode` and the chapter
+     * source let an external Agent write the outline and an Endpoint model write the chapters.
      */
     generateNoteStream(
       taskFolder: string,
@@ -80,7 +84,12 @@ export function registerNoteGenerationApi(api: ApiClient) {
       provider: string,
       onChunk: (chunk: StreamingNoteMessage) => void,
       onError?: (error: Error) => void,
-      options: { reviewOutline?: boolean } = {},
+      options: {
+        reviewOutline?: boolean
+        mode?: NoteGenerationMode
+        chapterModel?: string
+        chapterProvider?: string
+      } = {},
     ): Promise<{ taskId: string; taskFolder: string }> {
       const formData = new FormData()
       formData.append('task_folder', taskFolder)
@@ -89,6 +98,9 @@ export function registerNoteGenerationApi(api: ApiClient) {
       formData.append('provider', provider)
       formData.append('max_tokens', '128000')
       if (options.reviewOutline) formData.append('review_outline', 'true')
+      if (options.mode) formData.append('mode', options.mode)
+      if (options.chapterModel) formData.append('chapter_model', options.chapterModel)
+      if (options.chapterProvider) formData.append('chapter_provider', options.chapterProvider)
       return streamNote(`${API_BASE_URL}/file_parser/generate-note-stream`, formData, taskFolder, onChunk, onError)
     },
 

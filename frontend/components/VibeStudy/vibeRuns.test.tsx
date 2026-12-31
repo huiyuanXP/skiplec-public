@@ -39,6 +39,35 @@ const api = vi.hoisted(() => ({
   putVibeTree: vi.fn(),
 }))
 const agent = vi.hoisted(() => ({ explainNote: vi.fn(), exploreBranch: vi.fn() }))
+const catalogState = vi.hoisted(() => ({
+  current: {
+    sources: [
+      {
+        source: 'p1',
+        provider_id: 'pi',
+        endpoint_id: 'p1',
+        label: 'Endpoint One',
+        kind: 'endpoint',
+        driver: 'openai_chat',
+        is_default: true,
+        usable: true,
+        code: '',
+        reason: '',
+        models: [
+          {
+            id: 'model-a',
+            label: 'model-a',
+            thinking_options: [],
+            blocked: {},
+          },
+        ],
+      },
+    ],
+    status: 'ready',
+    error: null,
+    refresh: vi.fn(),
+  },
+}))
 
 const ApiError = vi.hoisted(
   () =>
@@ -54,6 +83,10 @@ const ApiError = vi.hoisted(
 
 vi.mock('../../services/api', () => ({ apiService: api, ApiError }))
 vi.mock('../../agents/vibeStudy/runVibeAgent', () => agent)
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState.current,
+  useOptionalModelCatalog: () => catalogState.current,
+}))
 vi.mock('../MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }))
 vi.mock('../ChatInterface/AgentStepTrail', () => ({
   AgentStepTrail: ({ steps }: { steps: ReadonlyArray<{ id: string }> }) => (
@@ -183,7 +216,13 @@ function panel(
       <VibeStudyPanel
         scope={{ task_id: note, kind: 'html_note', file_name: 'note.md' } as never}
         noteTitle={note}
-        model={props.model ?? 'model-a'}
+        selection={{
+          model: props.model ?? 'model-a',
+          provider: 'p1',
+          thinking: '',
+          select: vi.fn(),
+        }}
+        unavailableReason={null}
         deepLearn={props.deepLearn ?? null}
         onNoteBranches={props.onNoteBranches}
       />
@@ -1425,7 +1464,8 @@ describe('a linked branch and the note it belongs to', () => {
           <VibeStudyPanel
             scope={{ task_id: selected, kind: 'html_note', file_name: 'note.md' } as never}
             noteTitle={selected}
-            model="model-a"
+            selection={{ model: 'model-a', provider: 'p1', thinking: '', select: vi.fn() }}
+            unavailableReason={null}
             deepLearn={null}
             activeNodeId={location.urlState.panel === 'vibe' ? location.urlState.node : undefined}
             onSelectNode={(id) => location.setNode(id, 'vibe')}

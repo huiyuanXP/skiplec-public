@@ -13,9 +13,6 @@
 
 import { API_BASE_URL, ApiError, authFetch } from './client'
 
-/** Threshold above which presigned upload is used instead of single-request upload */
-export const PRESIGNED_UPLOAD_THRESHOLD = 50 * 1024 * 1024
-
 interface PresignResponse {
   presigned_url: string
   s3_key: string
@@ -150,6 +147,33 @@ export async function uploadFilePresigned(
 }
 
 /**
+ * Upload a material addition file into the note's dedicated staging prefix.
+ *
+ * The backend derives the staging destination from the authenticated user and task folder
+ * and returns an unused staging key, so adding a recording never overwrites a file already
+ * in the note folder. The caller confirms the returned key before the parse request.
+ */
+export async function uploadMaterialAdditionPresigned(
+  file: File,
+  taskFolder: string,
+  onProgress?: (progress: PresignedUploadProgress) => void,
+  signal?: AbortSignal,
+): Promise<PresignedUploadResult> {
+  return uploadFilePresignedFromEndpoint(
+    file,
+    '/file_parser/upload/presign/material-addition',
+    {
+      filename: file.name,
+      task_folder: taskFolder,
+      file_size: file.size,
+      content_type: file.type || 'application/octet-stream',
+    },
+    onProgress,
+    signal,
+  )
+}
+
+/**
  * Upload a material replacement file into the note's dedicated staging prefix.
  *
  * The backend derives the staging destination from the authenticated user, task folder
@@ -233,11 +257,4 @@ async function uploadFilePresignedFromEndpoint(
     s3Key: presignResult.s3_key,
     filename: presignResult.filename,
   }
-}
-
-/**
- * Check if a file should use presigned upload based on its size.
- */
-export function shouldUsePresignedUpload(file: File): boolean {
-  return file.size > PRESIGNED_UPLOAD_THRESHOLD
 }

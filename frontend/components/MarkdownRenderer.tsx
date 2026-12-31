@@ -41,6 +41,7 @@ import { rehypeBlockLanguages } from '@/lib/rehypeBlockLanguages'
 import { rehypeChapterEnds } from '@/lib/rehypeChapterEnds'
 import {
   prepareMineruSourceBlocks,
+  rehypeMineruLiteralTags,
   rehypeMineruSourceBlocks,
   shiftMineruSourceLineRanges,
   type MineruSourceLineRange,
@@ -135,7 +136,12 @@ const rawHtmlSanitizeSchema: SanitizeSchema = {
   },
 }
 
-const TRANSLATION_REHYPE_PLUGINS: RehypePlugins = [rehypeRaw, [rehypeSanitize, rawHtmlSanitizeSchema], rehypeKatex]
+const TRANSLATION_REHYPE_PLUGINS: RehypePlugins = [
+  rehypeMineruLiteralTags,
+  rehypeRaw,
+  [rehypeSanitize, rawHtmlSanitizeSchema],
+  rehypeKatex,
+]
 
 // Stable defaults: a fresh array per render would rebuild the renderer components and remount every block.
 const NO_BLOCKS: MineruLayoutBlock[] = []
@@ -1752,7 +1758,9 @@ function MarkdownRendererComponent({
   const rehypePlugins = useMemo<RehypePlugins>(() => {
     const plugins: RehypePlugins = []
     // Source line ranges point at root children only before raw HTML is parsed.
-    if (blockPerLine) plugins.push([rehypeMineruSourceBlocks, sourceLineRanges])
+    if (blockPerLine) {
+      plugins.push(rehypeMineruLiteralTags, [rehypeMineruSourceBlocks, sourceLineRanges])
+    }
     plugins.push(
       rehypeRaw,
       [rehypeSanitize, rawHtmlSanitizeSchema],

@@ -20,11 +20,41 @@ const selectorProps = vi.hoisted(() => ({
   current: null as null | {
     selectedModel: string
     selectedProvider?: string
-    keepSelection?: boolean
     onModelSelect: (model: string, provider: string) => void
-    onModelSelectAuto?: (model: string, provider: string) => void
   },
 }))
+const catalogState = vi.hoisted(() => {
+  const makeSource = (
+    source: string,
+    label: string,
+    models: string[],
+    isDefault = false,
+    kind: 'endpoint' | 'agent' = 'endpoint',
+  ) => ({
+    source,
+    provider_id: kind === 'agent' ? source.slice('agent:'.length) : 'pi',
+    endpoint_id: kind === 'endpoint' ? source : '',
+    label,
+    kind,
+    driver: kind === 'endpoint' ? 'openai_chat' : '',
+    is_default: isDefault,
+    usable: true,
+    code: '',
+    reason: '',
+    models: models.map((id) => ({ id, label: id, thinking_options: [], blocked: {} })),
+  })
+  return {
+    status: 'ready' as const,
+    error: null,
+    refresh: async () => undefined,
+    sources: [
+      makeSource('prov-2', 'My Endpoint', ['gpt-6-luna', 'gpt-alt', 'gpt-4o-mini'], true),
+      makeSource('studio', 'Studio', ['gpt-6-luna', 'gpt-alt']),
+      makeSource('parse', 'Parse', ['gpt-4o-mini', 'gpt-alt']),
+      makeSource('gone-prov', 'Deleted after load', ['gone-model', 'gpt-alt']),
+    ],
+  }
+})
 
 vi.mock('react-i18next', async () => (await import('../../test/localeI18n')).keyLabelMock)
 vi.mock('../../lib/errors', () => ({ captureError: vi.fn() }))
@@ -58,6 +88,10 @@ vi.mock('../../contexts/ModelDefaultsContext', () => ({
   useOptionalModelDefaults: () => modelDefaultsState.current,
   useModelDefaults: () => modelDefaultsState.current,
 }))
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalogState,
+  useOptionalModelCatalog: () => catalogState,
+}))
 
 vi.mock('../../services/api', async () => {
   const client = await vi.importActual<typeof import('../../services/api/client')>('../../services/api/client')
@@ -80,37 +114,46 @@ vi.mock('../../services/cacheService', () => ({
   clearCacheByPattern: (...args: unknown[]) => clearCacheByPattern(...args),
 }))
 
-vi.mock('../../components/UserModelSelector', () => ({
-  UserModelSelector: (props: {
-    purpose: string
-    selectedModel: string
-    selectedProvider?: string
-    keepSelection?: boolean
-    onModelSelect: (model: string, provider: string) => void
-    onModelSelectAuto?: (model: string, provider: string) => void
-    id?: string
-    disabled?: boolean
-  }) => {
-    selectorProps.current = props
-    return (
-      <div
-        data-testid="model-selector"
-        data-model={props.selectedModel}
-        data-provider={props.selectedProvider ?? ''}
-      >
-        <button
-          id={props.id}
-          type="button"
-          disabled={props.disabled}
-          aria-label={props.purpose + ' model'}
-          onClick={() => props.onModelSelect('gpt-alt', 'prov-2')}
+vi.mock('../../components/UserModelSelector', async () => {
+  const { useModelPicker } = await import('../../hooks/useModelPicker')
+  return {
+    UserModelSelector: (props: {
+      purpose: string
+      selectedModel: string
+      selectedProvider?: string
+      onModelSelect: (model: string, provider: string) => void
+      id?: string
+      disabled?: boolean
+    }) => {
+      const picker = useModelPicker({
+        purpose: props.purpose,
+        selectedModel: props.selectedModel,
+        selectedProvider: props.selectedProvider,
+        showSetDefault: false,
+      })
+      selectorProps.current = props
+      return (
+        <div
+          data-testid="model-selector"
+          data-purpose={props.purpose}
+          data-model={props.selectedModel}
+          data-provider={props.selectedProvider ?? ''}
         >
-          change model
-        </button>
-      </div>
-    )
-  },
-}))
+          <span>{picker.label}</span>
+          <button
+            id={props.id}
+            type="button"
+            disabled={props.disabled}
+            aria-label={props.purpose + ' model'}
+            onClick={() => props.onModelSelect('gpt-alt', 'prov-2')}
+          >
+            change model
+          </button>
+        </div>
+      )
+    },
+  }
+})
 
 import { NoteRegeneratePage } from './NoteRegeneratePage'
 import { ApiError } from '../../services/api/client'
@@ -133,6 +176,7 @@ function makeCatalog(overrides: Partial<RegenerateCatalog> = {}): RegenerateCata
         can_regenerate: true,
         stale: false,
         model: 'gpt-4o-mini',
+        provider: null,
         model_purpose: 'slide_parsing',
         chapter_id: null,
       },
@@ -147,6 +191,7 @@ function makeCatalog(overrides: Partial<RegenerateCatalog> = {}): RegenerateCata
         can_regenerate: true,
         stale: false,
         model: null,
+        provider: null,
         model_purpose: null,
         chapter_id: null,
       },
@@ -161,6 +206,7 @@ function makeCatalog(overrides: Partial<RegenerateCatalog> = {}): RegenerateCata
         can_regenerate: true,
         stale: false,
         model: 'gpt-6-luna',
+        provider: null,
         model_purpose: 'note_generation',
         chapter_id: null,
       },
@@ -175,6 +221,7 @@ function makeCatalog(overrides: Partial<RegenerateCatalog> = {}): RegenerateCata
         can_regenerate: true,
         stale: false,
         model: 'gpt-6-luna',
+        provider: null,
         model_purpose: 'note_generation',
         chapter_id: 1,
       },
@@ -247,6 +294,12 @@ function stepRow(stepTitle: string): HTMLElement {
   return row
 }
 
+function modelSelectorFor(purpose: string): HTMLElement {
+  const selector = screen.getAllByTestId('model-selector').find((node) => node.dataset.purpose === purpose)
+  if (!selector) throw new Error(`Missing ${purpose} model selector`)
+  return selector
+}
+
 function pressedAction(stepTitle: string): 'Keep' | 'Regenerate' | null {
   const group = actionGroup(stepTitle)
   if (group.querySelector('button[aria-pressed="true"]')?.textContent === 'Keep') return 'Keep'
@@ -286,11 +339,66 @@ describe('NoteRegeneratePage', () => {
     regenerateNoteStepsStream.mockReset()
     clearCacheByPattern.mockClear()
     selectorProps.current = null
-    modelDefaultsState.current = null
+    modelDefaultsState.current = {
+      defaults: {
+        note_generation: {
+          endpoint_id: 'prov-2',
+          model: 'gpt-6-luna',
+          source: 'saved',
+          invalidated: null,
+        },
+      },
+      loading: false,
+      error: null,
+      savingPurpose: null,
+      refreshDefaults: vi.fn(),
+      saveDefault: vi.fn(),
+    }
     getRegenerateCatalog.mockResolvedValue(makeCatalog())
   })
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('says which model organizes knowledge suggestions when an external Agent writes the note', async () => {
+    auth.local = true
+    const previousSources = catalogState.sources
+    catalogState.sources = [
+      ...previousSources,
+      {
+        source: 'agent:codex',
+        provider_id: 'codex',
+        endpoint_id: '',
+        label: 'Codex',
+        kind: 'agent',
+        driver: '',
+        is_default: false,
+        usable: true,
+        code: '',
+        reason: '',
+        models: [{ id: 'gpt-5-codex', label: 'gpt-5-codex', thinking_options: [], blocked: {} }],
+      },
+    ]
+    modelDefaultsState.current = {
+      ...modelDefaultsState.current!,
+      defaults: {
+        note_generation: {
+          endpoint_id: 'agent:codex',
+          model: 'gpt-5-codex',
+          source: 'saved',
+          invalidated: null,
+        },
+      },
+    }
+    try {
+      renderPage()
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+      expect(screen.getByTestId('knowledge-suggestion-note')).toHaveTextContent(
+        'After generation, knowledge suggestions are organized automatically with gpt-5-codex (Codex, Uses login quota).',
+      )
+    } finally {
+      catalogState.sources = previousSources
+    }
   })
 
   it('lists every step with accessible Keep / Regenerate toggles and dependency hints', async () => {
@@ -304,7 +412,7 @@ describe('NoteRegeneratePage', () => {
     expect(screen.getByRole('button', { name: 'Start regeneration' })).toHaveAccessibleDescription(
       'Only the steps you regenerate consume tokens.',
     )
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-6-luna')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-6-luna')
     expect(
       screen.getByText('Uses the regenerated output of Lecture slides, Recording transcript.'),
     ).toBeInTheDocument()
@@ -333,6 +441,7 @@ describe('NoteRegeneratePage', () => {
           can_regenerate: true,
           stale: false,
           model: 'gpt-6-luna',
+          provider: null,
           model_purpose: 'note_generation',
           chapter_id: null,
         },
@@ -391,6 +500,7 @@ describe('NoteRegeneratePage', () => {
           can_regenerate: true,
           stale: true,
           model: 'gpt-4o-mini',
+          provider: null,
           model_purpose: 'lecture_parsing',
           chapter_id: null,
         },
@@ -472,7 +582,7 @@ describe('NoteRegeneratePage', () => {
       'task-1',
       {
         steps: [
-          { id: 'slides', action: 'regenerate' },
+          { id: 'slides', model: 'gpt-6-luna', provider: 'prov-2', action: 'regenerate' },
           { id: 'transcript', action: 'regenerate' },
           { id: 'outline', action: 'regenerate' },
           { id: 'chapter:1', action: 'regenerate' },
@@ -525,6 +635,88 @@ describe('NoteRegeneratePage', () => {
     expect(screen.getByRole('link', { name: 'Open note' })).toHaveAttribute('href', '/html-notes?note=task-1')
     expect(clearCacheByPattern).toHaveBeenCalledWith('markdown_task-1')
     expect(clearCacheByPattern).toHaveBeenCalledWith('all_pages_task-1')
+  })
+
+  it('offers the source selector when the original parse source is a disabled Agent and submits the reselected source', async () => {
+    const previousSources = catalogState.sources
+    catalogState.sources = [
+      ...previousSources,
+      {
+        source: 'agent:claude',
+        provider_id: 'claude',
+        endpoint_id: '',
+        label: 'Claude Code',
+        kind: 'agent',
+        driver: '',
+        is_default: false,
+        usable: false,
+        code: 'provider_disabled',
+        reason: 'Claude Code is disabled.',
+        models: [{ id: 'claude-agent', label: 'claude-agent', thinking_options: [], blocked: {} }],
+      },
+    ]
+    const catalog = makeCatalog()
+    catalog.steps[0].model = 'claude-agent'
+    catalog.steps[0].provider = 'agent:claude'
+    getRegenerateCatalog.mockResolvedValue(catalog)
+    const stream = controlledStream()
+    try {
+      renderPage()
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+      const row = stepRow('Lecture slides')
+      const selector = within(row).getByTestId('model-selector')
+      expect(selector).toHaveAttribute('data-purpose', 'slide_parsing')
+      expect(selector).toHaveAttribute('data-model', 'claude-agent')
+      expect(selector).toHaveAttribute('data-provider', 'agent:claude')
+      expect(selector).toHaveTextContent('Source disabled')
+      const submit = screen.getByRole('button', { name: 'Start regeneration' })
+      expect(submit).toBeDisabled()
+
+      fireEvent.click(within(row).getByRole('button', { name: 'slide_parsing model' }))
+      expect(submit).not.toBeDisabled()
+      fireEvent.click(submit)
+
+      expect(regenerateNoteStepsStream.mock.calls[0][1]).toEqual({
+        steps: [
+          { id: 'slides', model: 'gpt-alt', provider: 'prov-2', action: 'regenerate' },
+          { id: 'transcript', action: 'regenerate' },
+          { id: 'outline', action: 'regenerate' },
+          { id: 'chapter:1', action: 'regenerate' },
+        ],
+        model: 'gpt-6-luna',
+        provider: 'prov-2',
+        language: 'English',
+      })
+      stream.send({ type: 'done', task_id: 'run-1', updated: false })
+      await stream.finish()
+    } finally {
+      catalogState.sources = previousSources
+    }
+  })
+
+  it('submits a slides-only regeneration with empty top-level model and provider', async () => {
+    const stream = controlledStream()
+    renderPage()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+    for (const title of ['Recording transcript', 'Outline', 'Chapter 1: Intro']) {
+      fireEvent.click(within(actionGroup(title)).getByRole('button', { name: 'Keep' }))
+    }
+    expect(screen.queryByRole('button', { name: 'note_generation model' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start regeneration' }))
+
+    expect(regenerateNoteStepsStream.mock.calls[0][1]).toEqual({
+      steps: [
+        { id: 'slides', model: 'gpt-6-luna', provider: 'prov-2', action: 'regenerate' },
+        { id: 'transcript', action: 'keep' },
+        { id: 'outline', action: 'keep' },
+        { id: 'chapter:1', action: 'keep' },
+      ],
+      model: '',
+      provider: '',
+      language: 'English',
+    })
+    stream.send({ type: 'done', task_id: 'run-1', updated: false })
+    await stream.finish()
   })
 
   it('explains that the user edits were kept while regeneration completed and keeps the note entry', async () => {
@@ -880,7 +1072,7 @@ describe('NoteRegeneratePage', () => {
     for (const title of ['Lecture slides', 'Recording transcript', 'Outline']) {
       fireEvent.click(within(actionGroup(title)).getByRole('button', { name: 'Keep' }))
     }
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-6-luna')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-6-luna')
     act(() => selectorProps.current?.onModelSelect('gpt-alt', provider))
     fireEvent.click(screen.getByRole('button', { name: 'Start regeneration' }))
     expect(regenerateNoteStepsStream).toHaveBeenCalledWith(
@@ -919,8 +1111,7 @@ describe('NoteRegeneratePage', () => {
     expect(pressedAction('Lecture slides')).toBe('Regenerate')
     expect(pressedAction('Recording transcript')).toBe('Regenerate')
     expect(screen.getByText(/All steps are preselected/)).toBeInTheDocument()
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-6-luna')
-    expect(selectorProps.current?.keepSelection).toBe(false)
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-6-luna')
   })
 
   it('queries only the newest matching source tasks and shows all calls including transcription', async () => {
@@ -1118,6 +1309,12 @@ describe('NoteRegeneratePage', () => {
 
   it('disables submission until a step is selected and a note model is chosen', async () => {
     getRegenerateCatalog.mockResolvedValue(makeCatalog({ note_model: '' }))
+    modelDefaultsState.current = {
+      ...modelDefaultsState.current!,
+      defaults: {
+        note_generation: { endpoint_id: '', model: '', source: 'fallback', invalidated: null },
+      },
+    }
     renderPage()
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
@@ -1264,8 +1461,8 @@ describe('NoteRegeneratePage', () => {
     expect(pressedAction('Recording transcript')).toBe('Regenerate')
     expect(pressedAction('Outline')).toBe('Regenerate')
     expect(pressedAction('Chapter 1: Intro')).toBe('Regenerate')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-alt')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-provider', 'prov-2')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
     const submit = screen.getByRole('button', { name: 'Continue regeneration' })
     expect(submit).not.toBeDisabled()
 
@@ -1311,8 +1508,8 @@ describe('NoteRegeneratePage', () => {
     expect(pressedAction('Recording transcript')).toBe('Keep')
     expect(pressedAction('Outline')).toBe('Regenerate')
     expect(pressedAction('Chapter 1: Intro')).toBe('Keep')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-alt')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-provider', 'prov-2')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
     expect(screen.getByRole('button', { name: 'Continue regeneration' })).not.toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue regeneration' }))
@@ -1359,8 +1556,8 @@ describe('NoteRegeneratePage', () => {
     expect(pressedAction('Recording transcript')).toBe('Keep')
     expect(pressedAction('Outline')).toBe('Keep')
     expect(pressedAction('Chapter 1: Intro')).toBe('Regenerate')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-alt')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-provider', 'prov-2')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
   })
 
   it('waits for a manual replacement when the unfinished plan names a removed endpoint', async () => {
@@ -1369,7 +1566,7 @@ describe('NoteRegeneratePage', () => {
     )
     renderPage()
     const submit = await screen.findByRole('button', { name: 'Continue regeneration' })
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-provider', 'removed')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'removed')
     expect(submit).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'note_generation model' }))
     expect(submit).toBeEnabled()
@@ -1395,7 +1592,6 @@ describe('NoteRegeneratePage', () => {
 
     const submit = await screen.findByRole('button', { name: 'Continue regeneration' })
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(selectorProps.current?.keepSelection).toBe(true)
     fireEvent.click(within(actionGroup('Outline')).getByText('Regenerate'))
     fireEvent.click(submit)
     expect(regenerateNoteStepsStream.mock.calls[0][1]).toMatchObject({ model: 'gone-model', provider: 'gone-prov' })
@@ -1408,8 +1604,8 @@ describe('NoteRegeneratePage', () => {
     expect(submit).toBeEnabled()
 
     fireEvent.click(screen.getByRole('button', { name: 'note_generation model' }))
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-alt')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-provider', 'prov-2')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
     expect(screen.getByRole('button', { name: 'Continue regeneration' })).not.toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue regeneration' }))
@@ -1424,6 +1620,7 @@ describe('NoteRegeneratePage', () => {
   it.each(['slide_parsing', 'lecture_parsing'])('reselects only the rejected %s source in the plan', async (purpose) => {
     const catalog = makeCatalog()
     catalog.steps[0].model_purpose = purpose
+    catalog.steps[0].provider = 'parse'
     getAllTasks.mockResolvedValue({ tasks: [run, slides] })
     getTaskCalls.mockResolvedValue({ calls: [{ ...slideCall, endpoint: 'studio' }] })
     getRegenerateCatalog.mockResolvedValue(catalog)
@@ -1433,12 +1630,13 @@ describe('NoteRegeneratePage', () => {
     }))
     renderPage()
     const submit = await screen.findByRole('button', { name: 'Start regeneration' })
-    expect(screen.queryByRole('button', { name: purpose + ' model' })).toBeNull()
+    const row = stepRow('Lecture slides')
+    expect(within(row).getByTestId('model-selector')).toHaveAttribute('data-provider', 'parse')
+    expect(within(row).getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-4o-mini')
     fireEvent.click(submit)
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'gpt-4o-mini was removed from the selected models of Endpoint parse. Please choose another model.',
     )
-    const row = stepRow('Lecture slides')
     expect(within(row).getByTestId('model-selector')).toHaveAttribute('data-provider', 'parse')
     fireEvent.click(within(row).getByRole('button', { name: purpose + ' model' }))
     fireEvent.click(submit)
@@ -1499,11 +1697,10 @@ describe('NoteRegeneratePage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
     fireEvent.click(within(actionGroup('Outline')).getByRole('button', { name: 'Regenerate' }))
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-6-luna')
-    expect(selectorProps.current?.keepSelection).toBe(false)
-    act(() => selectorProps.current?.onModelSelectAuto?.('gpt-alt', 'prov-2'))
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-6-luna')
+    act(() => selectorProps.current?.onModelSelect('gpt-alt', 'prov-2'))
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
   })
 
   it('shows the reused-chapter detail next to the step status', async () => {
@@ -1613,8 +1810,8 @@ describe('NoteRegeneratePage', () => {
     expect(pressedAction('Recording transcript')).toBe('Keep')
     expect(pressedAction('Outline')).toBe('Regenerate')
     expect(pressedAction('Chapter 1: Intro')).toBe('Keep')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-model', 'gpt-alt')
-    expect(screen.getByTestId('model-selector')).toHaveAttribute('data-provider', 'prov-2')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
   })
 
   it('uses the current language for progress and the full error when the language changes mid-run', async () => {

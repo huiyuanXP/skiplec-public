@@ -23,6 +23,9 @@ from app.document_parsing.execution import (
 )
 from app.document_parsing.helpers import (
     format_task_response,
+    resolve_note_generation_selection,
+    saved_note_chapter,
+    saved_note_mode,
     validate_user_model_access,
 )
 from app.document_parsing.job_operations import JobCancellation, JobView
@@ -41,7 +44,6 @@ from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
 from app.gateway.capabilities import Capability
 from app.kernel.operations import OperationCaller, execute_operation
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.note_generation.chaptered.pipeline import resolve_generation_mode
 from app.notes import trash
 from app.notes.trash_store import get_trash_store
 from app.shared.logger import get_logger
@@ -179,7 +181,7 @@ def _retry_claim_failure(task_id: str) -> JSONResponse:
 @router.post("/task/{task_id}/retry")
 def retry_task(
     task_id: str,
-    model: str = Form(...),
+    model: str = Form(""),
     provider: str = Form(""),
     current_user: CurrentUser = Depends(get_current_user),
 ):
@@ -214,14 +216,30 @@ def retry_task(
     if purpose is None:
         raise HTTPException(status_code=400, detail=f"Retry not supported for task type: {task.type.value}")
     recording_spec = RecordingSpec.from_task_result(task.result) if task.type == TaskType.RECORDING else None
+    if not (recording_spec is not None and not recording_spec.screenshot_enabled) and not model.strip():
+        raise HTTPException(status_code=422, detail="Choose a model before retrying this task.")
+    # Extract workflow info (used for both stopping the old run and retry dispatch)
+    workflow = task.result.get("workflow") if isinstance(task.result, dict) else None
+    existing_result = task.result if isinstance(task.result, dict) else {}
+    task_folder = (workflow.get("task_folder") if workflow else None) or task.short_id
+    note_mode: str | None = None
+    note_chapter_model = ""
+    note_chapter_provider = ""
     if task.type == TaskType.NOTE_GENERATION:
-        needs = (
-            Capability.TOOLS if resolve_generation_mode() == "chaptered" else Capability.CHAT
+        saved_mode = saved_note_mode(existing_result)
+        chapter_model, chapter_provider = saved_note_chapter(existing_result)
+        selection = resolve_note_generation_selection(
+            current_user,
+            provider,
+            model,
+            saved_mode,
+            chapter_model,
+            chapter_provider,
         )
-        provider = resolve_endpoint_for_dispatch(
-            current_user.clerk_user_id, provider, model, needs=needs
-        )
-        validate_user_model_access(current_user.effective_role, model, purpose, provider)
+        provider = selection.provider
+        note_mode = selection.mode
+        note_chapter_model = selection.chapter_model
+        note_chapter_provider = selection.chapter_provider
     elif recording_spec is not None and not recording_spec.screenshot_enabled:
         # A transcript-only recording retry runs no LLM work.
         provider = resolve_endpoint_for_dispatch(current_user.clerk_user_id, provider, None)
@@ -231,10 +249,6 @@ def retry_task(
         )
         validate_user_model_access(current_user.effective_role, model, purpose, provider)
 
-    # Extract workflow info (used for both stopping the old run and retry dispatch)
-    workflow = task.result.get("workflow") if isinstance(task.result, dict) else None
-    task_folder = (workflow.get("task_folder") if workflow else None) or task.short_id
-
     # Get original inputs from task result
     inputs = task.result.get("inputs") if isinstance(task.result, dict) else None
 
@@ -242,7 +256,6 @@ def retry_task(
 
     # Preserve storage, inputs, and workflow info so checkpoint detection and
     # auto-trigger of note generation work correctly on retry
-    existing_result = task.result if isinstance(task.result, dict) else {}
     preserved_result = {}
     if "storage" in existing_result:
         preserved_result["storage"] = existing_result["storage"]
@@ -253,6 +266,28 @@ def retry_task(
     retry_workflow["provider"] = provider
     if task.type == TaskType.NOTE_GENERATION:
         retry_workflow["note_model"] = model
+        retry_workflow["note_provider"] = provider
+        retry_workflow["mode"] = note_mode or ""
+        if note_chapter_model:
+            retry_workflow["chapter_model"] = note_chapter_model
+            retry_workflow["chapter_provider"] = note_chapter_provider
+        else:
+            retry_workflow.pop("chapter_model", None)
+            retry_workflow.pop("chapter_provider", None)
+        preserved_result["note_selection"] = {
+            "model": model,
+            "provider": provider,
+            "mode": note_mode or "",
+        }
+        if note_chapter_model:
+            preserved_result["chapter_selection"] = {
+                "model": note_chapter_model,
+                "provider": note_chapter_provider,
+            }
+        else:
+            preserved_result["chapter_selection"] = None
+            if existing_result.get("outline_review"):
+                preserved_result["outline_review"] = None
     preserved_result["workflow"] = retry_workflow
 
     slides_file_keys: list[str] = []
@@ -359,6 +394,9 @@ def retry_task(
                 language=(workflow or {}).get("language", "中文"),
                 note_task_id=task_id,
                 provider=provider,
+                mode=note_mode,
+                chapter_model=note_chapter_model,
+                chapter_provider=note_chapter_provider,
             )
             message = f"Note generation retry started with model {model}"
     except Exception as exc:

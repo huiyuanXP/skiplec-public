@@ -21,9 +21,9 @@ import { ChatFeedbackRating, ChatMessage } from '../../types'
 import type { NoteWriteback } from '../../types/noteWriteback'
 import { QuotedContextPopup, type QuotedContext } from '../QuotedContextPopup'
 import { useToken } from '../../contexts/TokenContext'
-import { endpointIssue } from '../../lib/endpointState'
-import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { useMissingDefaults } from '../../hooks/usePurposeModelSelection'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { useMissingDefaults, type PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
+import { blockNotice, findModel, modelBlock } from '../../lib/modelCatalog'
 import { DefaultModelNotice } from '../DefaultModelNotice'
 import {
   generateTitle,
@@ -38,6 +38,7 @@ import { SuggestedQuestions } from './SuggestedQuestions'
 import { settingsSectionUrl } from '@/pages/Settings/settingsRouting'
 import { UserModelSelector } from '../UserModelSelector'
 import { ComposerShell } from '../Composer/ComposerShell'
+import { ThinkingSelector } from '../ThinkingSelector'
 import { AgentStepTrail } from './AgentStepTrail'
 import { MessageBubble } from './MessageBubble'
 import { BranchNavigator, type BranchNavigation } from './BranchNavigator'
@@ -66,7 +67,12 @@ import {
 import { downloadMarkdownFile } from './downloadMarkdown'
 import { warmAgent } from '../../services/agentTurns'
 import { useChatTurn } from './useChatTurn'
-import { useChatSessions, type SessionExtras, type Submission } from './useChatSessions'
+import {
+  useChatSessions,
+  type RestoredModelSelection,
+  type SessionExtras,
+  type Submission,
+} from './useChatSessions'
 import {
   buildChatTree,
   normalizeChatTree,
@@ -87,8 +93,6 @@ import {
   unmarkTurnSubmitting,
   useUnsentInbox,
 } from './useUnsentInbox'
-
-type EndpointId = string
 
 export interface SavedChatNote {
   taskId: string
@@ -123,10 +127,8 @@ export interface ChatInterfaceProps {
   onConfirmQuotedContext?: () => void
   /** Immediately attach the selected context, bypassing the legacy confirmation popup */
   autoConfirmQuotedContext?: boolean
-  /** Currently selected model ID */
-  selectedModelId: string
-  /** An empty model ID restores the user's default for Chat. */
-  onModelSelect: (modelId: string) => void
+  /** The Chat model, source and thinking effort; `select('', '')` returns to the purpose default. */
+  selection: PurposeModelSelection
   /** Note ID to associate chat sessions with */
   noteId?: string | null
   /** The page this panel belongs to; it keys what the reader types before a document is open. */
@@ -138,8 +140,6 @@ export interface ChatInterfaceProps {
   openSession?: { sessionId: string; nonce: number } | null
   /** Server-validated resource boundary available to the current-document Agent tool */
   resourceScope?: ChatResourceScope
-  /** Endpoint of the selected model. */
-  provider?: EndpointId
   /** Present while an editable note is open: lets answers be inserted into it and rewrites be applied as edits */
   noteWriteback?: NoteWriteback
   /** Called after Save as note succeeds so the page can refresh its note list. */
@@ -211,15 +211,13 @@ export function ChatInterface({
   onClearQuotedContext,
   onConfirmQuotedContext,
   autoConfirmQuotedContext = false,
-  selectedModelId,
-  onModelSelect,
+  selection,
   noteId,
   surface = 'note',
   opening = null,
   documentMarkdown,
   openSession,
   resourceScope,
-  provider,
   noteWriteback,
   onNoteSaved,
   onOpenNote,
@@ -227,10 +225,9 @@ export function ChatInterface({
   const { t } = useTranslation()
   const { navigate } = useWorkspaceNavigation()
   const { refreshBalance } = useToken()
-  const endpointConfig = useOptionalEndpointConfig()
-  const { chatModels, configStatus } = endpointConfig ?? {}
+  const catalog = useModelCatalog()
+  const { model: selectedModelId, provider, thinking: selectedThinking, select: selectModel } = selection
   const defaultModelLoading = useMissingDefaults() === 'loading' && !selectedModelId
-  const requestProvider = provider || chatModels?.find((model) => model.id === selectedModelId)?.endpoint_id || undefined
 
   const [loadingBlockedSend, setLoadingBlockedSend] = useState(false)
   const [sourceScope, setSourceScope] = useState<ChatSourceScope>({ note_ids: [], course_ids: [] })
@@ -330,8 +327,11 @@ export function ChatInterface({
   }, [])
 
   const restoreModel = useCallback(
-    (modelId: string | null) => onModelSelect(modelId ?? ''),
-    [onModelSelect],
+    (restored: RestoredModelSelection | null) => {
+      if (restored?.model) selectModel(restored.model, restored.provider, restored.thinking)
+      else selectModel('', '')
+    },
+    [selectModel],
   )
 
   // Opening a conversation or starting a draft restores its source tags and instruction override.
@@ -442,7 +442,7 @@ export function ChatInterface({
     onRestoreModel: restoreModel,
     onRestoreSessionExtras: restoreSessionExtras,
   })
-  const loadingForSend = history.loading || defaultModelLoading
+  const loadingForSend = history.loading || defaultModelLoading || catalog.status === 'loading'
   useEffect(() => {
     if (!loadingForSend) setLoadingBlockedSend(false)
   }, [loadingForSend])
@@ -619,12 +619,28 @@ export function ChatInterface({
     }
   }, [activeChatRef, slot, history.activeSessionId, history.loading, boundNoteId, allMessages, composer.editing])
 
-  const handleModelSelect = useCallback(
-    (modelId: string) => {
-      onModelSelect(modelId)
-      saveModel(modelId)
+  const applySelection = useCallback(
+    (modelId: string, nextProvider: string, thinking: string) => {
+      selectModel(modelId, nextProvider, thinking)
+      saveModel(modelId, nextProvider, thinking)
     },
-    [onModelSelect, saveModel],
+    [saveModel, selectModel],
+  )
+
+  const handleModelSelect = useCallback(
+    (modelId: string, nextProvider: string) => {
+      const options = findModel(catalog.sources, nextProvider, modelId)?.thinking_options ?? []
+      const thinking = options.some((option) => option.id === selectedThinking) ? selectedThinking : ''
+      applySelection(modelId, nextProvider, thinking)
+    },
+    [applySelection, catalog.sources, selectedThinking],
+  )
+
+  const handleThinkingChange = useCallback(
+    (thinking: string) => {
+      applySelection(selectedModelId, provider, thinking)
+    },
+    [applySelection, provider, selectedModelId],
   )
 
   const handleSourceScopeChange = useCallback(
@@ -668,8 +684,17 @@ export function ChatInterface({
     if (activeChatRef.current === chat) setConversationInstruction(null)
   }, [activeChatRef, saveExtras])
 
-  const endpointReady = !endpointIssue(endpointConfig, requestProvider) && (configStatus !== 'ready' || !!requestProvider)
-  const canSend = Boolean(selectedModelId) && endpointReady && !isSending && !history.loading && !composer.uploading
+  const modelBlockReason =
+    catalog.status === 'ready' && selectedModelId
+      ? modelBlock(catalog.sources, 'chat', provider, selectedModelId)
+      : null
+  const canSend =
+    Boolean(selectedModelId) &&
+    catalog.status === 'ready' &&
+    !modelBlockReason &&
+    !isSending &&
+    !history.loading &&
+    !composer.uploading
 
   // Clear confirmed context
   const handleClearConfirmedContext = useCallback(() => {
@@ -777,7 +802,8 @@ export function ChatInterface({
     const request: SessionTurnRequest = {
       turnId: randomUuid(),
       model: selectedModelId,
-      provider: requestProvider,
+      provider: provider || undefined,
+      ...(selectedThinking ? { thinking: selectedThinking } : {}),
       rewriteOf: requestRewriteOf,
       ...buildChatRequestRouting({
         sourceScope: extras.resourceScope,
@@ -1282,6 +1308,31 @@ export function ChatInterface({
 
         <DefaultModelNotice model={selectedModelId} />
 
+        {catalog.status === 'failed' && (
+          <p
+            role="alert"
+            className="mb-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive ring-1 ring-inset ring-destructive/20"
+          >
+            {explainError(catalog.error || t('Failed to load models'), t)}
+            <button
+              type="button"
+              onClick={() => void catalog.refresh()}
+              className={cn(controlChip, 'ml-2 align-middle')}
+            >
+              {t('Retry')}
+            </button>
+          </p>
+        )}
+
+        {modelBlockReason && (
+          <p
+            role="alert"
+            className="mb-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive ring-1 ring-inset ring-destructive/20"
+          >
+            {blockNotice(modelBlockReason, t)}
+          </p>
+        )}
+
         {opening?.failed && documentPending && (
           <p
             role="alert"
@@ -1418,10 +1469,19 @@ export function ChatInterface({
             <UserModelSelector
               purpose="chat"
               selectedModel={selectedModelId}
-              selectedProvider={requestProvider}
-              keepSelection={Boolean(selectedModelId)}
+              selectedProvider={provider}
+              selectedThinking={selectedThinking}
               onModelSelect={handleModelSelect}
               variant="composer"
+            />
+          }
+          effort={
+            <ThinkingSelector
+              model={selectedModelId}
+              provider={provider}
+              value={selectedThinking}
+              onChange={handleThinkingChange}
+              disabled={history.loading}
             />
           }
           sources={

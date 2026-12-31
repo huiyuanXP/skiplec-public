@@ -1,4 +1,5 @@
 import type { Element, ElementContent, Root, RootContent } from 'hast'
+import rehypeRaw from 'rehype-raw'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
@@ -7,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import type { MineruLayoutBlock } from '../services/api/types'
 import {
   prepareMineruSourceBlocks,
+  rehypeMineruLiteralTags,
   rehypeMineruSourceBlocks,
   shiftMineruSourceLineRanges,
   type MineruSourceLineRange,
@@ -359,6 +361,70 @@ describe('rehypeMineruSourceBlocks', () => {
     expect(second.tagName).toBe('div')
     expect(runId(second)).toBe('p0-b1')
     expect(elements(second.children).map((child) => child.tagName)).toEqual(['ul'])
+  })
+})
+
+describe('rehypeMineruLiteralTags', () => {
+  function renderPaper(markdown: string, lineRanges: MineruSourceLineRange[] = []): Root {
+    const processor = unified()
+      .use(remarkParse)
+      .use(remarkMath)
+      .use(remarkRehype, { allowDangerousHtml: true })
+      .use(rehypeMineruLiteralTags)
+      .use(rehypeMineruSourceBlocks, lineRanges)
+      .use(rehypeRaw)
+    return processor.runSync(processor.parse(markdown)) as Root
+  }
+
+  it('shows non-typesetting tags as text and keeps typesetting tags as HTML', () => {
+    const text = 'Use List<T> and Map<K, V> with x<sup>2</sup>'
+    const plain = 'Use List<T> values'
+    const blocks = [block('p0-b0', 0, text), block('p0-b1', 0, plain)]
+    const { markdown, lineRanges } = prepareMineruSourceBlocks(sourcePage(1, [text, plain]), blocks)
+    const tree = renderPaper(markdown, lineRanges)
+    const [wrapper, directParagraph] = elements(tree.children)
+
+    expect(wrapper.tagName).toBe('div')
+    expect(runId(wrapper)).toBe('p0-b0')
+    const paragraph = elements(wrapper.children).find((child) => child.tagName === 'p')!
+    const supers = paragraph.children.filter(
+      (child): child is Element => child.type === 'element' && child.tagName === 'sup',
+    )
+    expect(supers).toHaveLength(1)
+    expect(supers[0].children.map((child) => (child.type === 'text' ? child.value : '')).join('')).toBe('2')
+    const textContent = paragraph.children
+      .map((child) => {
+        if (child.type === 'text') return child.value
+        if (child.type !== 'element') return ''
+        return child.children.map((grandchild) => (grandchild.type === 'text' ? grandchild.value : '')).join('')
+      })
+      .join('')
+    expect(textContent).toBe('Use List<T> and Map<K, V> with x2')
+    expect(directParagraph.tagName).toBe('p')
+    expect(blockId(directParagraph)).toBe('p0-b1')
+    expect(directParagraph.children.map((child) => (child.type === 'text' ? child.value : '')).join('')).toBe(
+      'Use List<T> values',
+    )
+  })
+
+  it('keeps table HTML and splits a mixed block raw node into text and typesetting tags', () => {
+    const tree = renderPaper('<table><tr><td>98</td></tr></table>\n\n<div>Use <T> and <b>bold</b></div>')
+    const [table, paragraph] = elements(tree.children)
+
+    expect(table.tagName).toBe('table')
+    expect(paragraph.tagName).toBe('p')
+    const bold = paragraph.children.find(
+      (child): child is Element => child.type === 'element' && child.tagName === 'b',
+    )
+    expect(bold?.children.map((child) => (child.type === 'text' ? child.value : '')).join('')).toBe('bold')
+    const paragraphText = paragraph.children
+      .map((child) => {
+        if (child.type === 'text') return child.value
+        if (child.type !== 'element') return ''
+        return child.children.map((grandchild) => (grandchild.type === 'text' ? grandchild.value : '')).join('')
+      })
+      .join('')
+    expect(paragraphText).toBe('<div>Use <T> and bold</div>')
   })
 })
 

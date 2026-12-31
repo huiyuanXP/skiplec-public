@@ -191,6 +191,51 @@ class TestRecordingParsing:
 
                 assert response.status_code == 200, response.json()
 
+    def test_parse_recording_transcript_only_omits_the_parsing_model(self, authenticated_client, test_data_dir):
+        audio_file = test_data_dir / "transcript-only.mp3"
+        audio_file.write_bytes(b"fake audio content")
+
+        with (
+            patch("app.document_parsing.upload_routes.dispatch_recording_task") as dispatch,
+            patch("app.shared.file_saver.S3Service") as mock_s3,
+            open(audio_file, "rb") as f,
+        ):
+            mock_s3.return_value.upload_file.return_value = True
+            response = authenticated_client.post(
+                "/api/file_parser/recording",
+                files={"file": ("transcript-only.mp3", f, "audio/mpeg")},
+                data={
+                    "selected_sources": "transcript",
+                    "note_model": "gpt-6-luna",
+                    "note_provider": "builtin",
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        assert dispatch.call_args.kwargs["model"] == ""
+        assert dispatch.call_args.kwargs["provider"] == "builtin"
+        assert dispatch.call_args.kwargs["spec"].sources == ("transcript",)
+
+    def test_parse_recording_screenshots_require_a_model(self, authenticated_client, test_data_dir):
+        video_file = test_data_dir / "screenshots-only.mp4"
+        video_file.write_bytes(b"fake video content")
+
+        with (
+            patch("app.document_parsing.upload_routes.task_manager") as manager,
+            patch("app.document_parsing.upload_routes.dispatch_recording_task") as dispatch,
+            open(video_file, "rb") as f,
+        ):
+            response = authenticated_client.post(
+                "/api/file_parser/recording",
+                files={"file": ("screenshots-only.mp4", f, "video/mp4")},
+                data={"selected_sources": "screenshot"},
+            )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Choose a model for recording screenshots."
+        manager.create_task.assert_not_called()
+        dispatch.assert_not_called()
+
     def test_parse_recording_with_both_sources(self, authenticated_client, test_data_dir):
         """Test recording parsing with transcript and screenshot sources selected."""
         video_content = b"fake video content"
@@ -1139,14 +1184,31 @@ class TestNoteProviderSelection:
     """Uploads save the chosen note Endpoint and note streams record the selection."""
 
     @staticmethod
-    def _upload(client, endpoint, *, provider="builtin", note_model="gpt-4o-mini", note_provider="builtin"):
+    def _upload(
+        client,
+        endpoint,
+        *,
+        provider="builtin",
+        note_model="gpt-4o-mini",
+        note_provider="builtin",
+        mode=None,
+        chapter_model=None,
+        chapter_provider=None,
+        recording_sources="transcript",
+    ):
         data = {"model": "gpt-6-luna", "provider": provider}
         if endpoint == "recording":
-            data["selected_sources"] = "transcript"
+            data["selected_sources"] = recording_sources
         if note_model is not None:
             data["note_model"] = note_model
         if note_provider is not None:
             data["note_provider"] = note_provider
+        if mode is not None:
+            data["mode"] = mode
+        if chapter_model is not None:
+            data["chapter_model"] = chapter_model
+        if chapter_provider is not None:
+            data["chapter_provider"] = chapter_provider
         files = (
             [("files", ("slides.pdf", b"%PDF-1.4", "application/pdf"))]
             if endpoint == "slides"
@@ -1228,12 +1290,8 @@ class TestNoteProviderSelection:
         manager.create_task.assert_not_called()
         save.assert_not_called()
 
-    @pytest.mark.parametrize("endpoint", ["slides", "recording"])
-    @pytest.mark.usefixtures("self_hosted_edition")
-    def test_upload_rejects_agent_note_model_with_note_generation_guidance(
-        self, authenticated_client, endpoint, monkeypatch
-    ):
-        from app.document_parsing import upload_routes
+    @staticmethod
+    def _agent_provider(monkeypatch):
         from app.llm import agent_provider_registry
         from app.llm.agent_provider_registry import AgentProvider, CatalogModel, ProviderCapabilities
 
@@ -1256,7 +1314,26 @@ class TestNoteProviderSelection:
             "get_agent_provider",
             lambda clerk, pid: claude if pid == "claude" else None,
         )
-        monkeypatch.setattr(upload_routes, "resolve_generation_mode", lambda *args: "chaptered")
+
+    @staticmethod
+    def _workflow(manager):
+        workflows = [
+            call.kwargs["result"]["workflow"]
+            for call in manager.update_task_status.call_args_list
+            if isinstance(call.kwargs.get("result"), dict) and "workflow" in call.kwargs["result"]
+        ]
+        assert workflows
+        return workflows[-1]
+
+    @pytest.mark.parametrize("endpoint", ["slides", "recording"])
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_external_agent_single_upload_succeeds_under_chaptered_default(
+        self, authenticated_client, endpoint, monkeypatch
+    ):
+        from app.core.config import settings
+
+        self._agent_provider(monkeypatch)
+        monkeypatch.setattr(settings, "NOTE_GENERATION_MODE", "chaptered")
 
         response, manager, save = self._upload(
             authenticated_client,
@@ -1264,17 +1341,57 @@ class TestNoteProviderSelection:
             provider="agent:claude",
             note_model="gpt-6-luna",
             note_provider="agent:claude",
+            mode="single",
+            recording_sources="screenshot",
         )
 
-        assert response.status_code == 422, response.text
-        message = (
-            "Claude Code runs one-shot tasks in Skiplec, and writing a note by chapters needs "
-            "Skiplec's tool loop. Start the new note again and choose a Pi model as the "
-            "note generation model."
+        assert response.status_code == 200, response.text
+        workflow = self._workflow(manager)
+        assert workflow["note_model"] == "gpt-6-luna"
+        assert workflow["note_provider"] == "agent:claude"
+        assert workflow["mode"] == "single"
+        assert "chapter_model" not in workflow and "chapter_provider" not in workflow
+        manager.create_task.assert_called_once()
+        save.assert_called_once()
+
+    @pytest.mark.parametrize("endpoint", ["slides", "recording"])
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_external_agent_upload_without_mode_is_single(self, authenticated_client, endpoint, monkeypatch):
+        from app.core.config import settings
+
+        self._agent_provider(monkeypatch)
+        monkeypatch.setattr(settings, "NOTE_GENERATION_MODE", "chaptered")
+
+        response, manager, _save = self._upload(
+            authenticated_client,
+            endpoint,
+            provider="agent:claude",
+            note_model="gpt-6-luna",
+            note_provider="agent:claude",
+            recording_sources="screenshot",
         )
-        body = response.json()
-        assert body["error"] == {"code": "capability_unsupported", "message": message}
-        assert body["detail"] == message
+
+        assert response.status_code == 200, response.text
+        assert self._workflow(manager)["mode"] == "single"
+
+    @pytest.mark.parametrize("endpoint", ["slides", "recording"])
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_external_agent_chaptered_upload_without_chapter_model_is_rejected_before_storage(
+        self, authenticated_client, endpoint, monkeypatch
+    ):
+        self._agent_provider(monkeypatch)
+
+        response, manager, save = self._upload(
+            authenticated_client,
+            endpoint,
+            provider="agent:claude",
+            note_model="gpt-6-luna",
+            note_provider="agent:claude",
+            mode="chaptered",
+        )
+
+        assert response.status_code == 400, response.text
+        assert "chapter_model" in response.json()["detail"]
         manager.create_task.assert_not_called()
         save.assert_not_called()
 
@@ -1314,11 +1431,12 @@ class TestNoteProviderSelection:
                 kwargs["mode"] = "single"
             getattr(note_routes, route_name)(**kwargs)
         assert manager.create_task.call_args.kwargs["result"] == {"note_base_version": 3}
+        selection = {"model": "gpt-6-luna", "provider": "builtin", "mode": "single"}
         manager.update_task_status.assert_called_once_with(
             "note-task",
             note_routes.TaskStatus.PROCESSING,
             progress=5,
-            result={"note_selection": {"model": "gpt-6-luna", "provider": "builtin"}},
+            result={"note_selection": selection},
         )
         assert sse.call_args.kwargs["base_version"] == 3
 
@@ -1355,7 +1473,10 @@ class TestNoteProviderSelection:
             patch.object(note_routes, "paper_document_ids", return_value=set()),
             patch.object(note_routes, "note_base_version", return_value=3),
             patch.object(note_routes, "generate_chaptered_note_stream_sse", return_value=iter(())) as sse,
-            patch.object(note_routes, "_resolve_chapter_target", return_value=("pi-model", "chapter-endpoint")),
+            patch(
+                "app.document_parsing.helpers.resolve_chapter_target",
+                return_value=("pi-model", "chapter-endpoint"),
+            ),
             patch.object(note_routes, "_require_chapter_endpoint"),
         ):
             note_routes.generate_note_stream(
@@ -1376,6 +1497,13 @@ class TestNoteProviderSelection:
             "note-task",
             note_routes.TaskStatus.PROCESSING,
             progress=5,
-            result={"note_selection": {"model": "gpt-6-luna", "provider": "agent:claude"}},
+            result={
+                "note_selection": {
+                    "model": "gpt-6-luna",
+                    "provider": "agent:claude",
+                    "mode": "chaptered",
+                },
+                "chapter_selection": {"model": "pi-model", "provider": "chapter-endpoint"},
+            },
         )
         assert sse.call_args.kwargs["base_version"] == 3

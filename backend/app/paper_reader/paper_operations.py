@@ -181,6 +181,15 @@ def _translation_inputs(
     return [PaperReaderTranslationBlockRequest(id=key, text=sources[key]) for key in request.block_ids], lineage
 
 
+def _translation_failure(exc: TranslationError) -> ops.OperationError:
+    detail: Any = (
+        {"code": "upstream_rejected", "kind": exc.rejection, "message": str(exc)}
+        if exc.rejection
+        else str(exc)
+    )
+    return ops.OperationError("failed", 502, detail, details={"paid": True} if exc.paid else None)
+
+
 @ops.operation(
     "paper.translate_blocks",
     description=(
@@ -249,9 +258,7 @@ def translate_blocks(request: PaperTranslateBlocks, call: ops.OperationCall) -> 
                 "failed", 502, {"code": "translation_rejected", "message": str(exc)}
             ) from exc
         except TranslationError as exc:
-            raise ops.OperationError(
-                "failed", 502, str(exc), details={"paid": True} if exc.paid else None
-            ) from exc
+            raise _translation_failure(exc) from exc
         return PaperReaderTranslationResponse(
             task_id=task_id,
             file_name=file_name,
@@ -279,9 +286,7 @@ def translate_blocks(request: PaperTranslateBlocks, call: ops.OperationCall) -> 
     except TranslationNotFoundError as exc:
         raise ops.not_found(str(exc)) from exc
     except TranslationError as exc:
-        raise ops.OperationError(
-            "failed", 502, str(exc), details={"paid": True} if exc.paid else None
-        ) from exc
+        raise _translation_failure(exc) from exc
     return PaperReaderTranslationResponse(
         task_id=task_id,
         file_name=file_name,

@@ -343,6 +343,7 @@ function fontsApi(api, { note, others, legacy, proposals }) {
     id: 'fonts-chat',
     title: CHAT_TITLE,
     model: 'smoke-model',
+    provider: 'smoke',
     note_id: note.taskId,
     date: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',

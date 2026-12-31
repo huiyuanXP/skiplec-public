@@ -8,7 +8,11 @@ import uuid
 import boto3
 
 from app.core.config import settings
-from app.document_parsing.helpers import get_username_by_clerk_id
+from app.document_parsing.helpers import (
+    get_username_by_clerk_id,
+    saved_note_chapter,
+    saved_note_mode,
+)
 from app.document_parsing.task_service import Task, TaskStatus, hold_run, task_manager
 from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
 from app.kernel.artifacts import OpContext, current_write_context
@@ -368,6 +372,9 @@ def dispatch_note_generation(
     language: str,
     note_task_id: str,
     provider: str,
+    mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
 ) -> None:
     note_backend = _note_execution_backend()
     if note_backend == "ecs_oneoff":
@@ -392,6 +399,9 @@ def dispatch_note_generation(
             "language": language,
             "note_task_id": note_task_id,
             "provider": provider,
+            "mode": mode,
+            "chapter_model": chapter_model,
+            "chapter_provider": chapter_provider,
         },
     )
 
@@ -517,10 +527,15 @@ def dispatch_combined_workflow(
     note_model: str | None,
     slides_spec: SlidesSpec,
     recording_spec: RecordingSpec,
+    note_provider: str | None = None,
+    mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
 ) -> None:
     effective_slides_model = slides_model or model
     effective_recording_model = recording_model or model
     effective_note_model = note_model or model
+    effective_note_provider = note_provider or provider
 
     if _parse_execution_backend() in ("ecs_oneoff", "lambda"):
         dispatch_slides_task(
@@ -564,9 +579,13 @@ def dispatch_combined_workflow(
             "language": language,
             "task_folder": task_folder,
             "provider": provider,
+            "note_provider": effective_note_provider,
             "slides_model": effective_slides_model,
             "recording_model": effective_recording_model,
             "note_model": effective_note_model,
+            "mode": mode,
+            "chapter_model": chapter_model,
+            "chapter_provider": chapter_provider,
             "slides_spec": slides_spec.to_dict(),
             "recording_spec": recording_spec.to_dict(),
         },
@@ -639,6 +658,13 @@ def reconcile_workflow_after_prerequisite_change(task_id: str) -> None:
         current_step="queued_for_note_generation",
     ):
         return
+    note_result = note_task.result if isinstance(note_task.result, dict) else {}
+    saved_chapter_model, saved_chapter_provider = saved_note_chapter(note_result)
+    if not saved_chapter_model:
+        saved_chapter_model = (workflow.get("chapter_model") or "").strip()
+        saved_chapter_provider = (workflow.get("chapter_provider") or "").strip()
+    note_mode = saved_note_mode(note_result) or saved_note_mode({"workflow": workflow})
+    note_provider = workflow.get("note_provider") or workflow.get("provider", "")
     try:
         dispatch_note_generation(
             slides_task_id=slides_task_id,
@@ -648,7 +674,10 @@ def reconcile_workflow_after_prerequisite_change(task_id: str) -> None:
             username=username,
             language=workflow.get("language", "中文"),
             note_task_id=note_task.id,
-            provider=workflow.get("provider", ""),
+            provider=note_provider,
+            mode=note_mode,
+            chapter_model=saved_chapter_model,
+            chapter_provider=saved_chapter_provider,
         )
     except Exception as exc:
         task_manager.update_task_status(

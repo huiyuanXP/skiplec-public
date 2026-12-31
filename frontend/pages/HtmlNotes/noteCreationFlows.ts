@@ -2,19 +2,33 @@ import { apiService, type TaskResponse } from '../../services/api'
 import type { ResolveModelRejection } from '../../services/api/documentParsingApi'
 import type { GenerationModelSelection } from '../../services/api/types'
 import { ApiError } from '../../services/api/client'
-import { type NoteCreationOptions as DialogOptions, NoteFile, GeneratingNote, StageStatus, FileUploadState } from '../../types'
+import {
+  type NoteCreationOptions as DialogOptions,
+  NoteFile,
+  GeneratingNote,
+  StageStatus,
+  FileUploadState,
+  type NoteStreamSelection,
+} from '../../types'
 import { imageRetryGroups, StreamingAccumulator, type RetryStageName } from './types'
 import { watchTaskWithStage, TaskPollerDeps, type WatchTaskResult } from './noteGenerationTaskPoller'
-import { runNoteStreamingForGeneratingNote, StreamingDeps } from './noteGenerationStreaming'
+import {
+  retrySelectionFields,
+  runNoteStreamingForGeneratingNote,
+  savedNoteSelection,
+  switchNoteSelection,
+  withRetrySelection,
+  type StreamingDeps,
+} from './noteGenerationStreaming'
 import { trackNoteCreationStarted } from '../../lib/analytics'
+import { isAgentSource } from '../../lib/endpointState'
 import { captureError } from '../../lib/errors'
 import {
-  uploadSlidesFiles,
-  waitForFileSettlement,
-  resolveFileSettlement,
+  startUploadBatch,
   buildMultiUploadResult,
+  type UploadStage,
 } from './multiFileUpload'
-import { getActiveGenerationFiles, normalizeNoteFile, recordingUsesTranscript } from '../../lib/noteFiles'
+import { getActiveGenerationFiles, normalizeNoteFile, recordingUsesScreenshots, recordingUsesTranscript } from '../../lib/noteFiles'
 import type { GenerationRegistry } from './generationRegistry'
 
 export interface NoteCreationOptions extends DialogOptions {
@@ -23,11 +37,12 @@ export interface NoteCreationOptions extends DialogOptions {
 }
 
 /**
- * Update the fileUploads array on the slides stage of a generating note.
- * Used by multi-file upload to report per-file progress.
+ * Update the fileUploads array on a source stage of a generating note.
+ * Used by upload batches to report per-file progress.
  */
-function _updateSlidesFileUploads(
+function updateFileUploads(
   generatingId: string,
+  stage: UploadStage,
   states: FileUploadState[],
   setGeneratingNotes: React.Dispatch<React.SetStateAction<GeneratingNote[]>>,
 ): void {
@@ -36,7 +51,7 @@ function _updateSlidesFileUploads(
     prev.map((n) => {
       if (n.id !== generatingId) return n
       const stages = n.stages?.map((s) =>
-        s.name === 'slides' ? { ...s, fileUploads: states, progress: Math.round(aggregate) } : s,
+        s.name === stage ? { ...s, fileUploads: states, progress: Math.round(aggregate * 0.95) } : s,
       )
       return { ...n, stages }
     }),
@@ -48,11 +63,9 @@ export interface CreationFlowDeps {
   setGeneratingNotes: React.Dispatch<React.SetStateAction<GeneratingNote[]>>
   setSelectedGeneratingNoteId: React.Dispatch<React.SetStateAction<string | null>>
   clearRetrySelection: (generatingId: string, stage: RetryStageName) => void
-  retryProvider?: string
   generationTasks: GenerationRegistry
   streamingAccumulatorsRef: React.MutableRefObject<Map<string, StreamingAccumulator>>
   flushStreamingContent: (generatingId: string) => void
-  provider: string
   notifySuccess: (title: string, message: string) => void
   notifyError: (title: string, message: string) => void
   t: (key: string, options?: Record<string, unknown>) => string
@@ -73,7 +86,7 @@ function buildPollerDeps(deps: CreationFlowDeps): TaskPollerDeps {
 /**
  * Build StreamingDeps from CreationFlowDeps
  */
-function buildStreamingDeps(deps: CreationFlowDeps): StreamingDeps {
+function buildStreamingDeps(deps: CreationFlowDeps, provider: string): StreamingDeps {
   return {
     setGeneratingNotes: deps.setGeneratingNotes,
     setSelectedGeneratingNoteId: deps.setSelectedGeneratingNoteId,
@@ -83,7 +96,7 @@ function buildStreamingDeps(deps: CreationFlowDeps): StreamingDeps {
     notifySuccess: deps.notifySuccess,
     notifyError: deps.notifyError,
     t: deps.t,
-    provider: deps.provider,
+    provider,
     refreshBalance: deps.refreshBalance,
   }
 }
@@ -116,32 +129,12 @@ async function removeCreatedTask(taskFolder: string, context: string): Promise<v
   }
 }
 
-/** A deleted card also removes the retry/skip prompt, so its settlement wait ends with the card. */
-function waitForFileSettlementOrCancel(generatingId: string, signal: AbortSignal): Promise<FileUploadState[]> {
-  if (signal.aborted) {
-    return Promise.reject(new Error('cancelled'))
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      reject(new Error('cancelled'))
-      resolveFileSettlement(generatingId, [])
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    void waitForFileSettlement(generatingId).then((states) => {
-      signal.removeEventListener('abort', onAbort)
-      resolve(states)
-    })
-  })
-}
-
 /**
  * Handle creating a note from the creation dialog.
  * Supports combined (slides+recording), slides-only, and recording-only flows.
  */
 export async function handleCreateNoteFlow(
   options: NoteCreationOptions,
-  selectedChatModel: string,
-  defaultModel: string,
   setIsDialogOpen: React.Dispatch<React.SetStateAction<boolean>>,
   setSelectedNoteId: React.Dispatch<React.SetStateAction<string | null>>,
   fetchNotes: () => Promise<void>,
@@ -155,7 +148,6 @@ export async function handleCreateNoteFlow(
   const recording = recordingFiles[0]
   const slidesFiles = activeFiles.filter((f) => f.type === 'slides')
   const subtitle = recording && recordingUsesTranscript(recording) ? normalizedFiles.find((f) => f.type === 'subtitle') : undefined
-  const fallbackModel = selectedChatModel || defaultModel
 
   if (recordingFiles.length > 1) {
     notifyError(t('Task failed'), t('Multiple recordings in one note are not supported yet.'))
@@ -167,7 +159,12 @@ export async function handleCreateNoteFlow(
     return
   }
 
-  if (!fallbackModel && !slidesModel && !recordingModel && !noteModel) {
+  const agentNote = isAgentSource(options.noteProvider)
+  const missingModel = !noteModel || !options.noteProvider
+    || (slidesFiles.length > 0 && (!slidesModel || !options.slidesProvider))
+    || (!!recording && recordingUsesScreenshots(recording) && (!recordingModel || !options.recordingProvider))
+    || (agentNote && options.mode === 'chaptered' && (!options.chapterModel || !options.chapterProvider))
+  if (missingModel) {
     notifyError(t('Task failed'), t('Please select a model before generating a note.'))
     return
   }
@@ -179,11 +176,11 @@ export async function handleCreateNoteFlow(
     trackNoteCreationStarted({
       has_slides: slidesFiles.length > 0,
       has_recording: !!recording,
-      model: noteModel || slidesModel || recordingModel || fallbackModel,
+      model: noteModel!,
     })
 
     await runCreationFlow(
-      recording, slidesFiles, subtitle, fallbackModel, options, fetchNotes, setSelectedNoteId, deps,
+      recording, slidesFiles, subtitle, options, fetchNotes, setSelectedNoteId, deps,
     )
 
     await fetchNotes()
@@ -215,7 +212,7 @@ const noopFetchNotes = async (): Promise<void> => undefined
 type ParsingSource = {
   name: Exclude<RetryStageName, 'note'>
   source: NoteFile
-  selection: GenerationModelSelection
+  selection?: GenerationModelSelection
 }
 
 type ModelWait = {
@@ -230,7 +227,7 @@ const creationWaits = new WeakMap<AbortSignal, Map<RetryStageName, ModelWait>>()
 // A retry can start before its sibling has a task ID or the reader has finished choosing the note model.
 type NoteHandoff = {
   taskIds: Partial<Record<RetryStageName, string>>
-  selection?: GenerationModelSelection
+  selection?: NoteStreamSelection
   claimed: boolean
   active: boolean
 }
@@ -243,6 +240,23 @@ function noteHandoff(signal: AbortSignal): NoteHandoff {
     retryNoteHandoffs.set(signal, handoff)
   }
   return handoff
+}
+
+function noteSelectionFromOptions(
+  options: NoteCreationOptions,
+  model: string,
+  provider: string,
+): NoteStreamSelection {
+  if (!isAgentSource(provider)) return { model, provider }
+  const mode = options.mode ?? 'single'
+  if (mode === 'single') return { model, provider, mode }
+  return {
+    model,
+    provider,
+    mode,
+    ...(options.chapterModel ? { chapterModel: options.chapterModel } : {}),
+    ...(options.chapterProvider ? { chapterProvider: options.chapterProvider } : {}),
+  }
 }
 
 type ParsingResult = WatchTaskResult & { active?: boolean }
@@ -275,7 +289,7 @@ function waitForModel(waits: Map<RetryStageName, ModelWait>, stage: RetryStageNa
 function resumeCreation(
   generatingId: string,
   stage: RetryStageName,
-  choice: GenerationModelSelection,
+  choice: NoteStreamSelection,
   deps: CreationFlowDeps,
 ): boolean {
   const waits = creationWaits.get(deps.generationTasks.signalFor(generatingId))
@@ -290,17 +304,20 @@ function resumeCreation(
     const stages = note.stages?.map((s) => s.name === stage ? {
       ...s,
       status: 'pending' as const,
-      selection: stage === 'note' ? s.selection : choice,
+      ...(stage === 'note' || s.selection
+        ? { selection: stage === 'note' ? s.selection : { model: choice.model, provider: choice.provider } }
+        : {}),
       errorMessage: undefined,
     } : s)
     const failed = stages?.find((s) => s.status === 'error')
+    const retryParams = stage === 'note' && note.retryParams
+      ? withRetrySelection(note.retryParams, choice)
+      : note.retryParams
     return {
       ...note, stages,
       status: failed ? 'error' : 'generating',
       errorMessage: failed?.errorMessage,
-      retryParams: stage === 'note' && note.retryParams
-        ? { ...note.retryParams, ...choice, noteModel: choice.model }
-        : note.retryParams,
+      retryParams,
     }
   }))
   deps.clearRetrySelection(generatingId, stage)
@@ -312,14 +329,13 @@ async function runCreationFlow(
   recording: NoteFile | undefined,
   slidesFiles: NoteFile[],
   subtitle: NoteFile | undefined,
-  fallbackModel: string,
   options: NoteCreationOptions,
   fetchNotes: () => Promise<void>,
   setSelectedNoteId: React.Dispatch<React.SetStateAction<string | null>>,
   deps: CreationFlowDeps,
 ): Promise<void> {
-  const { setGeneratingNotes, setSelectedGeneratingNoteId, generationTasks, provider, t } = deps
-  const { language, slidesModel, recordingModel, noteModel } = options
+  const { setGeneratingNotes, setSelectedGeneratingNoteId, generationTasks, t } = deps
+  const { language, slidesModel, recordingModel, noteModel, noteProvider } = options
   const combined = !!recording && slidesFiles.length > 0
   const kind = combined ? 'combined' : recording ? 'recording' : 'slides'
   const taskFolder = createTaskFolder()
@@ -328,35 +344,35 @@ async function runCreationFlow(
     ? `${slidesFiles[0].name} (+${slidesFiles.length - 1} more)`
     : slidesFiles[0]?.name
   const title = [recording?.name, slidesTitle].filter(Boolean).join(' + ')
-  const parseFallback = (combined && noteModel) || fallbackModel
   const sources: ParsingSource[] = []
   if (slidesFiles.length) sources.push({
     name: 'slides', source: slidesFiles[0],
-    selection: { model: slidesModel || parseFallback, provider: options.slidesProvider || provider },
+    selection: { model: slidesModel!, provider: options.slidesProvider! },
   })
   if (recording) sources.push({
     name: 'recording', source: recording,
-    selection: { model: recordingModel || parseFallback, provider: options.recordingProvider || provider },
+    ...(recordingUsesScreenshots(recording)
+      ? { selection: { model: recordingModel!, provider: options.recordingProvider! } }
+      : {}),
   })
-  let noteSelection = {
-    model: noteModel || (combined ? fallbackModel : sources[0].selection.model),
-    provider: options.noteProvider || provider,
+  let noteSelection: NoteStreamSelection = noteSelectionFromOptions(options, noteModel!, noteProvider!)
+
+  const retryParams: NonNullable<GeneratingNote['retryParams']> = {
+    files: options.files.map(({ type, name, selectedSources }) => ({ type, name, selectedSources })),
+    language,
+    ...retrySelectionFields(noteSelection),
   }
 
   const generatingNote: GeneratingNote = {
     id: generatingId, taskId: '', taskFolder, title, content: '', status: 'generating', createdAt: new Date(),
     stages: [
       ...sources.map(({ name, selection }) => ({
-        name, selection, label: name === 'slides' ? t('Slides') : t('Recording'),
+        name, ...(selection ? { selection } : {}), label: name === 'slides' ? t('Slides') : t('Recording'),
         status: 'uploading' as const, progress: 0,
       })),
       { name: 'note', label: t('Note Generation'), status: 'pending', progress: 0 },
     ],
-    slidesFiles: slidesFiles.length > 1 ? slidesFiles.map((f) => f.file) : undefined,
-    retryParams: {
-      files: options.files.map(({ type, name, selectedSources }) => ({ type, name, selectedSources })),
-      language, ...noteSelection, noteModel: noteSelection.model,
-    },
+    retryParams,
   }
   setGeneratingNotes((prev) => [...prev, generatingNote])
   setSelectedGeneratingNoteId(generatingId)
@@ -375,8 +391,9 @@ async function runCreationFlow(
   signal.addEventListener('abort', closeWaits, { once: true })
 
   const upload = async ({ name, source, selection }: ParsingSource): Promise<TaskResponse> => {
+    const needsParsingModel = name === 'slides' || recordingUsesScreenshots(source)
     const fields = () => ({
-      ...selection,
+      ...(needsParsingModel && selection ? selection : {}),
       task_name: title,
       similarity_threshold: '5',
       selected_sources: source.selectedSources?.join(',') || '',
@@ -384,21 +401,20 @@ async function runCreationFlow(
       // A slow upload can finish after its sibling has already changed the shared note choice.
       get note_model() { return noteSelection.model },
       get note_provider() { return noteSelection.provider },
+      get mode() { return noteSelection.mode },
+      get chapter_model() { return noteSelection.chapterModel },
+      get chapter_provider() { return noteSelection.chapterProvider },
       ...(options.topic && { topic: options.topic }),
       ...(options.folderId && { folder_id: options.folderId }),
       ...(options.courseId && { course_id: options.courseId }),
     })
 
-    const resolveRejection: ResolveModelRejection = async (rejection, message, submitted) => {
+    const failAndWait = async (
+      stage: RetryStageName,
+      resetStage: UploadStage,
+      message: string,
+    ): Promise<GenerationModelSelection> => {
       if (signal.aborted || !creationWaits.has(signal)) throw new Error('cancelled')
-      // Transcript-only recordings dispatch just the note model, even when both pairs coincide.
-      const parsing = source.selectedSources?.includes('screenshot')
-        && rejection.endpointId === submitted.provider && rejection.model === submitted.model
-      const stage = parsing ? name : 'note'
-      // A sibling can receive the response to its old request after the user has already changed the note.
-      if (!parsing && (submitted.note_model !== noteSelection.model || submitted.note_provider !== noteSelection.provider)) {
-        return fields()
-      }
       const pending = waitForModel(waits, stage)
       setGeneratingNotes((prev) => prev.map((note) => {
         if (note.id !== generatingId) return note
@@ -406,46 +422,97 @@ async function runCreationFlow(
           if (s.name === stage) {
             return { ...s, status: 'error' as const, progress: 0, errorMessage: message, fileUploads: undefined }
           }
-          if (s.name === name) return { ...s, status: 'pending' as const, progress: 0, fileUploads: undefined }
+          if (s.name === resetStage) return { ...s, status: 'pending' as const, progress: 0, fileUploads: undefined }
           return s
         })
         return { ...note, stages, status: 'error', errorMessage: message }
       }))
       const choice = await pending
       if (signal.aborted) throw new Error('cancelled')
+      return choice
+    }
+
+    const resolveRejection: ResolveModelRejection = async (rejection, message, submitted) => {
+      if (signal.aborted || !creationWaits.has(signal)) throw new Error('cancelled')
+      // Transcript-only recordings dispatch just the note model, even when both pairs coincide.
+      const parsing = needsParsingModel
+        && rejection.endpointId === submitted.provider && rejection.model === submitted.model
+      const stage = parsing ? name : 'note'
+      const sameNoteSelection = submitted.note_model === noteSelection.model
+        && submitted.note_provider === noteSelection.provider
+        && (submitted.mode ?? '') === (noteSelection.mode ?? '')
+        && (submitted.chapter_model ?? '') === (noteSelection.chapterModel ?? '')
+        && (submitted.chapter_provider ?? '') === (noteSelection.chapterProvider ?? '')
+      // A sibling can receive the response to its old request after the user has already changed the note.
+      if (!parsing && !sameNoteSelection) {
+        return fields()
+      }
+      const choice = await failAndWait(stage, name, message)
       if (parsing) selection = choice
       else {
-        noteSelection = choice
-        handoff.selection = choice
+        const nextSelection = switchNoteSelection(noteSelection, choice)
+        noteSelection = nextSelection
+        handoff.selection = nextSelection
+        setGeneratingNotes((prev) => prev.map((note) =>
+          note.id === generatingId && note.retryParams
+            ? { ...note, retryParams: withRetrySelection(note.retryParams, nextSelection) }
+            : note))
       }
       return fields()
     }
 
-    const onProgress = (progress: number) => {
-      setGeneratingNotes((prev) => prev.map((note) => note.id === generatingId ? {
-        ...note, stages: note.stages?.map((s) => s.name === name ? { ...s, progress } : s),
-      } : note))
-    }
-    if (name === 'recording') {
-      return apiService.parseRecordingPresigned(
-        source.file, fields(), taskFolder, onProgress, subtitle?.file, deletionSignal, resolveRejection,
-      )
-    }
-    if (slidesFiles.length === 1) {
-      return apiService.parseSlidesPresigned(source.file, fields(), taskFolder, onProgress, deletionSignal, resolveRejection)
-    }
-    let states = await uploadSlidesFiles(
-      slidesFiles.map((f) => f.file), taskFolder,
-      (files) => _updateSlidesFileUploads(generatingId, files, setGeneratingNotes), deletionSignal,
-    )
-    if (states.some((s) => s.status === 'error')) {
-      states = await waitForFileSettlementOrCancel(generatingId, signal)
-    }
+    const files = name === 'slides' ? slidesFiles.map((f) => f.file) : [source.file]
+    const states = await startUploadBatch(generatingId, name, {
+      files,
+      taskFolder,
+      onChange: (next) => updateFileUploads(generatingId, name, next, setGeneratingNotes),
+      deletionSignal,
+      cardSignal: signal,
+    })
     const { successKeys, successFilenames } = buildMultiUploadResult(states)
     if (!successKeys.length) throw new Error(t('All slides files were skipped'))
-    return apiService.parseSlidesFromPresignedKeys(
-      successKeys, successFilenames, fields(), deletionSignal, resolveRejection,
-    )
+
+    const create = (): Promise<TaskResponse> => {
+      if (name === 'recording') {
+        return apiService.parseRecordingFromPresignedKey(
+          successKeys[0], successFilenames[0], fields(), subtitle?.file, deletionSignal, resolveRejection,
+        )
+      }
+      return apiService.parseSlidesFromPresignedKeys(
+        successKeys, successFilenames, fields(), deletionSignal, resolveRejection,
+      )
+    }
+
+    const findCreatedTask = async (): Promise<TaskResponse | undefined> => {
+      const { folders } = await apiService.getUnfinishedTaskFolders()
+      const folder = folders.find((item) => item.task_folder === taskFolder)
+      const task = folder?.tasks.find((item) =>
+        item.type === name && ['pending', 'processing', 'uploading', 'generating_grid', 'completed'].includes(item.status),
+      )
+      return task ? { task_id: task.task_id, status: task.status, message: '' } : undefined
+    }
+
+    let checkServer = false
+    for (;;) {
+      let response: TaskResponse | undefined
+      try {
+        if (checkServer) {
+          response = await findCreatedTask()
+          checkServer = false
+        }
+        if (!response) response = await create()
+      } catch (error) {
+        if (signal.aborted || !creationWaits.has(signal)) throw new Error('cancelled')
+        const message = captureError(error, 'note-creation-upload')
+        selection = await failAndWait(name, name, message)
+        checkServer = true
+        continue
+      }
+      setGeneratingNotes((prev) => prev.map((note) => note.id === generatingId ? {
+        ...note, stages: note.stages?.map((s) => s.name === name ? { ...s, progress: 100 } : s),
+      } : note))
+      return response
+    }
   }
 
   const uploads = sources.map(upload)
@@ -519,7 +586,7 @@ async function runCreationFlow(
 async function startNote(
   generatingId: string,
   taskFolder: string,
-  selection: GenerationModelSelection,
+  selection: NoteStreamSelection,
   language: string,
   deps: CreationFlowDeps,
   results: WatchTaskResult[] | 'manual',
@@ -552,7 +619,7 @@ async function startNote(
   try {
     await runNoteStreamingForGeneratingNote(
       generatingId, taskFolder, selection.model, language, fetchNotes, setSelectedNoteId,
-      buildStreamingDeps({ ...deps, provider: selection.provider }), true,
+      buildStreamingDeps(deps, selection.provider), true, selection,
     )
   } finally {
     handoff.active = false
@@ -566,7 +633,7 @@ export async function handleRetryStageFlow(
   generatingId: string,
   stageName: 'slides' | 'recording' | 'note',
   deps: CreationFlowDeps,
-  overrideModel?: string,
+  overrideSelection?: GenerationModelSelection,
   setSelectedNoteId?: React.Dispatch<React.SetStateAction<string | null>>,
   fetchNotes?: () => Promise<void>,
 ): Promise<void> {
@@ -575,21 +642,32 @@ export async function handleRetryStageFlow(
   const generatingNote = generatingNotes.find((n) => n.id === generatingId)
   if (!generatingNote || !generatingNote.retryParams) return
 
-  const { model, language, provider: retryProvider, noteModel: savedNoteModel } = generatingNote.retryParams
+  const retryParams = generatingNote.retryParams
+  const { language } = retryParams
+  const savedNote = savedNoteSelection(retryParams)
+  const noteSelection = overrideSelection
+    ? switchNoteSelection(savedNote, overrideSelection)
+    : savedNote
   const stage = generatingNote.stages?.find((s) => s.name === stageName)
-  const modelToUse = overrideModel || (stageName === 'note' ? savedNoteModel || model : stage?.selection?.model || model)
+  const stageFallback: GenerationModelSelection = stageName === 'recording'
+    || !retryParams.model || !retryParams.provider
+    ? { model: noteSelection.model, provider: noteSelection.provider }
+    : { model: retryParams.model, provider: retryParams.provider }
+  const stageChoice: GenerationModelSelection = overrideSelection
+    ? { model: overrideSelection.model, provider: overrideSelection.provider }
+    : stageName === 'note'
+      ? { model: noteSelection.model, provider: noteSelection.provider }
+      : stage?.selection ?? stageFallback
+  const stageHasParsingModel = stageName === 'slides' || Boolean(stage?.selection) || Boolean(overrideSelection)
 
-  const providerOverride = overrideModel ? deps.retryProvider : undefined
-  const providerName = providerOverride || stage?.selection?.provider || retryProvider || deps.provider
-  if (resumeCreation(generatingId, stageName, { model: modelToUse, provider: providerName }, deps)) return
+  if (resumeCreation(generatingId, stageName, stageName === 'note' ? noteSelection : stageChoice, deps)) return
 
   const signal = deps.generationTasks.signalFor(generatingId)
   const handoff = noteHandoff(signal)
-  const noteProvider = (stageName === 'note' && providerOverride) || retryProvider || deps.provider
 
   if (stageName === 'note') {
     await startNote(
-      generatingId, generatingNote.taskFolder, { model: modelToUse, provider: noteProvider },
+      generatingId, generatingNote.taskFolder, noteSelection,
       language, deps, 'manual', setSelectedNoteId, fetchNotes,
     )
     clearRetrySelection(generatingId, stageName)
@@ -609,7 +687,13 @@ export async function handleRetryStageFlow(
                 errorMessage: undefined,
                 stages: n.stages?.map((s) =>
                   s.name === stageName
-                    ? { ...s, selection: { model: modelToUse, provider: providerName }, status: 'processing' as const, progress: 0, errorMessage: undefined }
+                    ? {
+                        ...s,
+                        ...(stageHasParsingModel ? { selection: stageChoice } : {}),
+                        status: 'processing' as const,
+                        progress: 0,
+                        errorMessage: undefined,
+                      }
                     : s,
                 ),
               }
@@ -617,7 +701,7 @@ export async function handleRetryStageFlow(
         ),
       )
 
-      const retryResponse = await apiService.retryTask(stage.taskId, modelToUse, providerName)
+      const retryResponse = await apiService.retryTask(stage.taskId, stageChoice.model, stageChoice.provider)
       await deps.generationTasks.settled(generatingId)
       if (signal.aborted) return
       clearRetrySelection(generatingId, stageName)
@@ -652,7 +736,7 @@ export async function handleRetryStageFlow(
       const noteStageReady = !noteStage || noteStage.status === 'pending' || noteStage.status === 'error'
       if (signal.aborted || handoff.claimed) return
       if (allParsingDone && taskFolder && noteStageReady) {
-        const selection = handoff.selection || { model: savedNoteModel || model, provider: noteProvider }
+        const selection = handoff.selection || savedNote
         await startNote(generatingId, taskFolder, selection, language, deps, [result, ...siblingResults], setSelectedNoteId, fetchNotes)
       } else if (!allParsingDone) {
         // This stage succeeded but other parsing stages still have errors.

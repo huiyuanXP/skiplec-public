@@ -8,7 +8,6 @@ import { NewNoteDialog } from '../../components/NewNoteDialog'
 import { DeleteConfirmDialog } from '../../components/DeleteConfirmDialog'
 import { useTaskNotifications } from '../../components/NotificationSystem'
 import { TiptapEditorRef } from '../../components/TiptapEditor'
-import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { sourceFailure, useReadingSource } from '../../hooks/useReadingSource'
 import { ReadingSourceNotice } from '../../components/ReadingSourceNotice'
@@ -81,7 +80,7 @@ import { subscribeNoteBodyChanged } from '../../components/AgentProposals/propos
 import { useOnboarding } from '../../hooks/useOnboarding'
 import { urlPanelAfter, urlPanelOf } from './workbenchUrlPanel'
 import { refuseStrayFileDrop } from '../../lib/fileDrop'
-import { createNoteFile } from '../../lib/noteFiles'
+import { createNoteFile, SLIDES_ACCEPT } from '../../lib/noteFiles'
 import { parseVideoJumpEvent, VIDEO_JUMP_EVENT } from '../../lib/videoCitations'
 import { cn } from '@/lib/utils'
 import {
@@ -130,7 +129,6 @@ interface HtmlNotesProps {
 export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalog }: HtmlNotesProps): JSX.Element {
   const { t } = useTranslation()
   const { notifyError, notifySuccess } = useTaskNotifications()
-  const { endpointId } = useEndpointConfig()
   const { clearMarkdownCache, updateNoteInCache } = useCache()
   const isMobile = useIsMobile()
   const navigate = useNavigate()
@@ -197,7 +195,7 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
   function classifyDroppedFile(file: File): NoteFileType | null {
     const name = file.name.toLowerCase()
     if (file.type.startsWith('audio/') || file.type.startsWith('video/') || name.endsWith('.ts')) return 'recording'
-    if (['.pdf', '.ppt', '.pptx', '.key'].some((ext) => name.endsWith(ext))) return 'slides'
+    if (SLIDES_ACCEPT.split(',').some((ext) => name.endsWith(ext))) return 'slides'
     if (['.srt', '.vtt', '.txt'].some((ext) => name.endsWith(ext))) return 'subtitle'
     return null
   }
@@ -321,10 +319,7 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
     handleConfirmQuotedContext,
     handleEditorTextSelect,
     handleAttachQuotedContext,
-    defaultModel,
-    selectedChatModel,
-    selectedChatProvider,
-    setSelectedChatModel,
+    chatSelection,
   } = noteManagement
 
   const {
@@ -338,9 +333,9 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
     generationTasks,
     handleCreateNote,
     handleRetryStage,
-    handleRetrySlideFile,
-    handleSkipSlideFile,
-    handleForceContinueSlides,
+    handleRetryFile,
+    handleSkipFile,
+    handleSkipFailedFiles,
     handleFailedImagesUpdate,
     handleSkipFailedAndGenerate,
     handleSubmitOutlineReview,
@@ -1706,14 +1701,12 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
       revision: `${noteContentData?.version}:${relationsRestored}`,
     },
     chat: {
-      selectedModelId: selectedChatModel,
-      onModelSelect: setSelectedChatModel,
+      selection: chatSelection,
       noteId: selectedNote?.taskId ?? null,
       documentMarkdown: showingSelectedNote && selectedNote.noteType === 'markdown' ? noteContentData.content : undefined,
       openSession: openChatSession,
       resourceScope: chatResourceScope,
       noteWriteback: noteWriteback as WorkbenchPanelOwner['chat']['noteWriteback'],
-      provider: selectedChatProvider,
       quotedContext,
       quotedContextVersion,
       autoConfirmQuotedContext,
@@ -1921,16 +1914,12 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
               isNoteEditEnabled={isNoteEditEnabled}
               imageDescriptions={imageDescriptions}
               retrySelection={retrySelection}
-              defaultModel={defaultModel}
-              provider={endpointId}
               iframeRef={iframeRef}
               tiptapEditorRef={tiptapEditorRef}
               onRetryModelSelect={handleRetryModelSelect}
-              onRetryStage={(generatingId, stageName, overrideModel) => {
+              onRetryStage={(generatingId, stageName) => {
                 markTaskRetried(generatingId)
-                return handleRetryStage(
-                  generatingId, stageName, overrideModel, setSelectedNoteId, fetchNotes, handleNoteEnriched,
-                )
+                return handleRetryStage(generatingId, stageName, setSelectedNoteId, fetchNotes, handleNoteEnriched)
               }}
               onFailedImagesRetry={markTaskRetried}
               onFailedImagesUpdate={(generatingId, failedImages) =>
@@ -1940,9 +1929,9 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
                 markTaskRetried(generatingId)
                 return handleSkipFailedAndGenerate(generatingId, noteModel, provider, setSelectedNoteId, fetchNotes)
               }}
-              onRetrySlideFile={handleRetrySlideFile}
-              onSkipSlideFile={handleSkipSlideFile}
-              onForceContinueSlides={handleForceContinueSlides}
+              onRetryFile={handleRetryFile}
+              onSkipFile={handleSkipFile}
+              onSkipFailedFiles={handleSkipFailedFiles}
               onSubmitOutlineReview={(generatingId, outline) =>
                 handleSubmitOutlineReview(generatingId, outline, setSelectedNoteId, fetchNotes)
               }
@@ -1979,6 +1968,7 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
   )
 
   const cardToDelete = generatingNotes.find((card) => card.id === noteToDelete?.id)
+  const removingEnrichmentCard = !!cardToDelete?.enrichment
   const deletingUnfinishedFolder =
     cardToDelete &&
     !cardToDelete.enrichment &&
@@ -2061,13 +2051,12 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
           setNewNoteTopic(null)
         }}
         onSubmit={async (options) => {
-          const modelToUse = options.noteModel || selectedChatModel
           await withSavedDraft('open', async () => {
             setDroppedFiles([])
             setNewNoteTopic(null)
             void handleCreateNote(
               { ...options, folderId: newNoteFolderId, courseId: courseScope.currentCourseId },
-              modelToUse, defaultModel, setIsDialogOpen, setSelectedNoteId, fetchNotes,
+              setIsDialogOpen, setSelectedNoteId, fetchNotes,
             )
           })
         }}
@@ -2104,13 +2093,21 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
       )}
       <DeleteConfirmDialog
         isOpen={deleteDialogOpen}
-        recovery={deletingUnfinishedFolder ? 'permanent' : 'trash'}
+        recovery={deletingUnfinishedFolder || removingEnrichmentCard ? 'permanent' : 'trash'}
         noteTitle={noteToDelete?.title || ''}
-        dialogTitle={deletingUnfinishedFolder ? 'Delete Unfinished Task' : undefined}
+        dialogTitle={
+          deletingUnfinishedFolder
+            ? 'Delete Unfinished Task'
+            : removingEnrichmentCard
+              ? 'Remove this enrichment'
+              : undefined
+        }
         description={
           deletingUnfinishedFolder
             ? 'This note is not finished, so its files and progress are permanently deleted.'
-            : undefined
+            : removingEnrichmentCard
+              ? 'The note stays. This enrichment result will not be written to it.'
+              : undefined
         }
         isDeleting={isDeleting}
         onConfirm={() =>

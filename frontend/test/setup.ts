@@ -10,6 +10,10 @@ console.error = (...args: unknown[]) => {
   originalConsoleError(...args)
 }
 
+// Node's BroadcastChannel reaches the other Vitest worker threads, so files running side by side would
+// receive each other's messages. Suites about cross-tab messages stub their own channel.
+Reflect.deleteProperty(globalThis, 'BroadcastChannel')
+
 // Mock matchMedia for jsdom (used by useIsMobile, theme hooks, etc.); suites that run in Node have no window.
 Object.defineProperty(globalThis, 'matchMedia', {
   writable: true,

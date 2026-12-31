@@ -20,7 +20,27 @@ vi.mock('../../services/api', () => ({
     chatAttachmentExists: vi.fn(async () => true),
   },
 }))
-vi.mock('../../contexts/EndpointConfigContext', () => ({ useOptionalEndpointConfig: () => ({ chatModels: [] }) }))
+const catalog = vi.hoisted(() => ({
+  sources: [
+    {
+      source: 'openai',
+      provider_id: 'pi',
+      endpoint_id: 'openai',
+      label: 'OpenAI',
+      kind: 'endpoint',
+      driver: 'openai_chat',
+      is_default: true,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [{ id: 'gpt-4', label: 'GPT-4', thinking_options: [], blocked: {} }],
+    },
+  ],
+  status: 'ready',
+  error: null,
+  refresh: vi.fn(async () => undefined),
+}))
+vi.mock('../../contexts/ModelCatalogContext', () => ({ useModelCatalog: () => catalog }))
 vi.mock('../../contexts/TokenContext', () => ({ useToken: () => ({ refreshBalance: vi.fn() }) }))
 vi.mock('./ChatHeader', () => ({ ChatHeader: () => <div data-testid="chat-header" /> }))
 vi.mock('../UserModelSelector', () => ({ UserModelSelector: () => <span data-testid="user-model-selector">model</span> }))
@@ -75,9 +95,13 @@ function answerWith(content: string): void {
   })
 }
 
+function selection(model = 'gpt-4', provider = 'openai') {
+  return { model, provider, thinking: '', select: vi.fn() }
+}
+
 function renderChat(noteWriteback?: NoteWriteback) {
   return render(
-    <ChatInterface selectedModelId="gpt-4" onModelSelect={vi.fn()} noteId="note-1" noteWriteback={noteWriteback} />,
+    <ChatInterface selection={selection()} noteId="note-1" noteWriteback={noteWriteback} />,
   )
 }
 
@@ -111,8 +135,7 @@ describe('ChatInterface write-back', () => {
     answerWith('Detached answer.')
     render(
       <ChatInterface
-        selectedModelId="gpt-4"
-        onModelSelect={vi.fn()}
+        selection={selection()}
         noteId="note-1"
         noteWriteback={makeWriteback()}
         openSession={{ sessionId: 'conv-detached', nonce: 1 }}
@@ -153,8 +176,7 @@ describe('ChatInterface write-back', () => {
     answerWith('Detached answer.')
     render(
       <ChatInterface
-        selectedModelId="gpt-4"
-        onModelSelect={vi.fn()}
+        selection={selection()}
         noteId="note-1"
         resourceScope={{ kind: 'html_note', task_id: 'note-1', file_name: 'note.md' }}
         noteWriteback={makeWriteback()}
@@ -234,11 +256,11 @@ describe('ChatInterface write-back', () => {
     }
 
     it('disables rewriting until a model is selected', async () => {
-      const props = { onModelSelect: vi.fn(), noteWriteback: makeWriteback() }
-      const { rerender } = render(<ChatInterface {...props} selectedModelId="" />)
+      const props = { noteWriteback: makeWriteback() }
+      const { rerender } = render(<ChatInterface {...props} selection={selection('', '')} />)
       const rewrite = screen.getByRole('button', { name: 'Rewrite selected paragraph' })
       expect(rewrite).toBeDisabled()
-      rerender(<ChatInterface {...props} selectedModelId="gpt-4" />)
+      rerender(<ChatInterface {...props} selection={selection()} />)
       expect(rewrite).toBeEnabled()
     })
 

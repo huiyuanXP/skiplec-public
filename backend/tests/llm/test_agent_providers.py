@@ -19,6 +19,7 @@ from app.llm.agent_provider_registry import (
     update_provider_settings,
 )
 from app.llm.daemon_client import AgentProviderError
+from app.llm.model_efforts import supported_efforts
 from tests.conftest import UNIFIED_TEST_USER_CLERK_ID
 
 _USER_IDS = (UNIFIED_TEST_USER_CLERK_ID, settings.LOCAL_USER_CLERK_ID)
@@ -163,7 +164,8 @@ def test_hosted_lists_only_pi_and_never_calls_daemon(monkeypatch, unified_authen
         model["label"] == model["id"]
         and model["hidden"] is False
         and model["added"] is False
-        and model["thinking_options"] == []
+        and model["thinking_options"]
+        == [{"id": effort, "label": effort} for effort in supported_efforts(model["id"])]
         for model in pi["models"]
     )
     assert pi["modes"] == []
@@ -766,8 +768,8 @@ def test_agent_unsupported_reason_names_the_capability_and_next_step(monkeypatch
 
     assert agent_unsupported_reason(claude, Capability.CHAT) == ""
     tools = agent_unsupported_reason(claude, Capability.TOOLS)
-    assert "Claude Code runs one-shot tasks in Skiplec" in tools
-    assert "Pi model" in tools
+    assert "Claude Code is not supported for this step yet" in tools
+    assert "API model" in tools
     vision = agent_unsupported_reason(claude, Capability.VISION)
     assert "Claude Code does not accept images" in vision
     assert "Pi model" in vision

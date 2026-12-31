@@ -25,15 +25,18 @@ def session_input(plan: TurnPlan, gateway: dict[str, str], token: str | None) ->
     for tool in plan.tools:
         op = ops._registry[tool.operation]
         tools.append({**asdict(tool), "description": op.description, "input_schema": op.input.model_json_schema()})
+    model: dict[str, Any] = {
+        "id": plan.model,
+        "accepts_images": plan.accepts_images,
+        "max_tokens": plan.max_tokens,
+        "temperature": plan.temperature,
+    }
+    if plan.effort:
+        model["effort"] = plan.effort
     payload: dict[str, Any] = {
         "system": plan.system,
         "messages": plan.messages,
-        "model": {
-            "id": plan.model,
-            "accepts_images": plan.accepts_images,
-            "max_tokens": plan.max_tokens,
-            "temperature": plan.temperature,
-        },
+        "model": model,
         "gateway": {"url": gateway["GATEWAY_BASE_URL"], "token": gateway["GATEWAY_API_KEY"]},
         "tools": tools,
         "max_turns": plan.max_turns,

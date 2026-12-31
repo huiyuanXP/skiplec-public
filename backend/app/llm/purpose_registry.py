@@ -26,6 +26,8 @@ class PurposeDefinition:
     fallback_purpose: str | None = None
     # Sent as reasoning_effort for this purpose instead of the model-family default.
     reasoning_effort: str | None = None
+    # The model catalog lists every purpose; Settings binds defaults only for defaultable ones.
+    defaultable: bool = True
 
 
 _purposes: dict[str, PurposeDefinition] = {}
@@ -67,3 +69,5 @@ register_purpose(
         reasoning_effort="low",
     )
 )
+register_purpose(PurposeDefinition("slide_parsing", needs="vision", defaultable=False))
+register_purpose(PurposeDefinition("lecture_parsing", needs="vision", defaultable=False))

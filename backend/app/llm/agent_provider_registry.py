@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING
 from app.core.config import settings as app_settings
 from app.llm import profile_store
 from app.llm.daemon_client import AgentProviderError, DaemonClient
-from app.llm.model_source import agent_provider_id
+from app.llm.model_efforts import supported_efforts
+from app.llm.model_source import PI_PROVIDER_ID, agent_provider_id
 from app.shared.logger import get_logger
 
 if TYPE_CHECKING:
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-PI_ID = "pi"
+PI_ID = PI_PROVIDER_ID
 PI_LABEL = "Pi"
 
 _MAX_MODEL_ID_LENGTH = 256
@@ -254,7 +255,17 @@ def _pi_provider(clerk_user_id: str) -> AgentProvider:
         for model_id in endpoint.model_ids:
             if not isinstance(model_id, str) or not model_id:
                 continue
-            models.append(CatalogModel(id=model_id, label=model_id, endpoint_id=endpoint_id))
+            options = tuple(
+                ProviderOption(effort, effort) for effort in supported_efforts(model_id)
+            )
+            models.append(
+                CatalogModel(
+                    id=model_id,
+                    label=model_id,
+                    endpoint_id=endpoint_id,
+                    thinking_options=options,
+                )
+            )
     return AgentProvider(
         provider_id=PI_ID,
         label=PI_LABEL,
@@ -496,8 +507,8 @@ def agent_unsupported_reason(provider: AgentProvider, capability: Capability) ->
         return ""
     if capability == Capability.TOOLS:
         return (
-            f"{provider.label} runs one-shot tasks in Skiplec, and this step needs Skiplec's tool loop. "
-            "Choose a Pi model for this step."
+            f"{provider.label} is not supported for this step yet: it runs one-shot tasks, "
+            "and this step needs Skiplec's tool loop. Choose an API model for this step."
         )
     if capability == Capability.VISION:
         if provider.capabilities.images:

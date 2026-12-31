@@ -27,9 +27,9 @@ const endpoint = {
 
 async function launchBrowser() {
   try {
-    return await chromium.launch({ channel: 'chrome', headless: true })
+    return await chromium.launch({ headless: true })
   } catch {
-    return chromium.launch({ headless: true })
+    return chromium.launch({ channel: 'chrome', headless: true })
   }
 }
 
@@ -70,6 +70,32 @@ try {
       : { active_endpoint_id: endpoint.endpoint_id, endpoints: [endpoint] }
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   })
+  await page.route('**/api/settings/model-catalog', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        sources: [
+          {
+            source: endpoint.endpoint_id,
+            provider_id: 'pi',
+            endpoint_id: endpoint.endpoint_id,
+            label: endpoint.display_name,
+            kind: 'endpoint',
+            is_default: true,
+            usable: true,
+            code: '',
+            reason: '',
+            driver: endpoint.driver,
+            models: [
+              { id: 'model-a', label: 'Model A', thinking_options: [], blocked: {} },
+              { id: 'model-b', label: 'Model B', thinking_options: [], blocked: {} },
+            ],
+          },
+        ],
+      }),
+    }),
+  )
 
   await page.goto(`${started.baseURL}/e2e/chat-model-selector-smoke.html`, { waitUntil: 'networkidle' })
 
@@ -78,9 +104,9 @@ try {
   await selector.getByText('Model A', { exact: true }).waitFor()
   await selector.click()
 
-  const modelB = page.getByRole('button', { name: 'Model B', exact: true })
+  const modelB = page.getByRole('option', { name: 'Model B', exact: true })
   await modelB.waitFor({ state: 'visible' })
-  assert.equal(await page.getByRole('button', { name: 'Model C', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('option', { name: 'Model C', exact: true }).count(), 0)
   assert.equal(
     await modelB.evaluate((element) => {
       const rect = element.getBoundingClientRect()

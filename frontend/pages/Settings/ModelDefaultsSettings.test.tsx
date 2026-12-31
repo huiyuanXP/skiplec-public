@@ -2,18 +2,22 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
+import { ModelCatalogProvider } from '../../contexts/ModelCatalogContext'
 import { ModelDefaultsProvider } from '../../contexts/ModelDefaultsContext'
+import type { ModelCatalogSource } from '../../services/api'
 import { SettingsPage } from './SettingsPage'
 import { renderSlotTree, settleLazyContent } from '../../test/slotHarness'
 
 async function renderSettingsPage() {
   renderSlotTree(
     (slotProps) => (
-      <ModelDefaultsProvider>
-        <MemoryRouter initialEntries={['/setting?section=models']}>
-          <SettingsPage renderSlot={slotProps.renderSlot} />
-        </MemoryRouter>
-      </ModelDefaultsProvider>
+      <ModelCatalogProvider>
+        <ModelDefaultsProvider>
+          <MemoryRouter initialEntries={['/setting?section=models']}>
+            <SettingsPage renderSlot={slotProps.renderSlot} />
+          </MemoryRouter>
+        </ModelDefaultsProvider>
+      </ModelCatalogProvider>
     ),
     { optional: false },
   )
@@ -24,9 +28,9 @@ const api = vi.hoisted(() => ({
   username: 'alice',
   getModelDefaults: vi.fn(),
   saveModelDefault: vi.fn(),
+  getModelCatalog: vi.fn(),
   getAgentProviders: vi.fn(),
   getProfiles: vi.fn(),
-  getAvailableModels: vi.fn(),
   getPaperReaderTranslationOptions: vi.fn(),
   savePaperReaderTranslationOptions: vi.fn(),
   getMinerUSettings: vi.fn(),
@@ -49,43 +53,14 @@ vi.mock('../../contexts/AuthContext', () => ({
 vi.mock('../../contexts/EndpointConfigContext', () => ({
   useEndpointConfig: () => ({
     endpointId: 'p1',
-    endpoints: [
-      {
-        endpoint_id: 'p1',
-        display_name: 'Endpoint One',
-        driver: 'openai_chat',
-        base_url: 'https://one.test/v1',
-        models_url: '',
-        default_model: 'm1',
-        model_ids: ['m1', 'm2'],
-        is_active: true,
-        is_system: true,
-        api_key_configured: true,
-      },
-      {
-        endpoint_id: 'p2',
-        display_name: 'Endpoint Two',
-        driver: 'openai_chat',
-        base_url: 'https://two.test/v1',
-        models_url: '',
-        default_model: 'm3',
-        model_ids: ['m3'],
-        is_active: false,
-        is_system: false,
-        api_key_configured: true,
-      },
-    ],
-    activeEndpoint: { endpoint_id: 'p1', display_name: 'Endpoint One', model_ids: ['m1', 'm2'] },
-    chatModels: [
-      { id: 'm1', name: 'Model One', endpoint_id: 'p1' },
-      { id: 'm2', name: 'Model Two', endpoint_id: 'p1' },
-      { id: 'm3', name: 'Model Three', endpoint_id: 'p2' },
-    ],
-    availableModels: [],
+    endpoints: [],
+    activeEndpoint: null,
     isLoading: false,
     modelsError: null,
+    configStatus: 'ready',
     refreshEndpoints: vi.fn(),
   }),
+  useOptionalEndpointConfig: () => undefined,
 }))
 
 vi.mock('react-i18next', () => ({
@@ -94,6 +69,84 @@ vi.mock('react-i18next', () => ({
       key.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(options?.[name] ?? '')),
   }),
 }))
+
+const catalogSources: ModelCatalogSource[] = [
+  {
+    source: 'p1',
+    provider_id: 'pi',
+    endpoint_id: 'p1',
+    label: 'Endpoint One',
+    kind: 'endpoint',
+    driver: 'openai_chat',
+    is_default: true,
+    usable: true,
+    code: '',
+    reason: '',
+    models: [
+      {
+        id: 'm1',
+        label: 'm1',
+        thinking_options: [
+          { id: 'low', label: 'low' },
+          { id: 'high', label: 'high' },
+        ],
+        blocked: {},
+      },
+      {
+        id: 'm2',
+        label: 'm2',
+        thinking_options: [],
+        blocked: {},
+      },
+    ],
+  },
+  {
+    source: 'p2',
+    provider_id: 'pi',
+    endpoint_id: 'p2',
+    label: 'Endpoint Two',
+    kind: 'endpoint',
+    driver: 'openai_chat',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    models: [{ id: 'm3', label: 'm3', thinking_options: [], blocked: {} }],
+  },
+  {
+    source: 'agent:claude',
+    provider_id: 'claude',
+    endpoint_id: '',
+    label: 'Claude Code',
+    kind: 'agent',
+    driver: '',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    models: [{ id: 'sonnet', label: 'sonnet', thinking_options: [], blocked: {} }],
+  },
+  {
+    source: 'agent:codex',
+    provider_id: 'codex',
+    endpoint_id: '',
+    label: 'Codex',
+    kind: 'agent',
+    driver: '',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    models: [
+      {
+        id: 'gpt-5-codex',
+        label: 'gpt-5-codex',
+        thinking_options: [{ id: 'high', label: 'high' }],
+        blocked: {},
+      },
+    ],
+  },
+]
 
 const profiles = [
   {
@@ -136,6 +189,7 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
         profile_name: 'Fast',
         endpoint_id: 'p1',
         model: 'm1',
+        thinking: '',
         source: 'saved',
         invalidated: null,
       },
@@ -144,6 +198,7 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
         profile_name: 'Fast',
         endpoint_id: 'p1',
         model: 'm1',
+        thinking: '',
         source: 'saved',
         invalidated: null,
       },
@@ -152,6 +207,7 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
         profile_name: null,
         endpoint_id: 'p1',
         model: 'm1',
+        thinking: '',
         source: 'fallback',
         invalidated: {
           profile_id: 'old',
@@ -166,6 +222,7 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
         profile_name: 'Fast',
         endpoint_id: 'p1',
         model: 'm1',
+        thinking: '',
         source: 'saved',
         invalidated: null,
       },
@@ -174,6 +231,7 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
         profile_name: 'Fast',
         endpoint_id: 'p1',
         model: 'm1',
+        thinking: '',
         source: 'saved',
         invalidated: null,
       },
@@ -182,6 +240,7 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
         profile_name: 'Fast',
         endpoint_id: 'p1',
         model: 'm1',
+        thinking: '',
         source: 'saved',
         invalidated: null,
       },
@@ -190,10 +249,19 @@ function defaultsResponse(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function purposeRow(card: HTMLElement, name: string): HTMLElement {
+  return within(card).getByRole('group', { name })
+}
+
+function modelTrigger(row: HTMLElement, name: string): HTMLElement {
+  return within(row).getByRole('button', { name })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   api.username = 'alice'
   api.getModelDefaults.mockResolvedValue(defaultsResponse())
+  api.getModelCatalog.mockResolvedValue({ sources: catalogSources })
   api.saveModelDefault.mockResolvedValue(
     defaultsResponse({
       chat: {
@@ -201,6 +269,7 @@ beforeEach(() => {
         profile_name: 'Other',
         endpoint_id: 'p2',
         model: 'm3',
+        thinking: '',
         source: 'saved',
         invalidated: null,
       },
@@ -234,15 +303,22 @@ beforeEach(() => {
         modes: [],
         thinking_options: [],
       },
+      {
+        provider_id: 'codex',
+        label: 'Codex',
+        description: 'Codex agent',
+        extends: 'codex',
+        enabled: true,
+        available: true,
+        unavailable_code: '',
+        unavailable_reason: '',
+        models: [],
+        modes: [],
+        thinking_options: [],
+      },
     ],
   })
   api.getProfiles.mockResolvedValue({ profiles })
-  api.getAvailableModels.mockResolvedValue({
-    note_generation: [],
-    slide_parsing: [],
-    lecture_parsing: [],
-    parsing: [],
-  })
   api.getPaperReaderTranslationOptions.mockResolvedValue({
     translate_tables: true,
     translate_mineru_non_translatable_text: true,
@@ -255,25 +331,47 @@ beforeEach(() => {
 })
 
 describe('Model defaults settings', () => {
-  it('shows pi profiles and saves the selected profile as a purpose default', async () => {
+  it('saves a model chosen from the catalog as a purpose default', async () => {
     const user = userEvent.setup()
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const chatSelect = await within(card).findByLabelText('Chat')
-    await waitFor(() => expect(chatSelect).toHaveValue('fast'))
-    expect(within(chatSelect).getByRole('option', { name: 'Automatic' })).toBeInTheDocument()
-    expect(within(chatSelect).getByRole('option', { name: 'Fast · Endpoint One / m1' })).toBeInTheDocument()
-    expect(within(chatSelect).getByRole('option', { name: 'Other · Endpoint Two / m3' })).toBeInTheDocument()
-    expect(within(chatSelect).queryByRole('option', { name: /External/ })).not.toBeInTheDocument()
+    const row = purposeRow(card, 'Chat')
+    const trigger = await waitFor(() => modelTrigger(row, 'm1 · Endpoint One'))
+    await user.click(trigger)
+    await screen.findByRole('option', { name: 'm3' })
+    await user.click(screen.getByRole('option', { name: 'm3' }))
 
-    await user.selectOptions(chatSelect, 'other')
+    await waitFor(() =>
+      expect(api.saveModelDefault).toHaveBeenCalledWith('chat', {
+        endpoint_id: 'p2',
+        model: 'm3',
+        thinking: '',
+      }),
+    )
+  })
 
-    await waitFor(() => expect(api.saveModelDefault).toHaveBeenCalledWith('chat', { profile_id: 'other' }))
-    await waitFor(() => expect(chatSelect).toHaveValue('other'))
-    // The select shows the choice itself; no status word repeats it.
-    expect(within(card).queryByText(/^(Saved|Automatic) default$/)).not.toBeInTheDocument()
+  it('saves an external Agent model as the note generation default', async () => {
+    const user = userEvent.setup()
+    await renderSettingsPage()
 
+    const card = await screen.findByRole('region', { name: 'Default models' })
+    const row = purposeRow(card, 'Note generation')
+    const trigger = await waitFor(() => modelTrigger(row, 'm1 · Endpoint One'))
+    await user.click(trigger)
+    await screen.findByRole('option', { name: 'gpt-5-codex' })
+    await user.click(screen.getByRole('option', { name: 'gpt-5-codex' }))
+
+    await waitFor(() =>
+      expect(api.saveModelDefault).toHaveBeenCalledWith('note_generation', {
+        endpoint_id: 'agent:codex',
+        model: 'gpt-5-codex',
+        thinking: '',
+      }),
+    )
+  })
+
+  it('clears a saved default back to automatic selection', async () => {
     api.saveModelDefault.mockResolvedValueOnce(
       defaultsResponse({
         chat: {
@@ -281,26 +379,88 @@ describe('Model defaults settings', () => {
           profile_name: null,
           endpoint_id: 'p1',
           model: 'm1',
+          thinking: '',
           source: 'fallback',
           invalidated: null,
         },
       }),
     )
-    await user.selectOptions(chatSelect, '')
+    const user = userEvent.setup()
+    await renderSettingsPage()
+
+    const card = await screen.findByRole('region', { name: 'Default models' })
+    const row = purposeRow(card, 'Chat')
+    const clear = await waitFor(() => within(row).getByRole('button', { name: 'Use automatic choice' }))
+    await user.click(clear)
+
     await waitFor(() => expect(api.saveModelDefault).toHaveBeenCalledWith('chat', { profile_id: null }))
-    await waitFor(() => expect(chatSelect).toHaveValue(''))
+    expect(await within(row).findByText('Automatic')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Use automatic choice' })).not.toBeInTheDocument()
+  })
+
+  it('saves the thinking effort for Chat and Vibe Study only', async () => {
+    const user = userEvent.setup()
+    await renderSettingsPage()
+
+    const card = await screen.findByRole('region', { name: 'Default models' })
+    const chatRow = purposeRow(card, 'Chat')
+    const thinking = await waitFor(() => within(chatRow).getByRole('button', { name: 'Thinking: Default' }))
+    await user.click(thinking)
+    await user.click(await screen.findByRole('menuitemradio', { name: 'High' }))
+
+    await waitFor(() =>
+      expect(api.saveModelDefault).toHaveBeenCalledWith('chat', {
+        endpoint_id: 'p1',
+        model: 'm1',
+        thinking: 'high',
+      }),
+    )
+    expect(
+      within(purposeRow(card, 'Note generation')).queryByRole('button', { name: /^Thinking:/ }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('clears the thinking effort when the newly chosen model does not support it', async () => {
+    api.getModelDefaults.mockResolvedValue(
+      defaultsResponse({
+        chat: {
+          profile_id: 'fast',
+          profile_name: 'Fast',
+          endpoint_id: 'p1',
+          model: 'm1',
+          thinking: 'high',
+          source: 'saved',
+          invalidated: null,
+        },
+      }),
+    )
+    const user = userEvent.setup()
+    await renderSettingsPage()
+
+    const card = await screen.findByRole('region', { name: 'Default models' })
+    const row = purposeRow(card, 'Chat')
+    const trigger = await waitFor(() => modelTrigger(row, 'm1 · Endpoint One'))
+    await user.click(trigger)
+    await user.click(await screen.findByRole('option', { name: 'm2' }))
+
+    await waitFor(() =>
+      expect(api.saveModelDefault).toHaveBeenCalledWith('chat', {
+        endpoint_id: 'p1',
+        model: 'm2',
+        thinking: '',
+      }),
+    )
   })
 
   it('shows the knowledge suggestions purpose with its description', async () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const select = await within(card).findByLabelText('Knowledge suggestions')
-    await waitFor(() => expect(select).toHaveValue('fast'))
+    expect(purposeRow(card, 'Knowledge suggestions')).toBeInTheDocument()
     expect(
-      within(card).getByText('Finds knowledge points in your notes; a cheap small model is enough.'),
+      within(card).getByText('Finds knowledge points in your notes. Automatic uses the model that wrote the note; a cheap small model is enough.'),
     ).toBeInTheDocument()
-    expect(within(select).getByRole('option', { name: 'Automatic' })).toBeInTheDocument()
+    expect(within(card).getByRole('group', { name: 'Translation' })).toBeInTheDocument()
   })
 
   it('keeps the previous value and shows the error when saving fails', async () => {
@@ -309,32 +469,29 @@ describe('Model defaults settings', () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const chatSelect = await within(card).findByLabelText('Chat')
-    await waitFor(() => expect(chatSelect).toHaveValue('fast'))
-
-    await user.selectOptions(chatSelect, 'other')
+    const row = purposeRow(card, 'Chat')
+    const trigger = await waitFor(() => modelTrigger(row, 'm1 · Endpoint One'))
+    await user.click(trigger)
+    await user.click(await screen.findByRole('option', { name: 'm3' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Model is not allowed for this purpose')
-    expect(chatSelect).toHaveValue('fast')
+    expect(modelTrigger(row, 'm1 · Endpoint One')).toBeInTheDocument()
   })
 
-  it('keeps the purpose select disabled and shows the failed read until a retry succeeds', async () => {
+  it('keeps the purpose selectors disabled and shows the failed read until a retry succeeds', async () => {
     const user = userEvent.setup()
     api.getModelDefaults.mockRejectedValueOnce(new Error('upstream: pool closed'))
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
     const alert = await within(card).findByRole('alert')
-    const chatSelect = within(card).getByLabelText('Chat')
-    expect(chatSelect).toBeDisabled()
-    expect(within(chatSelect).getByRole('option', { name: 'Could not load' })).toBeInTheDocument()
-    expect(within(chatSelect).queryByRole('option', { name: /Automatic/ })).not.toBeInTheDocument()
+    const row = purposeRow(card, 'Chat')
+    expect(within(row).getByRole('button', { name: 'Select Model' })).toBeDisabled()
 
     await user.click(within(alert).getByRole('button', { name: 'Retry' }))
 
-    await waitFor(() => expect(chatSelect).not.toBeDisabled())
-    expect(chatSelect).toHaveValue('fast')
-    expect(within(chatSelect).getByRole('option', { name: 'Fast · Endpoint One / m1' })).toBeInTheDocument()
+    await waitFor(() => expect(within(row).getByRole('button', { name: 'm1 · Endpoint One' })).not.toBeDisabled())
+    expect(within(row).getByRole('button', { name: 'm1 · Endpoint One' })).toBeInTheDocument()
   })
 
   it('offers a retry when the defaults cannot be loaded', async () => {
@@ -348,7 +505,9 @@ describe('Model defaults settings', () => {
 
     await user.click(within(alert).getByRole('button', { name: 'Retry' }))
 
-    await waitFor(() => expect(within(card).getByLabelText('Chat')).toHaveValue('fast'))
+    await waitFor(() =>
+      expect(within(purposeRow(card, 'Chat')).getByRole('button', { name: 'm1 · Endpoint One' })).toBeInTheDocument(),
+    )
     expect(within(card).queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -363,18 +522,17 @@ describe('Model defaults settings', () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const chatSelect = await within(card).findByLabelText('Chat')
-    await waitFor(() => expect(api.getProfiles).toHaveBeenCalled())
-    expect(chatSelect).toBeDisabled()
+    const row = purposeRow(card, 'Chat')
+    await waitFor(() => expect(api.getModelDefaults).toHaveBeenCalled())
+    expect(within(row).getByRole('button', { name: 'Select Model' })).toBeDisabled()
 
     await act(async () => {
       resolveDefaults(defaultsResponse())
     })
-    await waitFor(() => expect(chatSelect).toHaveValue('fast'))
-    expect(chatSelect).not.toBeDisabled()
+    await waitFor(() => expect(within(row).getByRole('button', { name: 'm1 · Endpoint One' })).not.toBeDisabled())
   })
 
-  it('disables every purpose select while a default save is in flight', async () => {
+  it('disables every purpose selector while a default save is in flight', async () => {
     let resolveSave: (value: ReturnType<typeof defaultsResponse>) => void = () => {}
     api.saveModelDefault.mockImplementationOnce(
       () =>
@@ -386,35 +544,42 @@ describe('Model defaults settings', () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const chatSelect = await within(card).findByLabelText('Chat')
-    const translationSelect = await within(card).findByLabelText('Translation')
-    await waitFor(() => expect(chatSelect).toHaveValue('fast'))
-    await waitFor(() => expect(translationSelect).not.toBeDisabled())
+    const chatRow = purposeRow(card, 'Chat')
+    const noteRow = purposeRow(card, 'Note generation')
+    const chatTrigger = await waitFor(() => modelTrigger(chatRow, 'm1 · Endpoint One'))
+    await waitFor(() => expect(modelTrigger(noteRow, 'm1 · Endpoint One')).not.toBeDisabled())
 
-    await user.selectOptions(chatSelect, 'other')
-    await waitFor(() => expect(api.saveModelDefault).toHaveBeenCalledWith('chat', { profile_id: 'other' }))
-    expect(chatSelect).toBeDisabled()
-    expect(translationSelect).toBeDisabled()
+    await user.click(chatTrigger)
+    await user.click(await screen.findByRole('option', { name: 'm3' }))
+    await waitFor(() =>
+      expect(api.saveModelDefault).toHaveBeenCalledWith('chat', {
+        endpoint_id: 'p2',
+        model: 'm3',
+        thinking: '',
+      }),
+    )
+    expect(modelTrigger(chatRow, 'm1 · Endpoint One')).toBeDisabled()
+    expect(modelTrigger(noteRow, 'm1 · Endpoint One')).toBeDisabled()
 
     await act(async () => {
       resolveSave(defaultsResponse())
     })
-    await waitFor(() => expect(translationSelect).not.toBeDisabled())
+    await waitFor(() => expect(modelTrigger(noteRow, 'm1 · Endpoint One')).not.toBeDisabled())
   })
 
   it.each([
-    ['provider_unsupported', 'This Provider does not support this purpose', 'Old Profile · claude-opus-5-6'],
-    ['provider_unavailable', 'Provider unavailable', 'Old Profile · claude / claude-opus-5-6'],
-  ])('keeps an unavailable profile selectable after %s and uses the automatic default', async (reason, message, optionName) => {
-    const externalOld = {
-      ...profiles[2],
-      profile_id: 'old',
-      name: 'Old Profile',
-      provider_id: 'claude',
-      endpoint_id: reason === 'provider_unsupported' ? '' : 'claude',
-      model: 'claude-opus-5-6',
-    }
-    api.getProfiles.mockResolvedValue({ profiles: [...profiles, externalOld] })
+    [
+      'provider_unsupported',
+      'Saved default Old Profile / claude-opus-5-6 is unavailable (This Provider does not support this purpose). Using the automatic default.',
+      'm1 · Endpoint One',
+    ],
+    [
+      'provider_unavailable',
+      'Saved default Old Profile / claude-opus-5-6 is unavailable (Provider unavailable). Choose another model.',
+      'Model unavailable · Claude Code',
+    ],
+  ])('shows why an invalidated profile default is unavailable after %s and keeps its shown value', async (reason, noticeText, triggerName) => {
+    const endpointId = reason === 'provider_unsupported' ? '' : 'agent:claude'
     api.getModelDefaults.mockResolvedValue(
       defaultsResponse({
         translation: {
@@ -422,11 +587,12 @@ describe('Model defaults settings', () => {
           profile_name: null,
           endpoint_id: 'p1',
           model: 'm1',
+          thinking: '',
           source: 'fallback',
           invalidated: {
             profile_id: 'old',
             profile_name: 'Old Profile',
-            endpoint_id: externalOld.endpoint_id,
+            endpoint_id: endpointId,
             model: 'claude-opus-5-6',
             reason,
           },
@@ -436,17 +602,12 @@ describe('Model defaults settings', () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const translationSelect = await within(card).findByLabelText('Translation')
-    await waitFor(() => expect(translationSelect).toHaveValue('old'))
-    expect(
-      within(translationSelect).getByRole('option', { name: optionName }),
-    ).toBeInTheDocument()
-    expect(screen.getByTestId('default-invalidated-translation')).toHaveTextContent(
-      `Saved default Old Profile / claude-opus-5-6 is unavailable (${message}). Using the automatic default.`,
-    )
+    const row = purposeRow(card, 'Translation')
+    expect(await waitFor(() => modelTrigger(row, triggerName))).toBeInTheDocument()
+    expect(screen.getByTestId('default-invalidated-translation')).toHaveTextContent(noticeText)
   })
 
-  it('shows and selects an effective external Agent Profile default', async () => {
+  it('shows an effective external Agent default', async () => {
     api.getModelDefaults.mockResolvedValue(
       defaultsResponse({
         chat: {
@@ -454,6 +615,7 @@ describe('Model defaults settings', () => {
           profile_name: 'External',
           endpoint_id: 'agent:claude',
           model: 'sonnet',
+          thinking: '',
           source: 'saved',
           invalidated: null,
         },
@@ -462,13 +624,12 @@ describe('Model defaults settings', () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const chatSelect = await within(card).findByLabelText('Chat')
-    await waitFor(() => expect(chatSelect).toHaveValue('external'))
-    expect(within(chatSelect).getByRole('option', { name: 'External · Claude Code / sonnet' })).toBeInTheDocument()
-    expect(within(chatSelect).queryByRole('option', { name: /Automatic/ })).toBeInTheDocument()
+    const row = purposeRow(card, 'Chat')
+    expect(await waitFor(() => modelTrigger(row, 'sonnet · Claude Code'))).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: 'Use automatic choice' })).toBeInTheDocument()
   })
 
-  it('keeps an offline external Agent Profile selected and lets the user switch it back to automatic', async () => {
+  it('keeps an offline external Agent default shown and lets the user switch it back to automatic', async () => {
     const user = userEvent.setup()
     api.getModelDefaults.mockResolvedValue(
       defaultsResponse({
@@ -477,6 +638,7 @@ describe('Model defaults settings', () => {
           profile_name: null,
           endpoint_id: 'p1',
           model: 'm1',
+          thinking: '',
           source: 'fallback',
           invalidated: {
             profile_id: 'external',
@@ -491,41 +653,34 @@ describe('Model defaults settings', () => {
     await renderSettingsPage()
 
     const card = await screen.findByRole('region', { name: 'Default models' })
-    const chatSelect = await within(card).findByLabelText('Chat')
-    await waitFor(() => expect(chatSelect).toHaveValue('external'))
-    expect(within(chatSelect).getByRole('option', { name: 'External · Claude Code / sonnet' })).toBeInTheDocument()
+    const row = purposeRow(card, 'Chat')
+    expect(await waitFor(() => modelTrigger(row, 'sonnet · Claude Code'))).toBeInTheDocument()
     expect(screen.getByTestId('default-invalidated-chat')).toHaveTextContent(
       'Saved default External / sonnet is unavailable (Provider unavailable). Choose another model.',
     )
 
-    await user.selectOptions(chatSelect, '')
+    await user.click(within(row).getByRole('button', { name: 'Use automatic choice' }))
     await waitFor(() => expect(api.saveModelDefault).toHaveBeenCalledWith('chat', { profile_id: null }))
   })
 
   it.each([
     ['endpoint_missing', 'Endpoint removed'],
     ['endpoint_disabled', 'Endpoint disabled'],
-  ])('keeps a saved profile selected after %s and offers another model', async (reason, message) => {
+  ])('keeps a saved default shown after %s and clears it with the automatic choice', async (reason, message) => {
     const user = userEvent.setup()
     const response = defaultsResponse()
     response.defaults.translation.invalidated.reason = reason
     api.getModelDefaults.mockResolvedValue(response)
-    const oldProfile = { ...profiles[0], profile_id: 'old', name: 'Old Profile', endpoint_id: 'p2', model: 'gone-model' }
-    api.getProfiles.mockResolvedValue({ profiles: [...profiles, oldProfile] })
     await renderSettingsPage()
 
     const notice = await screen.findByTestId('default-invalidated-translation')
     expect(notice).toHaveTextContent(
       `Saved default Old Profile / gone-model is unavailable (${message}). Choose another model.`,
     )
-    const select = screen.getByLabelText('Translation')
-    await waitFor(() => expect(select).toHaveValue('old'))
-    expect(
-      within(select).getByRole('option', { name: 'Automatic (currently Endpoint One / m1)' }),
-    ).toBeInTheDocument()
+    const row = purposeRow(screen.getByRole('region', { name: 'Default models' }), 'Translation')
+    expect(await waitFor(() => modelTrigger(row, 'Model unavailable · Endpoint Two'))).toBeInTheDocument()
 
-    await user.selectOptions(select, '')
-
+    await user.click(within(row).getByRole('button', { name: 'Use automatic choice' }))
     await waitFor(() => expect(api.saveModelDefault).toHaveBeenCalledWith('translation', { profile_id: null }))
   })
 })

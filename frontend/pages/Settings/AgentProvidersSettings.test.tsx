@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfilesProvider } from '../../contexts/ProfilesContext'
+import { onModelConfigChange } from '../../lib/modelConfigSync'
 import type { AgentProvider } from '../../services/api'
 import { AgentProvidersSettings } from './AgentProvidersSettings'
 
@@ -136,6 +137,19 @@ describe('AgentProvidersSettings', () => {
         hidden_models: ['claude-opus', 'claude-sonnet'],
       }),
     )
+  })
+
+  it('announces a model config change after disabling a Provider', async () => {
+    const listener = vi.fn()
+    const unsubscribe = onModelConfigChange(listener)
+    const user = userEvent.setup()
+    renderProviders()
+
+    await user.click(await screen.findByRole('switch', { name: 'Enable Claude Code' }))
+
+    await waitFor(() => expect(api.updateAgentProvider).toHaveBeenCalledWith('claude', { enabled: false }))
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
   })
 
   it('toggles a model when its visible label is clicked', async () => {

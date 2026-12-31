@@ -5,7 +5,7 @@
  */
 import * as suggestedPromptsModule from '../../hooks/useSuggestedPrompts'
 import { errorCases, setTestLanguage, testLocale, translateWithKeyLabels, unknownError } from '@/test/localeI18n'
-import { StrictMode } from 'react'
+import { StrictMode, useCallback, useState } from 'react'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
@@ -27,7 +27,7 @@ import { useCourseNoteSelection } from '../../pages/HtmlNotes/useCourseNoteSelec
 import { useNoteManagement } from '../../pages/HtmlNotes/useNoteManagement'
 import { DefaultModelsSettings } from '../../pages/Settings/DefaultModelsSettings'
 import { ProfilesSettings } from '../../pages/Settings/ProfilesSettings'
-import { ChatInterface } from './ChatInterface'
+import { ChatInterface, type ChatInterfaceProps } from './ChatInterface'
 
 // Mock react-i18next
 vi.mock('react-i18next', () => ({
@@ -94,6 +94,7 @@ vi.mock('../../services/api', () => ({
 
 // Import apiService after mock setup
 import { apiService } from '../../services/api'
+import type { ModelCatalogSource } from '../../services/api/types'
 import {
   openingSlot,
   readDraft,
@@ -127,9 +128,81 @@ import {
 const mockRefreshBalance = vi.fn()
 let mockChatModels: { id: string; name: string; endpoint_id: string }[] = []
 let mockConfigStatus = 'ready'
+let mockCatalogStatus: 'loading' | 'ready' | 'failed' = 'ready'
+let mockCatalogError: string | null = null
+let mockCatalogSources: ModelCatalogSource[] | null = null
+const mockCatalogRefresh = vi.hoisted(() => vi.fn(async () => undefined))
+
+function catalogSource(
+  source: string,
+  models: Array<
+    | string
+    | {
+        id: string
+        label?: string
+        thinking_options?: string[]
+        blocked?: Record<string, { code: string; reason: string }>
+      }
+  >,
+  options: Partial<ModelCatalogSource> = {},
+): ModelCatalogSource {
+  return {
+    source,
+    provider_id: 'pi',
+    endpoint_id: source,
+    label: source,
+    kind: 'endpoint',
+    driver: 'openai_chat',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    ...options,
+    models: models.map((model) =>
+      typeof model === 'string'
+        ? { id: model, label: model, thinking_options: [], blocked: {} }
+        : {
+            id: model.id,
+            label: model.label ?? model.id,
+            thinking_options: (model.thinking_options ?? []).map((id) => ({ id, label: id })),
+            blocked: model.blocked ?? {},
+          },
+    ),
+  }
+}
+
+function catalogSources(): ModelCatalogSource[] {
+  if (mockCatalogSources) return mockCatalogSources
+  const grouped = new Map<string, string[]>([['openai', ['gpt-4', 'gpt-5']]])
+  for (const model of mockChatModels) {
+    const list = grouped.get(model.endpoint_id) ?? []
+    if (!list.includes(model.id)) list.push(model.id)
+    grouped.set(model.endpoint_id, list)
+  }
+  return [...grouped].map(([source, models]) => catalogSource(source, models))
+}
+
+function selection(model = 'gpt-4', provider = 'openai', thinking = '', select = vi.fn()) {
+  return { model, provider, thinking, select }
+}
+
+function SelectionHost({
+  initial,
+  ...props
+}: Omit<ChatInterfaceProps, 'selection'> & {
+  initial: { model: string; provider: string; thinking: string }
+}) {
+  const [current, setCurrent] = useState(initial)
+  const select = useCallback(
+    (model: string, provider: string, thinking = '') => {
+      setCurrent(model ? { model, provider, thinking } : initial)
+    },
+    [initial],
+  )
+  return <ChatInterface {...props} selection={{ ...current, select }} />
+}
 vi.mock('../../contexts/EndpointConfigContext', () => ({
   useOptionalEndpointConfig: () => ({
-    chatModels: mockChatModels,
     configStatus: mockConfigStatus,
     endpoints: [
       { endpoint_id: 'openai' },
@@ -139,12 +212,23 @@ vi.mock('../../contexts/EndpointConfigContext', () => ({
     ],
   }),
   useEndpointConfig: () => ({
-    chatModels: mockChatModels,
     configStatus: mockConfigStatus,
-    config: { selectedModels: ['first'] },
     endpoints: [{ endpoint_id: 'openai', display_name: 'OpenAI', model_ids: mockChatModels.map(({ id }) => id) }],
   }),
 }))
+
+vi.mock('../../contexts/ModelCatalogContext', () => {
+  const catalog = () => ({
+    sources: catalogSources(),
+    status: mockCatalogStatus,
+    error: mockCatalogError,
+    refresh: mockCatalogRefresh,
+  })
+  return {
+    useModelCatalog: catalog,
+    useOptionalModelCatalog: catalog,
+  }
+})
 
 vi.mock('../../contexts/AuthContext', () => ({
   IS_LOCAL_AUTH_MODE: true,
@@ -287,16 +371,22 @@ vi.mock('../UserModelSelector', () => ({
   UserModelSelector: ({
     selectedModel,
     selectedProvider,
+    selectedThinking,
     onModelSelect,
     variant,
     purpose,
-    keepSelection,
+    disabled,
   }: any) => (
-    <span data-testid="model-selector" data-purpose={purpose} data-variant={variant} data-keep-selection={Boolean(keepSelection)}>
-      <span data-testid="selected-model" data-provider={selectedProvider}>
+    <span
+      data-testid="model-selector"
+      data-purpose={purpose}
+      data-variant={variant}
+      data-disabled={Boolean(disabled)}
+    >
+      <span data-testid="selected-model" data-provider={selectedProvider} data-thinking={selectedThinking}>
         {selectedModel}
       </span>
-      <button data-testid="pick-model" onClick={() => onModelSelect('gpt-5')}>
+      <button data-testid="pick-model" onClick={() => onModelSelect('gpt-5', 'openai')}>
         Pick model
       </button>
     </span>
@@ -523,6 +613,10 @@ beforeEach(() => {
   localStorage.clear()
   resetLegacyDraftMigration()
   mockConfigStatus = 'ready'
+  mockCatalogStatus = 'ready'
+  mockCatalogError = null
+  mockCatalogSources = null
+  mockCatalogRefresh.mockReset()
   settings.getModelDefaults.mockReset()
   vi.mocked(startSessionTurn)
     .mockReset()
@@ -533,9 +627,7 @@ beforeEach(() => {
 
 describe('ChatInterface - Basic Rendering', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   beforeEach(() => {
@@ -581,7 +673,7 @@ describe('ChatInterface - Basic Rendering', () => {
   })
 
   it('disables send button when no model is selected', () => {
-    render(<ChatInterface {...defaultProps} selectedModelId="" />)
+    render(<ChatInterface {...defaultProps} selection={selection('', '')} />)
 
     const buttons = screen.getAllByRole('button')
     const sendBtn = buttons.find((btn) => btn.querySelector('[data-testid="arrow-up-icon"]'))
@@ -601,9 +693,7 @@ describe('ChatInterface - Basic Rendering', () => {
 
 describe('ChatInterface - Message Submission', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   beforeEach(() => {
@@ -768,9 +858,7 @@ describe('ChatInterface - Message Submission', () => {
 
 describe('ChatInterface - Agent steps', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   beforeEach(() => {
@@ -872,9 +960,7 @@ describe('ChatInterface - Agent steps', () => {
 
 describe('ChatInterface - Scroll following', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   function sessionFor(noteId: string, question: string) {
@@ -921,9 +1007,7 @@ describe('ChatInterface - Scroll following', () => {
 
 describe('ChatInterface - Quoted Context Integration', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   beforeEach(() => {
@@ -1280,9 +1364,7 @@ describe('ChatInterface - Quoted Context Integration', () => {
 
 describe('ChatInterface - Token Balance Refresh', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   beforeEach(() => {
@@ -1346,52 +1428,201 @@ describe('ChatInterface - Token Balance Refresh', () => {
   })
 })
 
-describe('ChatInterface - multi-endpoint models', () => {
+describe('ChatInterface - model catalog checks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockChatModels = []
   })
 
-  it.each([
-    ['studio', 'studio'],
-    ['', 'lab'],
-    [undefined, 'lab'],
-  ])('uses the selected endpoint or looks it up when provider is %s', async (provider, expected) => {
-    mockChatModels = [{ id: 'qwen3.8:27b', name: 'qwen3.8:27b', endpoint_id: 'lab' }]
+  it('sends the selected model with its own source and thinking effort', async () => {
+    mockCatalogSources = [
+      catalogSource('openai', ['gpt-4']),
+      catalogSource('lab', [{ id: 'qwen3.8:27b', thinking_options: ['low', 'high'] }]),
+    ]
     const user = userEvent.setup()
 
-    render(<ChatInterface selectedModelId="qwen3.8:27b" onModelSelect={vi.fn()} provider={provider} />)
+    render(<ChatInterface selection={selection('qwen3.8:27b', 'lab', 'high')} />)
     await user.type(screen.getByPlaceholderText('Ask anything...'), 'hi')
     const sendBtn = screen.getAllByRole('button').find((btn) => btn.querySelector('[data-testid="arrow-up-icon"]'))
     await user.click(sendBtn!)
 
-    expect(requestAt()).toMatchObject({ model: 'qwen3.8:27b', provider: expected })
-    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', expected)
+    expect(requestAt()).toMatchObject({ model: 'qwen3.8:27b', provider: 'lab', thinking: 'high' })
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'lab')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
   })
 
-  it.each(['off', 'removed'])('blocks a saved %s endpoint even with a same-name model elsewhere', async (provider) => {
-    mockChatModels = [{ id: 'shared', name: 'Shared', endpoint_id: 'studio' }]
+  it('blocks a deleted source even when another source offers the same model', async () => {
+    mockCatalogSources = [catalogSource('openai', ['shared']), catalogSource('studio', ['shared'])]
     const user = userEvent.setup()
-    render(<ChatInterface selectedModelId="shared" onModelSelect={vi.fn()} provider={provider} />)
+    render(<ChatInterface selection={selection('shared', 'removed')} />)
     await user.type(screen.getByPlaceholderText('Ask anything...'), 'hello{Enter}')
+
     expect(startSessionTurn).not.toHaveBeenCalled()
     expect(screen.getByPlaceholderText('Ask anything...')).toHaveValue('hello')
+    expect(screen.getByRole('alert')).toHaveTextContent('Source removed · Choose another model.')
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   })
 
-  it('keeps the draft until the missing conversation model is replaced', async () => {
+  it('blocks a disabled source even when another source offers the same model', async () => {
+    mockCatalogSources = [
+      catalogSource('studio', ['shared']),
+      catalogSource('off', ['shared'], { usable: false, code: 'endpoint_disabled', reason: 'Endpoint is disabled.' }),
+    ]
     const user = userEvent.setup()
-    render(<ChatInterface selectedModelId="custom" onModelSelect={vi.fn()} provider="" />)
+    render(<ChatInterface selection={selection('shared', 'off')} />)
     await user.type(screen.getByPlaceholderText('Ask anything...'), 'hello{Enter}')
+
+    expect(startSessionTurn).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Source disabled · Choose another model.')
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+  })
+
+  it('blocks a model whose source is unknown', async () => {
+    const user = userEvent.setup()
+    render(<ChatInterface selection={selection('custom', '')} />)
+    await user.type(screen.getByPlaceholderText('Ask anything...'), 'hello{Enter}')
+
     expect(startSessionTurn).not.toHaveBeenCalled()
     expect(screen.getByPlaceholderText('Ask anything...')).toHaveValue('hello')
+    expect(screen.getByRole('alert')).toHaveTextContent('Source unknown · Choose another model.')
+  })
+
+  it('allows typing while the model catalog loads and says why sending waits', async () => {
+    mockCatalogStatus = 'loading'
+    const user = userEvent.setup()
+    render(<ChatInterface selection={selection()} />)
+    const input = screen.getByPlaceholderText('Ask anything...')
+    await user.type(input, 'draft{Enter}')
+
+    expect(startSessionTurn).not.toHaveBeenCalled()
+    expect(input).toHaveValue('draft')
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Your message was not sent because your default model is still loading. Press Enter again when it finishes.',
+    )
+  })
+
+  it('reports a failed model catalog and can retry it', async () => {
+    mockCatalogStatus = 'failed'
+    mockCatalogError = 'catalog offline'
+    const user = userEvent.setup()
+    render(<ChatInterface selection={selection()} />)
+    await user.type(screen.getByPlaceholderText('Ask anything...'), 'hello{Enter}')
+
+    expect(startSessionTurn).not.toHaveBeenCalled()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('catalog offline')
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }))
+    expect(mockCatalogRefresh).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ChatInterface - restored conversation selections', () => {
+  function summary(id: string) {
+    return { id, noteId: 'note-a', title: `Chat ${id}`, messageCount: 2, createdAt: 1, updatedAt: 2 }
+  }
+
+  function storedSession(id: string, extra: Record<string, unknown> = {}) {
+    return {
+      ...summary(id),
+      messages: [
+        { id: `${id}-q`, role: 'user', content: `question of ${id}`, timestamp: new Date() },
+        { id: `${id}-a`, role: 'assistant', content: `answer of ${id}`, timestamp: new Date() },
+      ],
+      ...extra,
+    }
+  }
+
+  async function ask(user: ReturnType<typeof userEvent.setup>, text: string) {
+    await user.type(screen.getByPlaceholderText('Ask anything...'), text)
+    await user.keyboard('{Enter}')
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    mockChatModels = []
+    ;(getSessionsForNote as Mock).mockImplementation(async () => [])
+    ;(getSession as Mock).mockImplementation(async () => null)
+  })
+
+  it('restores a conversation from the second source with its thinking effort and sends with both', async () => {
+    mockCatalogSources = [
+      catalogSource('openai', ['gpt-4', 'gpt-5']),
+      catalogSource('lab', [{ id: 'qwen3.8:27b', thinking_options: ['low', 'high'] }]),
+    ]
+    ;(getSessionsForNote as Mock).mockResolvedValue([summary('s1')])
+    ;(getSession as Mock).mockResolvedValue(
+      storedSession('s1', { model: 'qwen3.8:27b', provider: 'lab', thinking: 'high' }),
+    )
+    const user = userEvent.setup()
+    render(<SelectionHost initial={{ model: 'gpt-4', provider: 'openai', thinking: '' }} noteId="note-a" />)
+
+    await screen.findByText('answer of s1')
+    expect(screen.getByTestId('selected-model')).toHaveTextContent('qwen3.8:27b')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'lab')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
+
+    await ask(user, 'follow up')
+
+    expect(requestAt()).toMatchObject({
+      model: 'qwen3.8:27b',
+      provider: 'lab',
+      thinking: 'high',
+      userMessage: { content: 'follow up' },
+    })
+  })
+
+  it('blocks a conversation whose source was deleted and saves the replacement with three fields', async () => {
+    mockCatalogSources = [
+      catalogSource('openai', ['gpt-4', { id: 'gpt-5', thinking_options: ['high'] }]),
+    ]
+    ;(getSessionsForNote as Mock).mockResolvedValue([summary('s1')])
+    ;(getSession as Mock).mockResolvedValue(
+      storedSession('s1', { model: 'retired-model', provider: 'gone', thinking: 'high' }),
+    )
+    const user = userEvent.setup()
+    render(<SelectionHost initial={{ model: 'gpt-4', provider: 'openai', thinking: '' }} noteId="note-a" />)
+
+    await screen.findByText('answer of s1')
+    expect(screen.getByRole('alert')).toHaveTextContent('Source removed · Choose another model.')
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+
+    await user.type(screen.getByPlaceholderText('Ask anything...'), 'retry')
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+
+    await user.click(screen.getByTestId('pick-model'))
+
+    expect(setSessionModel).toHaveBeenCalledWith('s1', 'gpt-5', 'openai', 'high')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(requestAt()).toMatchObject({
+      model: 'gpt-5',
+      provider: 'openai',
+      thinking: 'high',
+      userMessage: { content: 'retry' },
+    })
+  })
+
+  it('restores a conversation with a model but no source and blocks sending until it is replaced', async () => {
+    ;(getSessionsForNote as Mock).mockResolvedValue([summary('s1')])
+    ;(getSession as Mock).mockResolvedValue(storedSession('s1', { model: 'gpt-4', provider: null, thinking: null }))
+    const user = userEvent.setup()
+    render(<SelectionHost initial={{ model: 'gpt-4', provider: 'openai', thinking: '' }} noteId="note-a" />)
+
+    await screen.findByText('answer of s1')
+    expect(screen.getByTestId('selected-model')).toHaveTextContent('gpt-4')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', '')
+    expect(screen.getByRole('alert')).toHaveTextContent('Source unknown · Choose another model.')
+
+    await ask(user, 'blocked')
+    expect(startSessionTurn).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText('Ask anything...')).toHaveValue('blocked')
   })
 })
 
 describe('ChatInterface - stream lifecycle', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   function sessionFor(noteId: string) {
@@ -1513,9 +1744,7 @@ describe('ChatInterface - stream lifecycle', () => {
 
 describe('ChatInterface - message operations', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   function emptySession(noteId: string) {
@@ -2006,9 +2235,7 @@ describe('ChatInterface - server-side history', () => {
     { id: 'gpt-5', name: 'GPT-5', endpoint_id: 'lab' },
   ]
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   function summary(id: string, extra: Record<string, unknown> = {}) {
@@ -2191,39 +2418,61 @@ describe('ChatInterface - server-side history', () => {
     ).toBeInTheDocument()
   })
 
-  it('opens the most recent conversation of the note with its messages and restores its model', async () => {
-    const onModelSelect = vi.fn()
+  it('opens the most recent conversation of the note with its messages and restores its selection', async () => {
+    const select = vi.fn()
     ;(getSessionsForNote as Mock).mockImplementation(async () => [summary('s2'), summary('s1')])
-    ;(getSession as Mock).mockImplementation(async (id: string) => storedSession(id, { model: 'gpt-5' }))
-    render(<ChatInterface {...defaultProps} onModelSelect={onModelSelect} noteId="note-a" />)
+    ;(getSession as Mock).mockImplementation(async (id: string) =>
+      storedSession(id, { model: 'gpt-5', provider: 'studio', thinking: 'high' }),
+    )
+    render(
+      <ChatInterface
+        {...defaultProps}
+        selection={selection('gpt-4', 'openai', '', select)}
+        noteId="note-a"
+      />,
+    )
 
     expect(await screen.findByText('answer of s2')).toBeInTheDocument()
 
     expect(getSession).toHaveBeenCalledWith('s2')
     expect(screen.getByTestId('active-session')).toHaveTextContent('s2')
-    expect(onModelSelect).toHaveBeenCalledWith('gpt-5')
+    expect(select).toHaveBeenCalledWith('gpt-5', 'studio', 'high')
   })
 
-  it('keeps an unavailable conversation model until the user chooses another', async () => {
-    const onModelSelect = vi.fn()
+  it('restores a conversation model that is no longer in the catalog without changing it', async () => {
+    const select = vi.fn()
     ;(getSessionsForNote as Mock).mockImplementation(async () => [summary('s1')])
     ;(getSession as Mock).mockImplementation(async (id: string) => storedSession(id, { model: 'retired-model' }))
-    render(<ChatInterface {...defaultProps} onModelSelect={onModelSelect} noteId="note-a" />)
+    render(
+      <ChatInterface
+        {...defaultProps}
+        selection={selection('gpt-4', 'openai', '', select)}
+        noteId="note-a"
+      />,
+    )
 
     await screen.findByText('answer of s1')
 
-    expect(onModelSelect).toHaveBeenCalledWith('retired-model')
+    expect(select).toHaveBeenCalledWith('retired-model', '', '')
   })
 
-  it.each(['loading', 'failed'])('restores the saved model when the endpoint catalog is %s', async (status) => {
-    mockConfigStatus = status
-    const onModelSelect = vi.fn()
+  it.each(['loading', 'failed'])('restores the saved selection while the model catalog is %s', async (status) => {
+    mockCatalogStatus = status as 'loading' | 'failed'
+    const select = vi.fn()
     ;(getSessionsForNote as Mock).mockResolvedValue([summary('s1')])
-    ;(getSession as Mock).mockResolvedValue(storedSession('s1', { model: 'custom-model' }))
-    render(<ChatInterface {...defaultProps} onModelSelect={onModelSelect} noteId="note-a" />)
+    ;(getSession as Mock).mockResolvedValue(
+      storedSession('s1', { model: 'custom-model', provider: 'lab', thinking: 'low' }),
+    )
+    render(
+      <ChatInterface
+        {...defaultProps}
+        selection={selection('gpt-4', 'openai', '', select)}
+        noteId="note-a"
+      />,
+    )
 
     await screen.findByText('answer of s1')
-    expect(onModelSelect).toHaveBeenCalledWith('custom-model')
+    expect(select).toHaveBeenCalledWith('custom-model', 'lab', 'low')
   })
 
   it('offers edit, retry and regenerate only once a model is available', async () => {
@@ -2234,33 +2483,41 @@ describe('ChatInterface - server-side history', () => {
       model: null,
       messages: [session.messages[0], { ...session.messages[1], status: 'stopped', parentId: 's1-q' }],
     })
-    const onModelSelect = vi.fn()
-    const props = { ...defaultProps, noteId: 'note-a', onModelSelect }
-    const { rerender } = render(<ChatInterface {...props} selectedModelId="" />)
+    const select = vi.fn()
+    const props = { ...defaultProps, noteId: 'note-a' }
+    const { rerender } = render(
+      <ChatInterface {...props} selection={selection('', '', '', select)} />,
+    )
     await screen.findByText('answer of s1')
-    expect(onModelSelect).toHaveBeenCalledWith('')
+    expect(select).toHaveBeenCalledWith('', '')
     for (const name of ['Edit', 'Retry', 'Regenerate']) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
     }
 
-    rerender(<ChatInterface {...props} />)
+    rerender(<ChatInterface {...props} selection={selection()} />)
     for (const name of ['Edit', 'Retry', 'Regenerate']) {
       expect(screen.getByRole('button', { name })).toBeEnabled()
     }
   })
 
-  it('saves the model picked in a saved conversation on that conversation', async () => {
+  it('saves the model, source and thinking effort picked in a saved conversation', async () => {
     const user = userEvent.setup()
-    const onModelSelect = vi.fn()
+    const select = vi.fn()
     ;(getSessionsForNote as Mock).mockImplementation(async () => [summary('s1')])
     ;(getSession as Mock).mockImplementation(async (id: string) => storedSession(id))
-    render(<ChatInterface {...defaultProps} onModelSelect={onModelSelect} noteId="note-a" />)
+    render(
+      <ChatInterface
+        {...defaultProps}
+        selection={selection('gpt-4', 'openai', '', select)}
+        noteId="note-a"
+      />,
+    )
     await screen.findByText('answer of s1')
 
     await user.click(screen.getByTestId('pick-model'))
 
-    expect(onModelSelect).toHaveBeenCalledWith('gpt-5')
-    expect(setSessionModel).toHaveBeenCalledWith('s1', 'gpt-5')
+    expect(select).toHaveBeenLastCalledWith('gpt-5', 'openai', '')
+    expect(setSessionModel).toHaveBeenCalledWith('s1', 'gpt-5', 'openai', '')
   })
 
   it('leaves a draft without a saved model change until its first turn', async () => {
@@ -2701,7 +2958,7 @@ describe('ChatInterface - server-side history', () => {
     const original = JSON.stringify(vi.mocked(startSessionTurn).mock.calls[0])
     expect(screen.getByText('resume')).toBeVisible()
     expect(followTurn).not.toHaveBeenCalled()
-    view.rerender(<ChatInterface {...defaultProps} selectedModelId="gpt-5" noteId="note-a" />)
+    view.rerender(<ChatInterface {...defaultProps} selection={selection('gpt-5')} noteId="note-a" />)
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     expect(JSON.stringify(vi.mocked(startSessionTurn).mock.calls[1])).toBe(original)
     expect(screen.getAllByText('resume')).toHaveLength(1)
@@ -2930,7 +3187,7 @@ describe('ChatInterface - server-side history', () => {
     await waitFor(() => expect(screen.getByText('second answer')).toBeInTheDocument())
 
     await user.click(screen.getByTestId('pick-model'))
-    rerender(<ChatInterface {...defaultProps} selectedModelId="gpt-5" noteId="note-a" />)
+    rerender(<ChatInterface {...defaultProps} selection={selection('gpt-5')} noteId="note-a" />)
     await user.click(screen.getByRole('button', { name: 'Regenerate' }))
 
     await waitFor(() => expect(streams).toHaveLength(1))
@@ -3124,7 +3381,7 @@ describe('ChatInterface - server-side history', () => {
 
     view.rerender(<ChatInterface {...defaultProps} noteId="note-a" documentMarkdown="### Entropy" />)
     expect(screen.getByRole('button', { name: 'Explain “Entropy” with an example' })).toBeEnabled()
-    view.rerender(<ChatInterface {...defaultProps} selectedModelId="" noteId="note-b" documentMarkdown="### Gravity" />)
+    view.rerender(<ChatInterface {...defaultProps} selection={selection('', '')} noteId="note-b" documentMarkdown="### Gravity" />)
     expect(await screen.findByRole('button', { name: 'Explain “Gravity” with an example' })).toBeDisabled()
     expect(screen.queryByText('Entropy')).not.toBeInTheDocument()
     expect(startSessionTurn).not.toHaveBeenCalled()
@@ -3443,13 +3700,14 @@ describe('ChatInterface - server-side history', () => {
     return { defaults: { chat } }
   }
 
-  function pendingDefaults() {
+  function pendingDefaults(times = 1) {
     let resolve!: (response: ReturnType<typeof defaultsFor>) => void
     let reject!: (error: Error) => void
-    settings.getModelDefaults.mockReturnValueOnce(new Promise((done, fail) => {
+    const pending = new Promise((done, fail) => {
       resolve = done
       reject = fail
-    }))
+    })
+    for (let index = 0; index < times; index += 1) settings.getModelDefaults.mockReturnValueOnce(pending)
     return { resolve, reject }
   }
 
@@ -3470,9 +3728,7 @@ describe('ChatInterface - server-side history', () => {
     return hidden ? null : (
       <ChatInterface
         noteId={notes.selectedNote?.taskId ?? null}
-        selectedModelId={notes.selectedChatModel}
-        provider={notes.selectedChatProvider}
-        onModelSelect={notes.setSelectedChatModel}
+        selection={notes.chatSelection}
       />
     )
   }
@@ -3533,7 +3789,7 @@ describe('ChatInterface - server-side history', () => {
       expect(requestAt()).toMatchObject({ model, provider: 'openai', userMessage: { content: 'Pending' } })
     }
 
-    it('waits for the edited default profile after a failed refresh before sending a new draft', async () => {
+    it('reports a failed refresh after a profile edit and keeps the saved default for the next draft', async () => {
       setTestLanguage('en')
       const user = userEvent.setup()
       const profile = {
@@ -3553,13 +3809,17 @@ describe('ChatInterface - server-side history', () => {
       await user.click(screen.getByRole('button', { name: 'Save profile' }))
       expect(settings.updateProfile).toHaveBeenCalledWith('p1', expect.objectContaining({ model: 'second' }))
       view.rerender(<ProfilesProvider><DefaultModelsSettings /></ProfilesProvider>)
-      expect(screen.getByLabelText('Chat')).toBeDisabled()
       await act(async () => refresh.reject(new ApiError('Defaults unavailable', 500, 'Server Error')))
       expect(screen.getByRole('alert')).toHaveTextContent('Defaults unavailable')
-      expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
-      settings.getModelDefaults.mockResolvedValueOnce(defaultsFor('second'))
       view.rerender(<NotesChat />)
-      await retryDraft('second')
+      await waitFor(() => expect(screen.getByTestId('selected-model')).toHaveTextContent('shared'))
+      await ask(user, 'after refresh')
+      expect(startSessionTurn).toHaveBeenCalledOnce()
+      expect(requestAt()).toMatchObject({
+        model: 'shared',
+        provider: 'openai',
+        userMessage: { content: 'after refresh' },
+      })
     })
 
     it('disables settings controls during a retry', async () => {
@@ -3572,9 +3832,10 @@ describe('ChatInterface - server-side history', () => {
       const retry = await screen.findByRole('button', { name: 'Retry' })
       await user.click(retry)
       expect(retry).toBeDisabled()
-      expect(screen.getByLabelText('Chat')).toBeDisabled()
+      const chatDefaults = screen.getByRole('group', { name: 'Chat' })
+      expect(within(chatDefaults).getByTestId('model-selector')).toHaveAttribute('data-disabled', 'true')
       await act(async () => pending.resolve(defaultsFor('shared')))
-      expect(screen.getByLabelText('Chat')).toBeEnabled()
+      expect(within(chatDefaults).getByTestId('model-selector')).toHaveAttribute('data-disabled', 'false')
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
@@ -3868,9 +4129,7 @@ describe('ChatInterface - server-side history', () => {
 
 describe('ChatInterface - chat scope, attachments and instructions', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
 
   const courses = [
@@ -4706,9 +4965,7 @@ describe('ChatInterface - chat scope, attachments and instructions', () => {
 
 describe('ChatInterface - unsent questions and recovery', () => {
   const defaultProps = {
-    selectedModelId: 'gpt-4',
-    onModelSelect: vi.fn(),
-    provider: 'openai' as const,
+    selection: selection(),
   }
   const conflictNotice =
     'Another window started an answer in this conversation, so your question was not sent. When that answer finishes, send it again; it will follow that answer.'

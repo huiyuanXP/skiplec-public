@@ -19,6 +19,30 @@ vi.mock('../../components/UserModelSelector', () => ({
 }))
 const defaults = vi.hoisted(() => vi.fn())
 vi.mock('../../contexts/ModelDefaultsContext', () => ({ useOptionalModelDefaults: defaults }))
+const catalog = vi.hoisted(() => ({
+  status: 'ready' as const,
+  error: null,
+  refresh: async () => undefined,
+  sources: [
+    {
+      source: 'lecture-endpoint',
+      provider_id: 'pi',
+      endpoint_id: 'lecture-endpoint',
+      label: 'Lecture Endpoint',
+      kind: 'endpoint' as 'endpoint' | 'agent',
+      driver: 'openai_chat',
+      is_default: true,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [{ id: 'lecture-model', label: 'Lecture Model', thinking_options: [], blocked: {} }],
+    },
+  ],
+}))
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalog,
+  useOptionalModelCatalog: () => catalog,
+}))
 
 beforeEach(() => {
   auth.local = true
@@ -248,4 +272,42 @@ it('does not check transcription setup in the hosted edition', () => {
   render(<EnrichNoteDialog isOpen onClose={vi.fn()} onConfirm={vi.fn()} />)
   expect(mockGetTranscriptionSettings).not.toHaveBeenCalled()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('says which model organizes knowledge suggestions when an external Agent writes the note', () => {
+  defaults.mockReturnValue({
+    defaults: {
+      note_generation: {
+        model: 'gpt-5-codex',
+        endpoint_id: 'agent:codex',
+        source: 'saved',
+        invalidated: null,
+      },
+    },
+  })
+  const previousSources = catalog.sources
+  catalog.sources = [
+    ...previousSources,
+    {
+      source: 'agent:codex',
+      provider_id: 'codex',
+      endpoint_id: '',
+      label: 'Codex',
+      kind: 'agent',
+      driver: '',
+      is_default: false,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [{ id: 'gpt-5-codex', label: 'gpt-5-codex', thinking_options: [], blocked: {} }],
+    },
+  ]
+  try {
+    render(<EnrichNoteDialog isOpen onClose={vi.fn()} onConfirm={vi.fn()} />)
+    expect(screen.getByTestId('knowledge-suggestion-note')).toHaveTextContent(
+      'After generation, knowledge suggestions are organized automatically with gpt-5-codex (Codex, Uses login quota).',
+    )
+  } finally {
+    catalog.sources = previousSources
+  }
 })

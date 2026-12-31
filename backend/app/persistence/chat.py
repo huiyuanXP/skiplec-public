@@ -52,6 +52,8 @@ class ConversationRecord:
     title: str
     note_id: str | None
     model: str | None
+    provider: str | None
+    thinking: str | None
     created_at: datetime
     updated_at: datetime
     resource_scope: dict | None = None
@@ -166,6 +168,8 @@ clerk_user_id,
 title,
 CASE WHEN legacy_note_state IS NULL THEN note_id END AS note_id,
 model,
+provider,
+thinking,
 resource_scope,
 custom_instruction,
 created_at,
@@ -195,6 +199,8 @@ INSERT INTO chat_conversations (
     title,
     note_id,
     model,
+    provider,
+    thinking,
     resource_scope,
     custom_instruction,
     created_at,
@@ -206,6 +212,8 @@ VALUES (
     :title,
     CAST(:note_id AS text),
     :model,
+    NULLIF(CAST(:provider AS text), ''),
+    NULLIF(CAST(:thinking AS text), ''),
     CAST(:resource_scope AS jsonb),
     CAST(:custom_instruction AS text),
     CAST(:created_at AS timestamptz),
@@ -260,6 +268,8 @@ c.clerk_user_id,
 c.title,
 c.note_id,
 c.model,
+c.provider,
+c.thinking,
 c.resource_scope,
 c.custom_instruction,
 c.created_at,
@@ -309,6 +319,14 @@ _UPDATE_CONVERSATION_SQL = f"""
 UPDATE chat_conversations
 SET title = COALESCE(CAST(:title AS text), title),
     model = COALESCE(CAST(:model AS text), model),
+    provider = CASE
+        WHEN CAST(:model AS text) IS NULL THEN provider
+        ELSE NULLIF(CAST(:provider AS text), '')
+    END,
+    thinking = CASE
+        WHEN CAST(:model AS text) IS NULL THEN thinking
+        ELSE NULLIF(CAST(:thinking AS text), '')
+    END,
     resource_scope = CASE
         WHEN CAST(:set_resource_scope AS boolean) THEN CAST(:resource_scope AS jsonb)
         ELSE resource_scope
@@ -327,6 +345,14 @@ _APPEND_TOUCH_SQL = f"""
 UPDATE chat_conversations
 SET title = COALESCE(CAST(:title AS text), title),
     model = COALESCE(CAST(:model AS text), model),
+    provider = CASE
+        WHEN CAST(:model AS text) IS NULL THEN provider
+        ELSE NULLIF(CAST(:provider AS text), '')
+    END,
+    thinking = CASE
+        WHEN CAST(:model AS text) IS NULL THEN thinking
+        ELSE NULLIF(CAST(:thinking AS text), '')
+    END,
     updated_at = GREATEST(updated_at, CAST(:updated_at AS timestamptz))
 WHERE id = CAST(:id AS text)
   AND clerk_user_id = :clerk_user_id
@@ -738,6 +764,8 @@ def _conversation(row: dict) -> ConversationRecord:
             title=str(row["title"]),
             note_id=str(row["note_id"]) if row.get("note_id") is not None else None,
             model=str(row["model"]) if row.get("model") is not None else None,
+            provider=str(row["provider"]) if row.get("provider") is not None else None,
+            thinking=str(row["thinking"]) if row.get("thinking") is not None else None,
             created_at=_parse_datetime(row.get("created_at")),
             updated_at=_parse_datetime(row.get("updated_at")),
             resource_scope=_parse_metadata(row.get("resource_scope")),
@@ -836,6 +864,8 @@ def create_conversation(
     note_id: str | None = None,
     *,
     model: str | None = None,
+    provider: str | None = None,
+    thinking: str | None = None,
     created_at: datetime | None = None,
     updated_at: datetime | None = None,
     messages: Sequence[NewMessage] = (),
@@ -853,6 +883,8 @@ def create_conversation(
         "title": title[:256],
         "note_id": note_id,
         "model": model,
+        "provider": provider,
+        "thinking": thinking,
         "resource_scope": json.dumps(resource_scope, separators=(",", ":")) if resource_scope is not None else None,
         "custom_instruction": custom_instruction,
         "created_at": _timestamp(created_at or now),
@@ -1028,10 +1060,15 @@ def update_conversation(
     *,
     title: str | None = None,
     model: str | None = None,
+    provider: str | None = None,
+    thinking: str | None = None,
     resource_scope=UNSET,
     custom_instruction=UNSET,
 ) -> ConversationRecord | None:
-    """Change provided fields; `UNSET` leaves a field as it is and explicit None clears scope/instruction."""
+    """Change provided fields; `UNSET` leaves a field as it is and explicit None clears scope/instruction.
+
+    Giving `model` writes `provider` and `thinking` in the same update, clearing each with an empty value.
+    """
     set_resource_scope = resource_scope is not UNSET
     set_custom_instruction = custom_instruction is not UNSET
     scope_value = (
@@ -1046,6 +1083,8 @@ def update_conversation(
                     "clerk_user_id": clerk_user_id,
                     "title": title[:256] if title is not None else None,
                     "model": model,
+                    "provider": provider,
+                    "thinking": thinking,
                     "set_resource_scope": set_resource_scope,
                     "resource_scope": scope_value,
                     "set_custom_instruction": set_custom_instruction,
@@ -1073,6 +1112,8 @@ def append_messages(
     updated_at: datetime,
     title: str | None = None,
     model: str | None = None,
+    provider: str | None = None,
+    thinking: str | None = None,
     replace_from: str | None = None,
 ) -> ConversationSummary | None:
     """Append messages to an owned conversation; `replace_from` first drops that message and its descendants."""
@@ -1085,6 +1126,8 @@ def append_messages(
                     "clerk_user_id": clerk_user_id,
                     "title": title[:256] if title is not None else None,
                     "model": model,
+                    "provider": provider,
+                    "thinking": thinking,
                     "updated_at": _timestamp(updated_at),
                 },
             )
@@ -1439,6 +1482,8 @@ def create_turn_conversation(
     title: str,
     note_id: str | None,
     model: str,
+    provider: str | None = None,
+    thinking: str | None = None,
     resource_scope: dict | None,
     custom_instruction: str | None,
     keep: int,
@@ -1452,6 +1497,8 @@ def create_turn_conversation(
             "title": title,
             "note_id": note_id,
             "model": model,
+            "provider": provider,
+            "thinking": thinking,
             "resource_scope": json.dumps(resource_scope) if resource_scope is not None else None,
             "custom_instruction": custom_instruction,
             "created_at": now,
@@ -1471,6 +1518,8 @@ def write_turn_question(
     *,
     turn_id: str,
     model: str,
+    provider: str | None = None,
+    thinking: str | None = None,
     question: NewMessage | None,
     parent_id: str,
     replace_from: str | None,
@@ -1483,6 +1532,8 @@ def write_turn_question(
             "clerk_user_id": clerk_user_id,
             "title": None,
             "model": model,
+            "provider": provider,
+            "thinking": thinking,
             "updated_at": _timestamp(datetime.now(UTC)),
         },
     )

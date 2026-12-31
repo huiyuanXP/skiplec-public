@@ -16,6 +16,7 @@ import chatScope from './workbench-chat-scope.mjs'
 import chatDocument from './workbench-chat-document.mjs'
 import chatResume from './workbench-chat-resume.mjs'
 import chatDefaultModel from './workbench-chat-default-model.mjs'
+import modelPicker from './workbench-model-picker.mjs'
 import chatEarlyInput from './workbench-chat-early-input.mjs'
 import addToChat from './workbench-add-to-chat.mjs'
 import outline from './workbench-outline.mjs'
@@ -65,6 +66,7 @@ const scenarios = {
   'chat-document': chatDocument,
   'chat-resume': chatResume,
   'chat-default-model': chatDefaultModel,
+  'model-picker': modelPicker,
   'chat-early-input': chatEarlyInput,
   'add-to-chat': addToChat,
   outline,

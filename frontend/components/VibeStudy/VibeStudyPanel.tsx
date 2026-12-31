@@ -9,13 +9,15 @@ import { cn } from '@/lib/utils'
 import { controlBandButton, controlSegmentButton } from '@/components/ui/controls'
 import { PanelHeader } from '@/components/Workbench/PanelHeader'
 import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
-import type { ChatResourceScope, ProviderName } from '../../services/api'
+import type { ChatResourceScope } from '../../services/api'
 import type { VibeBranchNode } from '../../services/api/vibeStudyApi'
+import type { PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { newNodeId } from '../../agents/vibeStudy/format'
 import { DeepDiveView, type StudyRequest } from './DeepDiveView'
 import type { BranchAnchor, StudyTarget } from './useStudyTree'
 import { ExplainView } from './ExplainView'
 import { DefaultModelNotice } from '../DefaultModelNotice'
+import { ThinkingSelector } from '../ThinkingSelector'
 import { UserModelSelector } from '../UserModelSelector'
 import { noteScoped } from './vibeDocuments'
 import { useObservable, useVibeRuntime } from './vibeRuntime'
@@ -33,13 +35,11 @@ interface VibeStudyPanelProps {
   scope: ChatResourceScope | null
   noteTitle: string
   noteMarkdown?: string
-  model: string
-  modelUnavailable?: boolean
-  provider?: ProviderName
+  /** The chosen model source, model and thinking effort. */
+  selection: PurposeModelSelection
+  /** Why the selected model cannot serve Vibe Study; null when it can. */
+  unavailableReason?: string | null
   driver?: VibeRunContext['driver']
-  selectedProvider?: string
-  onModelSelect?: (modelId: string, provider: string) => void
-  onModelSelectAuto?: (modelId: string, provider: string) => void
   deepLearn: DeepLearnRequest | null
   studySelection?: StudyRequest | null
   onRequestHandled?: () => void
@@ -72,13 +72,9 @@ function Workspace({
   scope,
   noteTitle,
   noteMarkdown,
-  model,
-  modelUnavailable,
-  provider,
+  selection,
+  unavailableReason = null,
   driver,
-  selectedProvider,
-  onModelSelect,
-  onModelSelectAuto,
   deepLearn,
   studySelection,
   onRequestHandled,
@@ -126,8 +122,17 @@ function Workspace({
     [selfTests, scope.task_id],
   )
   const context = useMemo<VibeRunContext | null>(
-    () => (model && !modelUnavailable ? { scope, model, provider, driver } : null),
-    [scope, model, provider, driver, modelUnavailable],
+    () =>
+      selection.model && !unavailableReason
+        ? {
+            scope,
+            model: selection.model,
+            provider: selection.provider,
+            driver,
+            thinking: selection.thinking,
+          }
+        : null,
+    [scope, selection.model, selection.provider, selection.thinking, driver, unavailableReason],
   )
   const contextRef = useRef(context)
   contextRef.current = context
@@ -138,16 +143,25 @@ function Workspace({
   const showTabs = collapseMode !== 'overflow'
   const tabClass = cn(controlBandButton, 'w-auto gap-1 px-2 text-xs font-medium')
   const tabIconClass = controlBandButton
-  const modelSelector = onModelSelect ? (
+  const modelSelector = (
     <UserModelSelector
       purpose="vibe_study"
-      selectedModel={model}
-      selectedProvider={selectedProvider}
-      onModelSelect={onModelSelect}
-      onModelSelectAuto={onModelSelectAuto}
+      selectedModel={selection.model}
+      selectedProvider={selection.provider}
+      selectedThinking={selection.thinking}
+      onModelSelect={(model, provider) => selection.select(model, provider, selection.thinking)}
       variant="composer"
     />
-  ) : undefined
+  )
+  const effortSelector = (
+    <ThinkingSelector
+      model={selection.model}
+      provider={selection.provider}
+      value={selection.thinking}
+      onChange={(thinking) => selection.select(selection.model, selection.provider, thinking)}
+      disabled={!selection.model}
+    />
+  )
   const selectExplain = () => {
     setTab('explain')
     onSelectNode?.()
@@ -304,7 +318,7 @@ function Workspace({
           </span>
         </div>
       </PanelHeader>
-      <DefaultModelNotice model={model} className="mx-2 mt-2" />
+      <DefaultModelNotice model={selection.model} className="mx-2 mt-2" />
       <div
         role="tabpanel"
         hidden={tab !== 'explain'}
@@ -316,7 +330,10 @@ function Workspace({
           noteMarkdown={noteMarkdown}
           context={context}
           readAttempt={readAttempt}
+          selection={selection}
           modelSlot={modelSelector}
+          effortSlot={effortSelector}
+          unavailableReason={unavailableReason}
           onOpen={openNote}
         />
       </div>
@@ -355,7 +372,10 @@ function Workspace({
             <DeepDiveView
               target={{ kind: 'note', id: scope.task_id, title: noteTitle, taskId: scope.task_id }}
               context={context}
+              selection={selection}
               modelSlot={modelSelector}
+              effortSlot={effortSelector}
+              unavailableReason={unavailableReason}
               deferCards={!noteOpened}
               onNoteBranches={onNoteBranches}
               activeId={selected && !selected.pointId ? selected.id : undefined}
@@ -376,7 +396,10 @@ function Workspace({
               key={point.id}
               target={{ ...point, taskId: scope.task_id }}
               context={context}
+              selection={selection}
               modelSlot={modelSelector}
+              effortSlot={effortSelector}
+              unavailableReason={unavailableReason}
               testRequest={selfTests.get(noteScoped(scope.task_id, point.id))?.requestId}
               activeId={selected?.pointId === point.id ? selected.id : undefined}
               studyRevision={studyRevision}

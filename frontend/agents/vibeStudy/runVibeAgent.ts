@@ -38,6 +38,7 @@ export interface VibeRunContext {
   model: string
   provider?: ProviderName
   driver?: EndpointConfig['driver']
+  thinking?: string
 }
 
 export interface VibeRunHandlers<Draft> {
@@ -112,7 +113,14 @@ async function runText(
   let stopReason: StreamingMessage['stop_reason'] | null = null
   try {
     await runPiChatAgent(
-      { message: run.message, model: context.model, provider: context.provider, driver: context.driver, resource_scope: context.scope },
+      {
+        message: run.message,
+        model: context.model,
+        provider: context.provider,
+        driver: context.driver,
+        resource_scope: context.scope,
+        thinking: context.thinking,
+      },
       (chunk: StreamingMessage) => {
         if (chunk.step) {
           // Narration before a tool call is not part of the reply format; the reply restarts after it.

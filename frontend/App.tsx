@@ -11,6 +11,7 @@ import { initPostHog, isShareTelemetryRoute } from './lib/posthog'
 import { redactShareTokensInUrl } from './lib/telemetryPrivacy'
 import { NotificationContainer, NotificationProvider } from './components/NotificationSystem'
 import { EndpointConfigProvider } from './contexts/EndpointConfigContext'
+import { ModelCatalogProvider } from './contexts/ModelCatalogContext'
 import { ModelDefaultsProvider } from './contexts/ModelDefaultsContext'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
 import { CacheProvider } from './contexts/CacheContext'
@@ -190,27 +191,29 @@ export function App({
         <TokenProvider>
           <CacheProvider>
             <EndpointConfigProvider>
-              <ModelDefaultsProvider>
-                <PurposeCatalogProvider snapshot={purposes}>
-                <CommandCatalogProvider snapshot={commands}>
-                <SettingsCatalogProvider snapshot={settingsSections}>
-                <Router>
-                  <PostHogRouteGate client={posthogClient} onReady={handlePostHogReady} />
-                  <PostHogPageview />
-                  <Sentry.ErrorBoundary fallback={<AppErrorFallback />}>
-                    <Suspense fallback={<SkipLecLoader />}>
-                      <Routes>
-                        {routes.items.map((route) => (
-                          <Route key={route.id} path={route.path} element={routeElement(route, routeContext)} />
-                        ))}
-                      </Routes>
-                    </Suspense>
-                  </Sentry.ErrorBoundary>
-                </Router>
-                </SettingsCatalogProvider>
-                </CommandCatalogProvider>
-                </PurposeCatalogProvider>
-              </ModelDefaultsProvider>
+              <ModelCatalogProvider>
+                <ModelDefaultsProvider>
+                  <PurposeCatalogProvider snapshot={purposes}>
+                  <CommandCatalogProvider snapshot={commands}>
+                  <SettingsCatalogProvider snapshot={settingsSections}>
+                  <Router>
+                    <PostHogRouteGate client={posthogClient} onReady={handlePostHogReady} />
+                    <PostHogPageview />
+                    <Sentry.ErrorBoundary fallback={<AppErrorFallback />}>
+                      <Suspense fallback={<SkipLecLoader />}>
+                        <Routes>
+                          {routes.items.map((route) => (
+                            <Route key={route.id} path={route.path} element={routeElement(route, routeContext)} />
+                          ))}
+                        </Routes>
+                      </Suspense>
+                    </Sentry.ErrorBoundary>
+                  </Router>
+                  </SettingsCatalogProvider>
+                  </CommandCatalogProvider>
+                  </PurposeCatalogProvider>
+                </ModelDefaultsProvider>
+              </ModelCatalogProvider>
             </EndpointConfigProvider>
           </CacheProvider>
         </TokenProvider>

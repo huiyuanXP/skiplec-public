@@ -3,7 +3,7 @@ import { StudyConversation } from './StudyConversation'
 import { DeleteConfirmDialog } from '../DeleteConfirmDialog'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMissingDefaults } from '../../hooks/usePurposeModelSelection'
+import { useMissingDefaults, type PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { explainError } from '@/lib/providerErrors'
 import { ArrowLeft, CornerUpLeft, Expand, GitBranch, RefreshCw, Trash2, X } from 'lucide-react'
 import { controlBandButton, controlButton } from '@/components/ui/controls'
@@ -38,8 +38,14 @@ interface DeepDiveViewProps {
   onSelect: (id?: string) => void
   onRevealPassage?: (text: string, start?: number) => void
   testRequest?: number
+  /** The chosen model identity, for retelling. */
+  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
   /** The Vibe Study model selector shown in the bottom row or the open draft. */
   modelSlot?: ReactNode
+  /** The thinking effort selector that belongs with the model selector. */
+  effortSlot?: ReactNode
+  /** Why the selected model cannot serve Vibe Study; null when it can. */
+  unavailableReason?: string | null
 }
 
 function branchCards(nodes: VibeBranchNode[], pending: PendingBranch[]) {
@@ -66,7 +72,10 @@ export function DeepDiveView({
   readAttempt,
   onNoteBranches,
   deferCards,
+  selection,
   modelSlot,
+  effortSlot,
+  unavailableReason,
 }: DeepDiveViewProps) {
   const { t } = useTranslation()
   const missingDefaults = useMissingDefaults()
@@ -202,7 +211,10 @@ export function DeepDiveView({
   const standaloneModelRow =
     modelSlot != null && !showMap && !draft && (target.kind === 'point' || tree.initialLoad) ? (
       <div data-vibe-model-row className="shrink-0 border-t border-border p-3">
-        <div className="flex min-w-0 items-center px-1.5">{modelSlot}</div>
+        <div className="flex min-w-0 items-center gap-1 px-1.5">
+          {modelSlot}
+          {effortSlot}
+        </div>
       </div>
     ) : null
   const waiting = tree.asked.map((request) => (
@@ -346,6 +358,7 @@ export function DeepDiveView({
               placeholder={t('What would you like to ask?')}
               disabled={!context || !canAdd}
               model={modelSlot}
+              effort={effortSlot}
               onCancel={() => setDraft(null)}
               onSend={(q) => {
                 if (add(null, draft, q)) setDraft(null)
@@ -368,8 +381,15 @@ export function DeepDiveView({
             )}
           </div>
         )}
-        {!context && !missingDefaults && (
-          <p className="text-xs text-muted-foreground">{t('Choose a model for Vibe Study first.')}</p>
+        {unavailableReason ? (
+          <p role="status" className="text-xs text-destructive">
+            {unavailableReason}
+          </p>
+        ) : (
+          !context &&
+          !missingDefaults && (
+            <p className="text-xs text-muted-foreground">{t('Choose a model for Vibe Study first.')}</p>
+          )
         )}
         {tree.rootTrashed && (
           <p role="status" className="p-4 text-sm text-muted-foreground">
@@ -512,6 +532,7 @@ export function DeepDiveView({
               pending={c.pending}
               target={target}
               context={context}
+              selection={selection}
               tree={tree}
               onExpand={setExpanded}
               onBranch={add}
@@ -537,6 +558,7 @@ export function DeepDiveView({
             placeholder={t('New question about this note…')}
             disabled={!context || !canAdd}
             model={modelSlot}
+            effort={effortSlot}
             onSend={(question) => add(null, { text: question, source: 'question' }, question)}
           />
         </div>

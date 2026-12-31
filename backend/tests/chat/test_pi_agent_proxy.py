@@ -324,6 +324,38 @@ def test_pi_proxy_bounds_thinking_for_lab_reasoning_models(
 
 
 @pytest.mark.usefixtures("reasoning_vendor")
+@pytest.mark.parametrize("effort", ["none", "medium", "max"])
+def test_pi_proxy_sends_the_selected_thinking_effort(
+    authenticated_client_with_user,
+    monkeypatch,
+    effort,
+):
+    client, _ = authenticated_client_with_user
+    gateway_client = _gateway_client(
+        lines=_openai_sse(
+            {
+                "choices": [{"delta": {"content": "ok", "tool_calls": None}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+        )
+    )
+    _install_gateway(
+        monkeypatch,
+        prepared=_prepared(base_url="https://campus.example.test/v1", provider_id="lab", model="glm-5.3-flash"),
+        client=gateway_client,
+    )
+    request = _proxy_request(provider="lab")
+    request["model"]["id"] = "glm-5.3-flash"
+    request["model"]["effort"] = effort
+    request["options"]["reasoning"] = "minimal"
+
+    response = client.post("/api/chat/pi/api/stream", json=request)
+
+    assert response.status_code == 200
+    assert gateway_client.stream.call_args.kwargs["json"].get("reasoning_effort") == effort
+
+
+@pytest.mark.usefixtures("reasoning_vendor")
 @pytest.mark.parametrize(
     "model",
     [

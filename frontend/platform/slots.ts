@@ -12,6 +12,7 @@ import type { LayoutAction, WorkbenchLayout } from '../components/Workbench/work
 import type { ChatResourceScope, Course, MineruLayoutPage, VideoFile } from '../services/api/types'
 import type { MineruBlockEventSource } from '../lib/mineruBlockEvents'
 import type { NoteWriteback } from '../types/noteWriteback'
+import type { PurposeModelSelection } from '../hooks/usePurposeModelSelection'
 import type { HtmlNoteView } from '../pages/HtmlNotes/types'
 import type { PaperReaderAnnotationsOverview } from '../pages/PaperReader/PaperReaderAnnotationsOverview'
 import type { PaperReaderLensPanel } from '../pages/PaperReader/PaperReaderLensPanel'
@@ -64,14 +65,12 @@ export interface WorkbenchMapOwner {
 }
 
 export interface WorkbenchChatOwner {
-  selectedModelId: string
-  onModelSelect: (modelId: string) => void
+  selection: PurposeModelSelection
   noteId: string | null
   documentMarkdown?: string
   openSession: { sessionId: string; nonce: number } | null
   resourceScope: ChatResourceScope | undefined
   noteWriteback: NoteWriteback
-  provider: string
   quotedContext: QuotedContext | null
   quotedContextVersion: number
   autoConfirmQuotedContext: boolean

@@ -72,7 +72,6 @@ export function EndpointSettings({ hostedAdmin = false, active = true }: { hoste
     configStatus,
     endpointId,
     activeEndpoint,
-    availableModels,
     setEndpoint,
     saveEndpoint,
     testEndpoint,
@@ -102,7 +101,7 @@ export function EndpointSettings({ hostedAdmin = false, active = true }: { hoste
   )
   const [catalog, setCatalog] = useState(() => ({
     endpointId: selectedEndpointId,
-    models: selectedEndpoint?.is_active ? availableModels : [],
+    models: NO_MODELS,
   }))
   // A list belongs to the endpoint it came from and never shows under another one.
   const liveModels = catalog.endpointId === selectedEndpointId ? catalog.models : NO_MODELS

@@ -1,4 +1,4 @@
-"""Endpoint routes, model catalogs, available-models composition and gateway protocol wiring."""
+"""Endpoint routes, model catalogs and gateway protocol wiring."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from app.core.db_models import AuthUser, LLMProviderConfig
 from app.gateway import catalog as gateway_catalog
 from app.gateway.billing import CallAttribution
 from app.gateway.errors import GatewayRequestError
-from app.llm import config_routes, endpoint_config_service
+from app.llm import endpoint_config_service
 from app.llm.endpoint_config_service import EndpointRuntimeConfig
 from app.llm.gpt_handler import GPTHandler
 
@@ -114,11 +114,6 @@ def test_hosted_regular_user_cannot_override_the_platform_provider(monkeypatch, 
     assert models_response.status_code == 404
 
 
-@pytest.fixture
-def local_regular_user(monkeypatch):
-    monkeypatch.setattr(settings, "LOCAL_USER_ROLE", "user")
-
-
 def test_provider_models_are_served_by_gpt_handler(unified_authenticated_client):
     _save_endpoint(unified_authenticated_client, "codexProxy", driver="openai_responses")
     with patch(
@@ -130,197 +125,6 @@ def test_provider_models_are_served_by_gpt_handler(unified_authenticated_client)
     assert response.status_code == 200
     assert response.json()["models"] == [{"id": "gpt-5.5", "name": "gpt-5.5"}]
     mock_list.assert_called_once()
-
-
-def test_available_models_combine_the_default_catalog_with_enabled_keyed_endpoints(
-    monkeypatch, unified_authenticated_client
-):
-    _save_endpoint(unified_authenticated_client, "main", is_active=True, model_ids=["stored"])
-    _save_endpoint(
-        unified_authenticated_client,
-        "extra",
-        api_key="extra-key",
-        model_ids=["shared", "extra-model"],
-    )
-    _save_endpoint(
-        unified_authenticated_client,
-        "disabled",
-        api_key="disabled-key",
-        model_ids=["disabled-model"],
-    )
-    unified_authenticated_client.post("/api/config/endpoints/disabled/enabled", json={"enabled": False})
-    _save_endpoint(
-        unified_authenticated_client,
-        "nokey",
-        api_key="",
-        model_ids=["nokey-model"],
-    )
-
-    monkeypatch.setattr(settings, "LOCAL_USER_ROLE", "admin")
-    monkeypatch.setattr(
-        config_routes,
-        "USER_NOTE_GENERATION_MODELS",
-        [
-            {"id": "shared", "name": "Configured Shared"},
-            {"id": "extra-model", "name": "Configured Extra"},
-            {"id": "not-selectable", "name": "Not Selectable"},
-        ],
-    )
-    monkeypatch.setattr(config_routes, "USER_SLIDE_PARSING_MODELS", [{"id": "live-a", "name": "Slide A"}])
-    monkeypatch.setattr(
-        config_routes,
-        "USER_LECTURE_PARSING_MODELS",
-        [{"id": "extra-model", "name": "Lecture Extra"}],
-    )
-
-    with patch(
-        "app.llm.gpt_handler.gpt_handler.list_models",
-        return_value=[{"id": "live-a", "name": "Live A"}, {"id": "shared", "name": "Live Shared"}],
-    ):
-        response = unified_authenticated_client.get("/api/config/available-models")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["active_endpoint_id"] == "main"
-    assert [m["id"] for m in payload["endpoint_models"]] == ["live-a", "shared", "extra-model"]
-    assert payload["note_generation"] == [
-        {"id": "shared", "name": "Configured Shared"},
-        {"id": "extra-model", "name": "Configured Extra"},
-        {"id": "live-a", "name": "Live A"},
-    ]
-    assert payload["slide_parsing"][0] == {"id": "live-a", "name": "Slide A"}
-    assert [m["id"] for m in payload["parsing"]] == ["live-a", "extra-model", "shared"]
-
-
-def test_available_models_list_enabled_keyed_endpoints_when_the_default_is_disabled(
-    monkeypatch, unified_authenticated_client, store_endpoint
-):
-    store_endpoint(
-        USER,
-        "openrouter",
-        is_active=True,
-        enabled=False,
-        api_key="fake-openrouter-key",
-        model_ids=["off-model"],
-    )
-    _save_endpoint(
-        unified_authenticated_client,
-        "other",
-        api_key="fake-other-key",
-        model_ids=["vision"],
-    )
-    monkeypatch.setattr(
-        config_routes,
-        "USER_SLIDE_PARSING_MODELS",
-        [{"id": "vision", "name": "Vision"}],
-    )
-    monkeypatch.setattr(
-        config_routes,
-        "USER_LECTURE_PARSING_MODELS",
-        [{"id": "vision", "name": "Vision"}],
-    )
-
-    response = unified_authenticated_client.get("/api/config/available-models")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["active_endpoint_id"] == "openrouter"
-    assert payload["endpoint_models"] == [{"id": "vision", "name": "vision"}]
-    assert payload["slide_parsing"] == [{"id": "vision", "name": "Vision"}]
-    assert payload["lecture_parsing"] == [{"id": "vision", "name": "Vision"}]
-
-
-def test_available_models_are_empty_when_only_the_disabled_default_exists(
-    monkeypatch, unified_authenticated_client, store_endpoint
-):
-    store_endpoint(
-        USER,
-        "openrouter",
-        is_active=True,
-        enabled=False,
-        api_key="fake-openrouter-key",
-        model_ids=["off-model"],
-    )
-    monkeypatch.setattr(settings, "LOCAL_USER_ROLE", "admin")
-    monkeypatch.setattr(
-        config_routes,
-        "USER_NOTE_GENERATION_MODELS",
-        [{"id": "off-model", "name": "Off Model"}],
-    )
-
-    response = unified_authenticated_client.get("/api/config/available-models")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["active_endpoint_id"] == "openrouter"
-    assert payload["endpoint_models"] == []
-    assert payload["note_generation"] == []
-    assert payload["parsing"] == []
-    assert payload["slide_parsing"] == []
-    assert payload["lecture_parsing"] == []
-
-
-def test_available_models_regular_users_only_see_configured_purpose_models(
-    monkeypatch, unified_authenticated_client, local_regular_user
-):
-    _save_endpoint(unified_authenticated_client, "main", is_active=True)
-    monkeypatch.setattr(
-        config_routes,
-        "USER_NOTE_GENERATION_MODELS",
-        [{"id": "configured-model", "name": "Configured Model"}],
-    )
-    monkeypatch.setattr(
-        config_routes,
-        "USER_SLIDE_PARSING_MODELS",
-        [{"id": "parse-model", "name": "Allowed Parse Model"}],
-    )
-    monkeypatch.setattr(config_routes, "USER_LECTURE_PARSING_MODELS", [])
-
-    with patch(
-        "app.llm.gpt_handler.gpt_handler.list_models",
-        return_value=[
-            {"id": "configured-model", "name": "Live Configured"},
-            {"id": "parse-model", "name": "Live Parse"},
-            {"id": "unsupported-model", "name": "Live Unsupported"},
-            {"id": "extra-live", "name": "Extra Live"},
-        ],
-    ):
-        response = unified_authenticated_client.get("/api/config/available-models")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert [m["id"] for m in payload["endpoint_models"]] == [
-        "configured-model",
-        "parse-model",
-        "unsupported-model",
-        "extra-live",
-    ]
-    assert payload["note_generation"] == [{"id": "configured-model", "name": "Configured Model"}]
-    assert payload["slide_parsing"] == [{"id": "parse-model", "name": "Allowed Parse Model"}]
-    assert payload["lecture_parsing"] == []
-    assert payload["parsing"] == [{"id": "parse-model", "name": "Allowed Parse Model"}]
-
-
-def test_available_models_are_empty_when_there_are_no_selectable_models(
-    monkeypatch, unified_authenticated_client
-):
-    monkeypatch.setattr(settings, "LOCAL_USER_ROLE", "admin")
-    monkeypatch.setattr(
-        config_routes,
-        "USER_NOTE_GENERATION_MODELS",
-        [{"id": "configured-model", "name": "Configured Model"}],
-    )
-
-    response = unified_authenticated_client.get("/api/config/available-models")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["active_endpoint_id"] == "openrouter"
-    assert payload["endpoint_models"] == []
-    assert payload["note_generation"] == []
-    assert payload["parsing"] == []
-    assert payload["slide_parsing"] == []
-    assert payload["lecture_parsing"] == []
 
 
 def test_configured_model_ids_do_not_mask_live_model_discovery_failure():
@@ -666,14 +470,24 @@ def test_connection_test_without_a_model_reads_only_the_catalog_when_it_is_missi
     assert [method for method, *_ in upstream.requests] == ["GET"]
 
 
-@pytest.mark.parametrize("status", [401, 403])
-def test_connection_test_reports_a_catalog_auth_failure(status):
+_KEY_REJECTED = (
+    "The model service rejected the API key (HTTP 401). Update the key in Settings → Models, then try again."
+)
+_ACCESS_REFUSED = (
+    "The model service refused access (HTTP 403). "
+    "Check that this API key may use the selected model, then try again."
+)
+_RATE_LIMITED = "The model service is limiting requests (HTTP 429). Wait a while, then try again."
+
+
+@pytest.mark.parametrize(("status", "message"), [(401, _KEY_REJECTED), (403, _ACCESS_REFUSED)])
+def test_connection_test_reports_a_catalog_auth_failure(status, message):
     upstream = _FakeUpstream(catalog_status=status)
 
     result = _check_connection(upstream, "openai_chat", None)
 
     assert result["success"] is False
-    assert result["message"] == f"Upstream returned HTTP {status}"
+    assert result["message"] == message
     assert upstream.generation_models() == []
 
 
@@ -705,7 +519,7 @@ def test_connection_test_without_a_model_reports_a_missing_catalog(catalog_statu
 @pytest.mark.parametrize(
     ("catalog_status", "catalog_error", "expected"),
     [
-        (429, None, "Upstream returned HTTP 429"),
+        (429, None, _RATE_LIMITED),
         (503, None, "Upstream returned HTTP 503"),
         (200, "timeout", "Upstream request timed out"),
         (200, "connect-error", "Model catalog request failed"),
@@ -725,8 +539,8 @@ def test_connection_test_without_a_model_reports_a_real_catalog_error(catalog_st
 @pytest.mark.parametrize(
     ("catalog_status", "catalog_error", "expected"),
     [
-        (401, None, "Upstream returned HTTP 401"),
-        (403, None, "Upstream returned HTTP 403"),
+        (401, None, _KEY_REJECTED),
+        (403, None, _ACCESS_REFUSED),
         (200, "connect-error", "Model catalog request failed"),
     ],
     ids=["401", "403", "connect-error"],

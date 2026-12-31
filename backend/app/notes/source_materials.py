@@ -16,6 +16,10 @@ Deletion commits a verified Trash copy and marker before removing the original u
 folder lock. The Trash sidecar tracks deleting, trashed and restoring so retries can reuse a
 staged copy or recognize an interrupted restore. Restoration keeps the copy until the marker
 removal commits.
+
+Adding a recording copies its staged or inline upload under the next free root name and adds
+the media entry (with its subtitle) to `.source_materials.json`; stored files and earlier
+recordings stay untouched.
 """
 
 from __future__ import annotations
@@ -40,8 +44,16 @@ from app.core.errors import capture_error
 from app.document_parsing.description_carryover import preserve_slide_deck
 from app.document_parsing.presigned_upload import (
     MAX_PRESIGNED_FILE_SIZE,
+    added_material_staging_filename,
     material_staging_filename,
     validate_s3_key,
+)
+from app.document_parsing.source_files import (
+    SUBTITLE_UNREADABLE,
+    available_source_name,
+    check_upload_type,
+    decode_uploaded_subtitle,
+    is_reserved_source_name,
 )
 from app.document_parsing.task_service import Task, task_manager
 from app.document_parsing.unfinished_folders import has_finished_note, task_folder_inventory
@@ -61,8 +73,6 @@ from app.notes.course_store import get_course_store
 from app.notes.note_helpers import _get_task_lock
 from app.notes.routes import list_user_notes
 from app.notes.source_materials_state import (
-    _RESERVED_FILES,
-    _ROLE_EXTENSIONS,
     _ROLE_KIND,
     _ROLE_ORDER,
     MaterialEntry,
@@ -106,6 +116,13 @@ class Material:
 
     def as_dict(self) -> dict[str, str]:
         return {"id": self.id, "name": self.name, "kind": self.kind, "role": self.role}
+
+
+@dataclass(frozen=True)
+class AddedRecording:
+    media_key: str
+    media_name: str
+    subtitle_key: str | None = None
 
 
 # --- Paths and locking ----------------------------------------------------------------
@@ -778,16 +795,9 @@ def _clean_filename(raw: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid filename")
     if name.startswith(".") or len(name) > 255:
         raise HTTPException(status_code=400, detail="Invalid filename")
-    if name.lower() in _RESERVED_FILES:
+    if is_reserved_source_name(name):
         raise HTTPException(status_code=400, detail="Reserved filename")
     return name
-
-
-def _validate_material_extension(role: str, filename: str) -> None:
-    extension = os.path.splitext(filename)[1].lower()
-    if extension not in _ROLE_EXTENSIONS.get(role, frozenset()):
-        expected = ", ".join(sorted(_ROLE_EXTENSIONS.get(role, frozenset())))
-        raise HTTPException(status_code=400, detail=f"Unsupported file type for this material; allowed: {expected}")
 
 
 def _validate_uploaded_key(username: str, task_folder: str, key: str) -> str:
@@ -797,7 +807,7 @@ def _validate_uploaded_key(username: str, task_folder: str, key: str) -> str:
     so stored materials and notes can never be accepted as replacement uploads.
     """
     validate_s3_key(key, username)
-    staging_name = material_staging_filename(username, task_folder, key)
+    staging_name = material_staging_filename(username, task_folder, key, allow_added=False)
     if staging_name is None:
         raise HTTPException(status_code=400, detail="Uploaded file is not in this note's replacement staging area")
     return staging_name
@@ -837,15 +847,33 @@ def _reject_existing_input_key(
         raise HTTPException(status_code=400, detail="Uploaded file is already part of this note")
 
 
-def _validate_presigned_object(uploaded_s3_key: str) -> None:
+def _validate_presigned_object(uploaded_s3_key: str, *, empty_detail: str = "File is empty") -> None:
     metadata = S3Service().get_object_metadata(uploaded_s3_key)
     if metadata is None:
         raise HTTPException(status_code=404, detail="Uploaded file was not found in storage")
     size = int(metadata.get("size") or 0)
     if size <= 0:
-        raise HTTPException(status_code=400, detail="File is empty")
+        raise HTTPException(status_code=400, detail=empty_detail)
     if size > MAX_PRESIGNED_FILE_SIZE:
         raise HTTPException(status_code=400, detail="File size exceeds maximum allowed")
+
+
+def _validate_uploaded_subtitle_encoding(uploaded_s3_key: str) -> None:
+    """Reject an uploaded subtitle whose text encoding cannot be recognized."""
+    try:
+        data = S3Service().get_object_bytes(uploaded_s3_key, strict=True)
+    except Exception as exc:
+        raise StorageReadError("Failed to read the uploaded subtitle") from exc
+    if data is None:
+        raise HTTPException(status_code=404, detail="Uploaded file was not found in storage")
+    decode_uploaded_subtitle(data)
+
+
+def _delete_staging_object(uploaded_s3_key: str, reason: str) -> None:
+    try:
+        S3Service().delete_file(uploaded_s3_key, missing_ok=True)
+    except Exception:
+        logger.warning("Failed to remove presigned staging object %s", reason, exc_info=True)
 
 
 def _save_presigned_upload(
@@ -1095,9 +1123,17 @@ def replace_material(
             material = next((item for item in materials if item.id == material_id), None)
             if material is None:
                 raise HTTPException(status_code=404, detail="Material not found")
-            _validate_material_extension(material.role, target_name)
+            check_upload_type(target_name, material.role)
             _reject_existing_input_key(username, task_folder, uploaded_s3_key, materials, tasks)
-            _validate_presigned_object(uploaded_s3_key)
+            if material.role == "subtitle":
+                try:
+                    _validate_presigned_object(uploaded_s3_key, empty_detail=SUBTITLE_UNREADABLE)
+                    _validate_uploaded_subtitle_encoding(uploaded_s3_key)
+                except HTTPException:
+                    _delete_staging_object(uploaded_s3_key, "after rejecting a subtitle")
+                    raise
+            else:
+                _validate_presigned_object(uploaded_s3_key)
             previous_aliases = source_materials_state.read_pdf_hash_aliases(folder_path)
             path_changed = target_name != material.relative_path
             if path_changed and (
@@ -1191,6 +1227,126 @@ def replace_material(
             "materials": [item.as_dict() for item in refreshed],
             "source_change": source_change,
         }
+
+
+# --- Add recording ----------------------------------------------------------------------
+
+
+def _store_local_upload(source_path: str, destination_path: str) -> None:
+    """Stream an uploaded temporary file to its note folder; a failed write leaves nothing behind."""
+    try:
+        os.makedirs(os.path.dirname(destination_path), exist_ok=True)
+        shutil.copyfile(source_path, destination_path)
+        stored = UniversalFileHandler.upload_file(destination_path) or not use_object_storage()
+    except OSError:
+        logger.error("Could not store an added material: %s", destination_path, exc_info=True)
+        stored = False
+    if not stored:
+        try:
+            os.remove(destination_path)
+        except FileNotFoundError:
+            pass
+        raise StorageWriteError("Failed to store the material")
+
+
+def add_recording(
+    current_user: CurrentUser,
+    task_folder: str,
+    *,
+    filename: str,
+    uploaded_s3_key: str | None = None,
+    media_path: str | None = None,
+    subtitle_path: str | None = None,
+    subtitle_filename: str | None = None,
+) -> AddedRecording:
+    """Store a recording added to a finished note under its next free name and list it."""
+    username = current_user.username
+    _validate_folder_name(task_folder)
+    if not filename or not filename.strip():
+        raise HTTPException(status_code=400, detail="Filename is required")
+    if bool(uploaded_s3_key) == bool(media_path):
+        raise HTTPException(status_code=400, detail="Provide one recording upload")
+    if subtitle_path and not subtitle_filename:
+        raise HTTPException(status_code=400, detail="Subtitle filename is required")
+    if subtitle_path:
+        try:
+            with open(subtitle_path, "rb") as subtitle_file:
+                subtitle_bytes = subtitle_file.read()
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="Failed to read the uploaded subtitle") from exc
+        decode_uploaded_subtitle(subtitle_bytes)
+    if uploaded_s3_key:
+        validate_s3_key(uploaded_s3_key, username)
+        if added_material_staging_filename(username, task_folder, uploaded_s3_key) is None:
+            raise HTTPException(status_code=400, detail="Uploaded file is not in this note's recording staging area")
+
+    with _folder_lock(username, task_folder):
+        folder_path = _folder_path(username, task_folder)
+        files = require_note(current_user, task_folder)
+        tasks = task_manager.get_all_tasks(current_user.clerk_user_id)
+        entries = source_materials_state.ensure_state(
+            username=username,
+            task_folder=task_folder,
+            folder_path=folder_path,
+            files=files,
+            tasks=tasks,
+        )
+        taken = {name for name in files if "/" not in name and "\\" not in name}
+        taken.update(entry.relative_path for entry in entries)
+        media_name = available_source_name(filename, taken)
+        subtitle_name = (
+            available_source_name(subtitle_filename, taken | {media_name})
+            if subtitle_path and subtitle_filename
+            else None
+        )
+        media_key: str | None = None
+        subtitle_key: str | None = None
+        try:
+            if uploaded_s3_key:
+                _validate_presigned_object(uploaded_s3_key)
+                stored_media_key = _save_presigned_upload(username, task_folder, media_name, uploaded_s3_key)
+            else:
+                assert media_path is not None
+                _store_local_upload(media_path, os.path.join(folder_path, media_name))
+                stored_media_key = build_s3_key(username, task_folder, media_name)
+            media_key = stored_media_key
+            if subtitle_path and subtitle_name:
+                _store_local_upload(subtitle_path, os.path.join(folder_path, subtitle_name))
+                subtitle_key = build_s3_key(username, task_folder, subtitle_name)
+            added = [
+                MaterialEntry(
+                    role="media",
+                    relative_path=media_name,
+                    original_name=media_name,
+                    keys=(stored_media_key,),
+                )
+            ]
+            if subtitle_key and subtitle_name:
+                added.append(
+                    MaterialEntry(
+                        role="subtitle",
+                        relative_path=subtitle_name,
+                        original_name=subtitle_name,
+                        keys=(subtitle_key,),
+                    )
+                )
+            merged = source_materials_state.with_recordings(entries, added)
+            if not _save_material_state(folder_path, merged):
+                raise HTTPException(status_code=503, detail="Failed to update the source material state")
+        except Exception:
+            if media_key:
+                _replace_key_cleanup(username, task_folder, os.path.join(folder_path, media_name))
+            if subtitle_key and subtitle_name:
+                _replace_key_cleanup(username, task_folder, os.path.join(folder_path, subtitle_name))
+            raise
+
+    assert media_key is not None
+    if uploaded_s3_key:
+        try:
+            S3Service().delete_file(uploaded_s3_key, missing_ok=True)
+        except Exception:
+            logger.warning("Failed to remove presigned staging object after adding recording", exc_info=True)
+    return AddedRecording(media_key=media_key, media_name=media_name, subtitle_key=subtitle_key)
 
 
 # --- Delete and trash restore/purge -----------------------------------------------------

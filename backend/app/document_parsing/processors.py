@@ -17,6 +17,9 @@ from app.document_parsing.helpers import (
     download_artifacts_from_s3,
     get_storage_info_from_tasks,
     needs_s3_download,
+    note_generation_mode,
+    saved_note_chapter,
+    saved_note_mode,
 )
 from app.document_parsing.task_service import (
     TaskStatus,
@@ -24,10 +27,11 @@ from app.document_parsing.task_service import (
     task_manager,
 )
 from app.llm.gpt_handler import gpt_handler
+from app.llm.model_source import agent_provider_id
 from app.note_generation.chaptered.pipeline import (
     finish_generation,
     generate_chaptered_note,
-    resolve_generation_mode,
+    plan_outline,
 )
 from app.note_generation.chaptered.writer import GenerationCancelled
 from app.note_generation.generate_note import get_lecture_name
@@ -51,6 +55,8 @@ async def wait_and_generate_note_task(
     max_wait_time: int = 3600,
     provider: str = "",
     mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
 ):
     """Wait for slides and recording tasks to complete, then generate notes."""
     from app.document_parsing.helpers import get_user_id_by_username
@@ -67,13 +73,26 @@ async def wait_and_generate_note_task(
         note_task = task_manager.get_task(note_task_id) if note_task_id else None
         if not note_task:
             unique_id = os.path.basename(task_folder)
+            selection_result: dict[str, Any] = {
+                "note_base_version": note_store.current_note_version(username, unique_id),
+                "note_selection": {
+                    "model": model,
+                    "provider": provider,
+                    "mode": note_generation_mode(provider, mode),
+                },
+            }
+            if chapter_model:
+                selection_result["chapter_selection"] = {
+                    "model": chapter_model,
+                    "provider": chapter_provider,
+                }
             note_task = task_manager.create_task(
                 task_type=TaskType.NOTE_GENERATION,
                 model=model,
                 original_filename=f"Markdown Note generation for {unique_id}",
                 clerk_user_id=clerk_user_id,
                 short_id=unique_id,
-                result={"note_base_version": note_store.current_note_version(username, unique_id)},
+                result=selection_result,
             )
             note_task_id = note_task.id
 
@@ -124,6 +143,8 @@ async def wait_and_generate_note_task(
             note_task_id=note_task_id,
             provider=provider,
             mode=mode,
+            chapter_model=chapter_model,
+            chapter_provider=chapter_provider,
         )
 
     except Exception as e:
@@ -170,6 +191,8 @@ async def generate_note_task(
     note_task_id: str | None = None,
     provider: str = "",
     mode: str | None = None,
+    chapter_model: str | None = None,
+    chapter_provider: str | None = None,
 ):
     """Generate notes after prerequisite tasks have already completed.
 
@@ -195,16 +218,36 @@ async def generate_note_task(
             return
         if not note_task:
             unique_id = os.path.basename(task_folder)
+            mode = note_generation_mode(provider, mode)
+            selection_result: dict[str, Any] = {
+                "note_base_version": note_store.current_note_version(username, unique_id),
+                "note_selection": {"model": model, "provider": provider, "mode": mode},
+            }
+            if chapter_model and chapter_provider:
+                selection_result["chapter_selection"] = {
+                    "model": chapter_model,
+                    "provider": chapter_provider,
+                }
             note_task = task_manager.create_task(
                 task_type=TaskType.NOTE_GENERATION,
                 model=model,
                 original_filename=f"Markdown Note generation for {unique_id}",
                 clerk_user_id=clerk_user_id,
                 short_id=unique_id,
-                result={"note_base_version": note_store.current_note_version(username, unique_id)},
+                result=selection_result,
             )
             note_task_id = note_task.id
             guard_task_id = note_task_id
+
+        task_result = getattr(note_task, "result", None)
+        if isinstance(task_result, dict):
+            if mode is None:
+                mode = saved_note_mode(task_result)
+            if chapter_model is None or chapter_provider is None:
+                saved_model, saved_provider = saved_note_chapter(task_result)
+                chapter_model = chapter_model or saved_model
+                chapter_provider = chapter_provider or saved_provider
+        generation_mode = note_generation_mode(provider, mode)
 
         slides_task = task_manager.get_task(slides_task_id)
         recording_task = task_manager.get_task(recording_task_id)
@@ -250,7 +293,6 @@ async def generate_note_task(
             folder_owner = note_store._owner_for_folder(local_task_folder)
             if folder_owner is not None:
                 owner = (folder_owner[0], folder_owner[1], "note.md")
-        task_result = getattr(note_task, "result", None)
         stored_base = task_result.get("note_base_version") if isinstance(task_result, dict) else None
         if stored_base is not None:
             base_version = stored_base
@@ -259,26 +301,66 @@ async def generate_note_task(
         else:
             base_version = 0
 
-        provider_config = gpt_handler.get_endpoint_config(clerk_user_id, provider, model)
+        agent_outline = agent_provider_id(provider) is not None
+        chapter_outline_model = (chapter_model or "").strip()
+        chapter_outline_provider = (chapter_provider or "").strip()
+        if generation_mode == "chaptered" and agent_outline:
+            if not chapter_outline_model:
+                raise RuntimeError(
+                    "External Agent Providers generate the outline only; pass chapter_model with a Pi model for the chapter stage."
+                )
+            chapter_config = gpt_handler.get_endpoint_config(
+                clerk_user_id, chapter_outline_provider or None, chapter_outline_model
+            )
+        else:
+            provider_config = gpt_handler.get_endpoint_config(clerk_user_id, provider, model)
         task_manager.update_task_status(note_task_id, TaskStatus.PROCESSING, progress=10)
 
         def stop_if_over() -> None:
             if guard_task_id and task_manager.should_stop(guard_task_id):
                 raise GenerationCancelled(f"Note task {guard_task_id} was cancelled or superseded by a retry")
 
+        should_stop = (lambda: task_manager.should_stop(guard_task_id)) if guard_task_id else None
         generation_id = None
-        if resolve_generation_mode(mode) == "chaptered":
-            _note_content, _manifest = generate_chaptered_note(
-                local_task_folder,
-                model,
-                language=language,
-                lecture_name=get_lecture_name(local_task_folder),
-                clerk_user_id=clerk_user_id,
-                provider=provider_config.endpoint_id,
-                write_note=False,
-                should_stop=(lambda: task_manager.should_stop(guard_task_id)) if guard_task_id else None,
-                task_id=note_task_id,
-            )
+        if generation_mode == "chaptered":
+            if agent_outline:
+                plan = plan_outline(
+                    local_task_folder,
+                    model,
+                    language=language,
+                    lecture_name=get_lecture_name(local_task_folder),
+                    clerk_user_id=clerk_user_id,
+                    provider=provider,
+                    reuse=True,
+                    resume=True,
+                    should_stop=should_stop,
+                    task_id=note_task_id,
+                )
+                _note_content, _manifest = generate_chaptered_note(
+                    local_task_folder,
+                    chapter_outline_model,
+                    language=language,
+                    lecture_name=get_lecture_name(local_task_folder),
+                    clerk_user_id=clerk_user_id,
+                    provider=chapter_config.endpoint_id,
+                    reuse=True,
+                    write_note=False,
+                    should_stop=should_stop,
+                    task_id=note_task_id,
+                    plan=plan,
+                )
+            else:
+                _note_content, _manifest = generate_chaptered_note(
+                    local_task_folder,
+                    model,
+                    language=language,
+                    lecture_name=get_lecture_name(local_task_folder),
+                    clerk_user_id=clerk_user_id,
+                    provider=provider_config.endpoint_id,
+                    write_note=False,
+                    should_stop=should_stop,
+                    task_id=note_task_id,
+                )
             generation_id = _manifest.generation
         else:
             _note_content = generate_markdown_note_from_task(

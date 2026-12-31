@@ -209,7 +209,7 @@ Data API 实现是 [`persistence/knowledge_points.py` 与 `knowledge_relations.p
 
 **决定**：`POST /api/knowledge/suggestions/{id}/decision` 接受 `accept`、`ignore`、`restore`。加入走 `KnowledgeService.create_point`，知识点沿用建议的 id，同名规则与手动新建相同。
 
-**模型与用量**：用途 `knowledge_suggestion` 默认跟随笔记生成，固定请求 `reasoning_effort=low`，经网关以任务 id 记账。等待决定的建议达到 1000 个时暂停抽取。
+**模型与用量**：用途 `knowledge_suggestion` 的模型和来源由 `_scan_model` 决定：用户为 `knowledge_suggestion` 保存过默认 Profile 时用该用途默认；没保存默认时跟随写出这篇笔记的来源和模型，`document_parsing/helpers.py` 的 `saved_writer_selections` 把该笔记的 `NOTE_GENERATION` 与 `NOTE_ENRICHMENT` 任务按创建时间从新到旧排列，跳过 `failed` 与 `cancelled` 的任务，取第一条给出模型和来源的任务：`NOTE_GENERATION` 任务依次取 `outline_review.chapter_model` / `chapter_provider`（外部 Agent 只写提纲时由这个 Endpoint 写章）、`chapter_selection`、`note_selection`，`NOTE_ENRICHMENT` 任务取 `workflow`；分步重新生成只在重跑笔记步骤时写入 `note_selection`，只重跑资料解析的任务没有写稿记录，继续看更早的写稿任务；没有可用写稿任务时用 `knowledge_suggestion` 默认（`fallback_purpose="note_generation"`，即跟随笔记生成默认），模型为空时回落 `USER_NOTE_GENERATION_MODELS[0]`。选出的来源和模型经 `resolve_endpoint_for_dispatch` 与 `validate_user_model_access(..., "note_generation", ...)` 校验，固定请求 `reasoning_effort=low`（上游因该参数返回 400 时去掉它重试一次），经网关以任务 id 记账。等待决定的建议达到 1000 个时暂停抽取。
 
 表 `knowledge_suggestions`、`knowledge_note_scans`、`term_lookups` 与 `knowledge_points` 的 `aliases`、`source_url`、`definition_source` 由 `0058_knowledge_suggestions.sql` 和 Alembic revision `d7a2f8c4b1e6` 添加。彻底删除笔记时清除它的抽取记录，删除账户时清除建议与抽取记录；`term_lookups` 只含标题和条目内容，各账户共用。
 

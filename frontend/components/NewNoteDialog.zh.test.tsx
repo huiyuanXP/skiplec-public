@@ -6,29 +6,53 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { NoteFile } from '../types'
 import { NewNoteDialog } from './NewNoteDialog'
 
-const model = { id: 'gpt-4', name: 'GPT-4', endpoint_id: 'local' }
-const endpoint = { endpoint_id: model.endpoint_id, display_name: '内置' }
+const catalog = {
+  status: 'ready' as const,
+  error: null,
+  refresh: async () => undefined,
+  sources: [
+    {
+      source: 'local',
+      provider_id: 'pi',
+      endpoint_id: 'local',
+      label: '内置',
+      kind: 'endpoint' as const,
+      driver: 'openai_chat',
+      is_default: true,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [{ id: 'gpt-4', label: 'GPT-4', thinking_options: [], blocked: {} }],
+    },
+  ],
+}
+const defaults = {
+  defaults: {
+    note_generation: { endpoint_id: 'local', model: 'gpt-4', source: 'saved', invalidated: null },
+  },
+  saveDefault: vi.fn(),
+}
 
 vi.mock('../contexts/AuthContext', () => ({
   get IS_LOCAL_AUTH_MODE() {
     return true
   },
+  useAuth: () => ({ isAdmin: false, user: { username: 'testuser' } }),
 }))
 vi.mock('../contexts/TokenContext', () => ({
   useToken: () => ({ balance: 1000, refreshBalance: vi.fn() }),
 }))
-vi.mock('../contexts/ModelDefaultsContext', () => ({ useOptionalModelDefaults: () => null }))
-vi.mock('../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => ({ configStatus: 'ready', activeEndpoint: endpoint, endpoints: [endpoint], chatModels: [model] }),
+vi.mock('../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => catalog,
+  useOptionalModelCatalog: () => catalog,
+}))
+vi.mock('../contexts/ModelDefaultsContext', () => ({
+  useOptionalModelDefaults: () => defaults,
+  useModelDefaults: () => defaults,
 }))
 const transcription = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('../services/api', () => ({
   apiService: {
-    getAvailableModels: async () => ({
-      note_generation: [model],
-      slide_parsing: [model],
-      lecture_parsing: [model],
-    }),
     getTranscriptionSettings: () => transcription.get(),
   },
 }))
@@ -37,7 +61,7 @@ vi.mock('../lib/noteFilePreview', () => ({
   loadNoteFilePreview: async (file: NoteFile) => file.type === 'slides' ? 'blob:preview' : null,
 }))
 
-const allowed = /\b(?:PDF|SRT|VTT|TXT|GPT-4|English|Español|Français|Deutsch)\b|录屏\.mp4|讲义\.pdf/g
+const allowed = /\b(?:PDF|SRT|VTT|TXT|GPT-4|English|Español|Français|Deutsch)\b|录屏\.mp4|讲义\.pdf|生成后会自动用 GPT-4（内置，按 API 用量计费）整理知识点建议。/g
 
 function expectChineseCopy(dialog: HTMLElement) {
   const leftovers: string[] = []
@@ -91,15 +115,15 @@ it('uses Chinese for new note sources, previews, language choices and model cont
   expect(ui.getByText('支持音频或视频，字幕可选（SRT、VTT 或 TXT）。')).toBeVisible()
   expectChineseCopy(dialog)
   await user.upload(ui.getByLabelText('上传音频或视频文件'), new File(['video'], '录屏.mp4', { type: 'video/mp4' }))
-  await user.upload(ui.getByLabelText('上传演示文稿'), new File(['slides'], '讲义.pdf', { type: 'application/pdf' }))
+  await user.upload(ui.getByLabelText('上传课件（PDF）'), new File(['slides'], '讲义.pdf', { type: 'application/pdf' }))
 
   for (const name of ['使用转写文本', '使用录屏截图', '使用幻灯片截图']) {
     expect(ui.getByRole('checkbox', { name })).toBeVisible()
   }
   await waitFor(() => {
-    for (const name of ['笔记生成模型', '幻灯片解析模型', '录屏解析模型']) {
-      expect(ui.getByRole('button', { name })).toHaveTextContent(model.name)
-    }
+    const selectors = ui.getAllByRole('button', { name: 'GPT-4 · 内置' })
+    expect(selectors).toHaveLength(3)
+    for (const selector of selectors) expect(selector).toHaveTextContent('GPT-4')
   })
   expect(await ui.findByRole('img', { name: '讲义.pdf 预览' })).toBeVisible()
   const language = ui.getByRole('combobox', { name: '输出语言' })

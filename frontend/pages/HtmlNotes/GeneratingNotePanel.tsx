@@ -1,8 +1,8 @@
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
 import { MarkdownRenderer } from '../../components/MarkdownRenderer'
-import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { endpointIssue } from '../../lib/endpointState'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { blockNotice, modelBlock } from '../../lib/modelCatalog'
 import { UserModelSelector } from '../../components/UserModelSelector'
 import { Check, RotateCcw } from 'lucide-react'
 import { controlButton, controlPrimaryButton } from '@/components/ui/controls'
@@ -11,6 +11,12 @@ import { API_BASE_URL } from '../../services/api'
 import type { FailedImage, OutlineDoc } from '../../services/api/types'
 import { GeneratingNote, GeneratingStage } from '../../types'
 import { getProgressBarColor, getProgressWidth, type RetrySelection, type RetryStageName } from './types'
+import {
+  blockedNoteSelection,
+  savedNoteSelection,
+  switchNoteSelection,
+} from './noteGenerationStreaming'
+import type { UploadStage } from './multiFileUpload'
 import { FailedImagesPanel } from './FailedImagesPanel'
 import { ChapterStreamView } from './ChapterStreamView'
 import { explainError } from '../../lib/providerErrors'
@@ -33,17 +39,18 @@ function ParsingStageRetry({
   onRetry: () => void
 }): JSX.Element {
   const { t } = useTranslation()
-  const issue = endpointIssue(useOptionalEndpointConfig(), provider)
+  const { sources, status } = useModelCatalog()
+  const ready = status === 'ready' && Boolean(model && provider) &&
+    modelBlock(sources, purpose, provider, model) === null
   return (
     <div className="flex min-w-0 items-center gap-2">
       <UserModelSelector
         purpose={purpose}
         selectedModel={model}
         selectedProvider={provider}
-        keepSelection
         onModelSelect={onSelect}
       />
-      <button type="button" disabled={!!issue} onClick={onRetry} className={cn(controlButton, 'h-7 px-2 text-xs')}>
+      <button type="button" disabled={!ready} onClick={onRetry} className={cn(controlButton, 'h-7 px-2 text-xs')}>
         {t('Retry')}
       </button>
     </div>
@@ -71,19 +78,21 @@ const STEP_LABEL_KEYS: Record<string, string> = {
   reconnecting: 'step_reconnecting',
 }
 
+function showsFileList(fileUploads: GeneratingStage['fileUploads']): boolean {
+  return !!fileUploads && (fileUploads.length > 1 || fileUploads.some((file) => file.status === 'error'))
+}
+
 interface GeneratingNotePanelProps {
   generatingNote: GeneratingNote
   retrySelection: RetrySelection | null
-  defaultModel: string
-  provider: string
   onRetryModelSelect: (generatingId: string, stage: RetryStageName, modelId: string, provider: string) => void
-  onRetryStage: (generatingId: string, stageName: 'slides' | 'recording' | 'note', overrideModel?: string) => void
+  onRetryStage: (generatingId: string, stageName: 'slides' | 'recording' | 'note') => void
   onFailedImagesRetry?: (generatingId: string) => void
   onFailedImagesUpdate: (generatingId: string, failedImages: FailedImage[]) => void
   onSkipFailedAndGenerate: (generatingId: string, noteModel: string, provider: string) => void
-  onRetrySlideFile?: (generatingId: string, fileIndex: number) => void
-  onSkipSlideFile?: (generatingId: string, fileIndex: number) => void
-  onForceContinueSlides?: (generatingId: string) => void
+  onRetryFile?: (generatingId: string, stage: UploadStage, fileIndex: number) => void
+  onSkipFile?: (generatingId: string, stage: UploadStage, fileIndex: number) => void
+  onSkipFailedFiles?: (generatingId: string, stage: UploadStage) => void
   /** The user reviewed the outline of a paused generation and starts generating. */
   onSubmitOutlineReview?: (generatingId: string, outline: OutlineDoc) => void
   /** Retry model outline generation for a paused review. */
@@ -100,23 +109,21 @@ interface Announcement {
 export function GeneratingNotePanel({
   generatingNote,
   retrySelection,
-  defaultModel,
-  provider,
   onRetryModelSelect,
   onRetryStage,
   onFailedImagesRetry,
   onFailedImagesUpdate,
   onSkipFailedAndGenerate,
-  onRetrySlideFile,
-  onSkipSlideFile,
-  onForceContinueSlides,
+  onRetryFile,
+  onSkipFile,
+  onSkipFailedFiles,
   onSubmitOutlineReview,
   onRetryOutlineReview,
   onOutlineReviewDraftChange,
 }: GeneratingNotePanelProps): JSX.Element {
   const { t, i18n } = useTranslation()
   const { navigate } = useWorkspaceNavigation()
-  const endpointConfig = useOptionalEndpointConfig()
+  const { sources, status: catalogStatus } = useModelCatalog()
   const [announcement, setAnnouncement] = useState<Announcement | null>(null)
 
   const hasStages = generatingNote.stages && generatingNote.stages.length > 0
@@ -129,14 +136,20 @@ export function GeneratingNotePanel({
   const fallbackStep = enrichmentRetryStep(generatingNote)
 
   const retryParams = generatingNote.retryParams
-  const noteModel = retryParams?.noteModel || retryParams?.model || defaultModel
-  const noteProvider = retryParams?.provider || provider
+  const noteModel = retryParams?.noteModel || retryParams?.model || ''
+  const noteProvider = retryParams?.provider || ''
   const retryForStage = (stage: RetryStageName): RetrySelection | null =>
     retrySelection && retrySelection.generatingId === generatingNote.id && retrySelection.stage === stage
       ? retrySelection
       : null
 
   const noteRetry = retryForStage('note')
+  const savedNote = retryParams ? savedNoteSelection(retryParams) : undefined
+  const noteChoice = { model: noteRetry?.model || noteModel, provider: noteRetry?.provider || noteProvider }
+  const effectiveNote = savedNote ? switchNoteSelection(savedNote, noteChoice) : noteChoice
+  const noteBlock = blockedNoteSelection(sources, effectiveNote)
+  const noteChoiceBlock = modelBlock(sources, 'note_generation', noteChoice.provider, noteChoice.model)
+  const chapterBlock = noteBlock && !noteChoiceBlock ? noteBlock : null
   const noteFailed = generatingNote.stages?.some((stage) => stage.name === 'note' && stage.status === 'error')
   const regenerateFailed =
     Boolean(generatingNote.regenerate) && (hasError || generatingNote.status === 'pending')
@@ -165,13 +178,15 @@ export function GeneratingNotePanel({
     return true
   }
 
-  /** Render per-file upload progress when a stage has fileUploads */
+  /** Render per-file upload progress when a source has several files or a failed file */
   const renderFileUploads = (stage: GeneratingStage) => {
     const { fileUploads } = stage
-    if (!fileUploads || fileUploads.length === 0) return null
+    if (!fileUploads || stage.name === 'note' || !showsFileList(fileUploads)) return null
+    const stageName = stage.name
 
     const completedCount = fileUploads.filter((f) => f.status === 'completed').length
     const hasErrors = fileUploads.some((f) => f.status === 'error')
+    const hasManyFiles = fileUploads.length > 1
 
     return (
       <div className="mt-2 space-y-2">
@@ -199,17 +214,19 @@ export function GeneratingNotePanel({
                   {isError && (
                     <>
                       <button
-                        onClick={() => onRetrySlideFile?.(generatingNote.id, index)}
+                        onClick={() => onRetryFile?.(generatingNote.id, stageName, index)}
                         className={cn(controlButton, 'h-7 px-2 text-xs')}
                       >
                         {t('Retry')}
                       </button>
-                      <button
-                        onClick={() => onSkipSlideFile?.(generatingNote.id, index)}
-                        className={cn(controlButton, 'h-7 px-2 text-xs')}
-                      >
-                        {t('Skip')}
-                      </button>
+                      {hasManyFiles && (
+                        <button
+                          onClick={() => onSkipFile?.(generatingNote.id, stageName, index)}
+                          className={cn(controlButton, 'h-7 px-2 text-xs')}
+                        >
+                          {t('Skip')}
+                        </button>
+                      )}
                     </>
                   )}
                   {isSkipped && <span className="text-xs text-muted-foreground/50">{t('Skipped')}</span>}
@@ -239,9 +256,9 @@ export function GeneratingNotePanel({
           )
         })}
 
-        {hasErrors && (
+        {hasErrors && hasManyFiles && (
           <button
-            onClick={() => onForceContinueSlides?.(generatingNote.id)}
+            onClick={() => onSkipFailedFiles?.(generatingNote.id, stageName)}
             className={cn(controlButton, 'mt-1 h-7 px-3 text-xs')}
           >
             {t('Force Continue')} ({completedCount}/{fileUploads.length} {t('uploaded')})
@@ -292,7 +309,7 @@ export function GeneratingNotePanel({
             const isUploading = stage.status === 'uploading'
             const rowRetry = retryForStage(stage.name)
 
-            const hasFileUploads = stage.fileUploads && stage.fileUploads.length > 0
+            const hasFileUploads = showsFileList(stage.fileUploads)
             const uploadedCount = stage.fileUploads?.filter((f) => f.status === 'completed').length ?? 0
             const totalCount = stage.fileUploads?.length ?? 0
 
@@ -330,13 +347,23 @@ export function GeneratingNotePanel({
                     </span>
                   )}
                   {canRetry && !generatingNote.enrichment && isError && stage.name !== 'note' && (!hasFileUploads || stage.taskId) && (
-                    <ParsingStageRetry
-                      purpose={stage.name === 'slides' ? 'slide_parsing' : 'lecture_parsing'}
-                      model={rowRetry?.model || stage.selection?.model || retryParams?.model || defaultModel}
-                      provider={rowRetry?.provider || stage.selection?.provider || retryParams?.provider || provider}
-                      onSelect={(model, endpoint) => onRetryModelSelect(generatingNote.id, stage.name, model, endpoint)}
-                      onRetry={() => onRetryStage(generatingNote.id, stage.name, rowRetry?.model)}
-                    />
+                    stage.name === 'recording' && !stage.selection ? (
+                      <button
+                        type="button"
+                        onClick={() => onRetryStage(generatingNote.id, stage.name)}
+                        className={cn(controlButton, 'h-7 px-2 text-xs')}
+                      >
+                        {t('Retry')}
+                      </button>
+                    ) : (
+                      <ParsingStageRetry
+                        purpose={stage.name === 'slides' ? 'slide_parsing' : 'lecture_parsing'}
+                        model={rowRetry?.model || stage.selection?.model || ''}
+                        provider={rowRetry?.provider || stage.selection?.provider || ''}
+                        onSelect={(model, endpoint) => onRetryModelSelect(generatingNote.id, stage.name, model, endpoint)}
+                        onRetry={() => onRetryStage(generatingNote.id, stage.name)}
+                      />
+                    )
                   )}
                 </div>
                 {!hasFileUploads && (
@@ -381,12 +408,9 @@ export function GeneratingNotePanel({
               taskId={generatingNote.failedImagesTaskId}
               key={generatingNote.failedImagesTaskId}
               parsingPurpose={imageStage?.name === 'recording' ? 'lecture_parsing' : 'slide_parsing'}
-              defaultModel={imageStage?.selection?.model || defaultModel}
-              provider={imageStage?.selection?.provider || provider}
-              noteSelection={generatingNote.retryParams && {
-                model: generatingNote.retryParams.noteModel || generatingNote.retryParams.model,
-                provider: generatingNote.retryParams.provider,
-              }}
+              defaultModel={imageStage?.selection?.model || ''}
+              provider={imageStage?.selection?.provider || ''}
+              noteSelection={retryParams ? savedNoteSelection(retryParams) : undefined}
               onRetryStart={() => onFailedImagesRetry?.(generatingNote.id)}
               onRetryComplete={(updatedFailedImages) => onFailedImagesUpdate(generatingNote.id, updatedFailedImages)}
               onSkipAndGenerate={(noteModel, provider) => onSkipFailedAndGenerate(generatingNote.id, noteModel, provider)}
@@ -431,17 +455,21 @@ export function GeneratingNotePanel({
                   onModelSelect={(model, selectedProvider) =>
                     onRetryModelSelect(generatingNote.id, 'note', model, selectedProvider)
                   }
-                  keepSelection
                 />
               </div>
               <button
-                disabled={!!endpointIssue(endpointConfig, noteRetry?.provider || noteProvider)}
-                onClick={() => onRetryStage(generatingNote.id, 'note', noteRetry?.model ?? (noteFailed ? undefined : noteModel))}
+                disabled={catalogStatus !== 'ready' || noteBlock !== null}
+                onClick={() => onRetryStage(generatingNote.id, 'note')}
                 className={controlPrimaryButton}
               >
                 {noteFailed && <RotateCcw aria-hidden="true" />}
                 {noteFailed ? t('Retry') : t('Generate Note')}
               </button>
+              {chapterBlock && (
+                <p role="alert" className="basis-full text-xs text-destructive">
+                  {blockNotice(chapterBlock, t)}
+                </p>
+              )}
             </div>
           )}
         </>
@@ -452,10 +480,10 @@ export function GeneratingNotePanel({
           <UserModelSelector
             purpose="note_generation"
             selectedModel={outlineReview.selection?.model ?? outlineReview.modelRejection?.model ?? noteModel}
-            selectedProvider={outlineReview.selection?.provider ?? outlineReview.modelRejection?.endpointId}
+            selectedProvider={outlineReview.selection?.provider ?? outlineReview.modelRejection?.endpointId ?? noteProvider}
             onModelSelect={(model, endpoint) => onRetryModelSelect(generatingNote.id, 'note', model, endpoint)}
             disabled={outlineReview.retrying}
-            keepSelection
+            endpointsOnly
           />
         </div>
       )}

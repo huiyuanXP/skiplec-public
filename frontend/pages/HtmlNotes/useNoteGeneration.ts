@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
 import { useToken } from '../../contexts/TokenContext'
+import { useOptionalModelCatalog } from '../../contexts/ModelCatalogContext'
 import { useTaskNotifications } from '../../components/NotificationSystem'
-import { GeneratingNote, FileUploadState } from '../../types'
+import {
+  GeneratingNote,
+  type NoteStreamSelection,
+  type OutlineReviewResume,
+} from '../../types'
 import type { FailedImage, OutlineDoc } from '../../services/api/types'
+import { blockNotice } from '../../lib/modelCatalog'
 import { StreamingAccumulator, type RetrySelection, type RetryStageName } from './types'
 import { handleCreateNoteFlow, handleRetryStageFlow, type NoteCreationOptions } from './noteCreationFlows'
-import { retryOutlineReviewForGeneratingNote, runNoteStreamingForGeneratingNote } from './noteGenerationStreaming'
+import {
+  blockedNoteSelection,
+  retryOutlineReviewForGeneratingNote,
+  runNoteStreamingForGeneratingNote,
+  savedNoteSelection,
+  switchNoteSelection,
+} from './noteGenerationStreaming'
 import { recoverActiveTasks as recoverActiveTasksImpl } from './taskRecovery'
 import {
   retryNoteEnrichmentFlow,
@@ -16,13 +27,7 @@ import {
   type NoteEnrichmentDeps,
   type NoteEnrichmentRequest,
 } from './noteEnrichmentFlow'
-import {
-  retryFileUpload,
-  skipFileUpload,
-  skipAllFailedUploads,
-  resolveFileSettlement,
-  areAllFilesSettled,
-} from './multiFileUpload'
+import { findUploadBatch, type UploadStage } from './multiFileUpload'
 import { GenerationRegistry } from './generationRegistry'
 import { saveOutlineReviewDraft } from './outlineReviewDraft'
 
@@ -40,16 +45,14 @@ export interface UseNoteGenerationReturn {
     provider: string,
   ) => void
   generationTasks: GenerationRegistry
-  /** Retry a single failed file in a multi-file slides upload */
-  handleRetrySlideFile: (generatingId: string, fileIndex: number) => Promise<void>
-  /** Skip a single failed/pending file in a multi-file slides upload */
-  handleSkipSlideFile: (generatingId: string, fileIndex: number) => Promise<void>
-  /** Skip all failed files and continue with whatever succeeded */
-  handleForceContinueSlides: (generatingId: string) => Promise<void>
+  /** Retry a single failed file upload of a source */
+  handleRetryFile: (generatingId: string, stage: UploadStage, fileIndex: number) => Promise<void>
+  /** Skip a single failed file upload of a source */
+  handleSkipFile: (generatingId: string, stage: UploadStage, fileIndex: number) => Promise<void>
+  /** Skip all failed files of a source upload and continue with whatever succeeded */
+  handleSkipFailedFiles: (generatingId: string, stage: UploadStage) => Promise<void>
   handleCreateNote: (
     options: NoteCreationOptions,
-    selectedChatModel: string,
-    defaultModel: string,
     setIsDialogOpen: React.Dispatch<React.SetStateAction<boolean>>,
     setSelectedNoteId: React.Dispatch<React.SetStateAction<string | null>>,
     fetchNotes: () => Promise<void>,
@@ -57,7 +60,6 @@ export interface UseNoteGenerationReturn {
   handleRetryStage: (
     generatingId: string,
     stageName: 'slides' | 'recording' | 'note',
-    overrideModel?: string,
     setSelectedNoteId?: React.Dispatch<React.SetStateAction<string | null>>,
     fetchNotes?: () => Promise<void>,
     onNoteEnriched?: (taskFolder: string) => void,
@@ -100,7 +102,7 @@ export interface UseNoteGenerationReturn {
 
 export function useNoteGeneration(): UseNoteGenerationReturn {
   const { t } = useTranslation()
-  const { endpointId } = useEndpointConfig()
+  const catalog = useOptionalModelCatalog()
   const { refreshBalance } = useToken()
   const { notifyError, notifySuccess } = useTaskNotifications()
 
@@ -164,7 +166,7 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
   }
 
   // Shared deps object for creation flow functions
-  const buildDeps = () => ({
+  const buildDeps = (provider = '') => ({
     generatingNotes,
     setGeneratingNotes,
     setSelectedGeneratingNoteId,
@@ -172,7 +174,7 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
     generationTasks,
     streamingAccumulatorsRef,
     flushStreamingContent,
-    provider: endpointId,
+    provider,
     notifySuccess,
     notifyError,
     t,
@@ -181,16 +183,12 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
 
   const handleCreateNote = async (
     options: NoteCreationOptions,
-    selectedChatModel: string,
-    defaultModel: string,
     setIsDialogOpen: React.Dispatch<React.SetStateAction<boolean>>,
     setSelectedNoteId: React.Dispatch<React.SetStateAction<string | null>>,
     fetchNotes: () => Promise<void>,
   ): Promise<void> => {
     await handleCreateNoteFlow(
       options,
-      selectedChatModel,
-      defaultModel,
       setIsDialogOpen,
       setSelectedNoteId,
       fetchNotes,
@@ -198,108 +196,35 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
     )
   }
 
-  /** Retry a single failed file in a multi-file slides upload */
-  const handleRetrySlideFile = async (generatingId: string, fileIndex: number): Promise<void> => {
-    const note = generatingNotes.find((n) => n.id === generatingId)
-    const slidesStage = note?.stages?.find((s) => s.name === 'slides')
-    const currentFileUploads = slidesStage?.fileUploads
-    if (!note || !currentFileUploads) return
-
-    const file = note.slidesFiles?.[fileIndex]
-    if (!file) return
-
-    const updatedStates = await retryFileUpload(
-      file,
-      fileIndex,
-      note.taskFolder,
-      currentFileUploads,
-      (states: FileUploadState[]) => {
-        setGeneratingNotes((prev) =>
-          prev.map((n) => {
-            if (n.id !== generatingId) return n
-            const stages = n.stages?.map((s) =>
-              s.name === 'slides' ? { ...s, fileUploads: states } : s,
-            )
-            return { ...n, stages }
-          }),
-        )
-      },
-    )
-
-    if (areAllFilesSettled(updatedStates)) {
-      resolveFileSettlement(generatingId, updatedStates)
-    }
+  /** Retry a single failed file upload of a source */
+  const handleRetryFile = async (generatingId: string, stage: UploadStage, fileIndex: number): Promise<void> => {
+    await findUploadBatch(generatingId, stage)?.retry(fileIndex)
   }
 
   /** Skip a single failed file and clean up any partial S3 object */
-  const handleSkipSlideFile = async (generatingId: string, fileIndex: number): Promise<void> => {
-    const note = generatingNotes.find((n) => n.id === generatingId)
-    const slidesStage = note?.stages?.find((s) => s.name === 'slides')
-    const currentFileUploads = slidesStage?.fileUploads
-    if (!currentFileUploads) return
-
-    const updatedStates = await skipFileUpload(
-      fileIndex,
-      currentFileUploads,
-      (states: FileUploadState[]) => {
-        setGeneratingNotes((prev) =>
-          prev.map((n) => {
-            if (n.id !== generatingId) return n
-            const stages = n.stages?.map((s) =>
-              s.name === 'slides' ? { ...s, fileUploads: states } : s,
-            )
-            return { ...n, stages }
-          }),
-        )
-      },
-    )
-
-    if (areAllFilesSettled(updatedStates)) {
-      resolveFileSettlement(generatingId, updatedStates)
-    }
+  const handleSkipFile = async (generatingId: string, stage: UploadStage, fileIndex: number): Promise<void> => {
+    await findUploadBatch(generatingId, stage)?.skip(fileIndex)
   }
 
   /** Skip all errored files and force-continue with whatever succeeded */
-  const handleForceContinueSlides = async (generatingId: string): Promise<void> => {
-    const note = generatingNotes.find((n) => n.id === generatingId)
-    const slidesStage = note?.stages?.find((s) => s.name === 'slides')
-    const currentFileUploads = slidesStage?.fileUploads
-    if (!currentFileUploads) return
-
-    const updatedStates = await skipAllFailedUploads(
-      currentFileUploads,
-      (states: FileUploadState[]) => {
-        setGeneratingNotes((prev) =>
-          prev.map((n) => {
-            if (n.id !== generatingId) return n
-            const stages = n.stages?.map((s) =>
-              s.name === 'slides' ? { ...s, fileUploads: states } : s,
-            )
-            return { ...n, stages }
-          }),
-        )
-      },
-    )
-
-    resolveFileSettlement(generatingId, updatedStates)
+  const handleSkipFailedFiles = async (generatingId: string, stage: UploadStage): Promise<void> => {
+    await findUploadBatch(generatingId, stage)?.skipFailed()
   }
 
   const handleRetryStage = async (
     generatingId: string,
     stageName: 'slides' | 'recording' | 'note',
-    overrideModel?: string,
     setSelectedNoteId?: React.Dispatch<React.SetStateAction<string | null>>,
     fetchNotes?: () => Promise<void>,
     onNoteEnriched?: (taskFolder: string) => void,
   ): Promise<void> => {
     const selection =
       retrySelection && retrySelection.generatingId === generatingId && retrySelection.stage === stageName
-        ? retrySelection
-        : null
+        ? { model: retrySelection.model, provider: retrySelection.provider }
+        : undefined
     const card = generatingNotes.find((n) => n.id === generatingId)
     if (card?.enrichment && stageName === 'note') {
-      const model =
-        selection?.model ?? overrideModel ?? card.retryParams?.noteModel ?? card.retryParams?.model ?? ''
+      const model = selection?.model ?? card.retryParams?.noteModel ?? card.retryParams?.model ?? ''
       const provider = selection?.provider ?? card.retryParams?.provider ?? ''
       const retry = retryNoteEnrichmentFlow(
         card,
@@ -316,12 +241,7 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
       return
     }
     await handleRetryStageFlow(
-      generatingId, stageName,
-      {
-        ...buildDeps(),
-        retryProvider: selection?.provider,
-      },
-      selection?.model ?? overrideModel, setSelectedNoteId, fetchNotes,
+      generatingId, stageName, buildDeps(), selection, setSelectedNoteId, fetchNotes,
     )
   }
 
@@ -374,24 +294,31 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
     if (submittingReviewsRef.current.has(generatingId)) return
     submittingReviewsRef.current.add(generatingId)
     try {
+      const resumeSelection = note.outlineReview.selection
+      const savedSelection = note.retryParams ? savedNoteSelection(note.retryParams) : undefined
+      const resumeModel = resumeSelection?.model
+        || (savedSelection?.mode === 'chaptered' ? savedSelection.chapterModel : undefined)
+        || savedSelection?.model
+        || ''
+      const resume: OutlineReviewResume = {
+        taskId: note.outlineReview.taskId,
+        outline,
+        originalOutline: note.outlineReview.outline,
+        draft: note.outlineReview.draft,
+        fallback: note.outlineReview.fallback,
+        revision: note.outlineReview.revision,
+        selection: resumeSelection,
+      }
       await runNoteStreamingForGeneratingNote(
         generatingId,
         note.taskFolder,
-        note.outlineReview.selection?.model || note.retryParams?.noteModel || note.retryParams?.model || '',
+        resumeModel,
         note.retryParams?.language || '',
         fetchNotes || (async () => undefined),
         setSelectedNoteId || (() => undefined),
         buildDeps(),
         true,
-        {
-          taskId: note.outlineReview.taskId,
-          outline,
-          originalOutline: note.outlineReview.outline,
-          draft: note.outlineReview.draft,
-          fallback: note.outlineReview.fallback,
-          revision: note.outlineReview.revision,
-          selection: note.outlineReview.selection,
-        },
+        resume,
       )
     } finally {
       submittingReviewsRef.current.delete(generatingId)
@@ -417,7 +344,8 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
       generationTasks,
       streamingAccumulatorsRef,
       flushStreamingContent,
-      provider: endpointId,
+      // Recovered cards use the source recorded with the task; a folder without one stays unselected.
+      provider: '',
       notifySuccess,
       notifyError,
       t,
@@ -442,10 +370,35 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
         return
       }
       if (note?.retryParams) {
+        const retry = note.retryParams
+        const block = catalog && retry.provider
+          ? blockedNoteSelection(catalog.sources, savedNoteSelection(retry))
+          : null
+        if (catalog && retry.provider && (catalog.status !== 'ready' || block)) {
+          const message = catalog.status === 'ready' && block
+            ? blockNotice(block, t)
+            : t('Failed to load models for this task.')
+          setGeneratingNotes((prev) =>
+            prev.map((item) =>
+              item.id === generatingId
+                ? {
+                    ...item,
+                    status: 'error',
+                    errorMessage: message,
+                    stages: item.stages?.map((stage) =>
+                      stage.name === 'note'
+                        ? { ...stage, status: 'error' as const, progress: 0, errorMessage: message }
+                        : stage),
+                  }
+                : item,
+            ),
+          )
+          return
+        }
         void continueAfterImageFailures(
           generatingId,
-          note.retryParams.noteModel || note.retryParams.model,
-          note.retryParams.provider || endpointId,
+          retry.noteModel || retry.model,
+          retry.provider,
           setSelectedNoteId,
           fetchNotes,
         )
@@ -478,7 +431,16 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
       } : n),
     )
 
-    const deps = { ...buildDeps(), provider: noteProvider }
+    const retry = note.retryParams
+    const saved: NoteStreamSelection = {
+      model: retry?.noteModel || retry?.model || noteModel,
+      provider: retry?.provider || noteProvider,
+      ...(retry?.mode ? { mode: retry.mode } : {}),
+      ...(retry?.mode === 'chaptered'
+        ? { chapterModel: retry.chapterModel, chapterProvider: retry.chapterProvider }
+        : {}),
+    }
+    const selection = switchNoteSelection(saved, { model: noteModel, provider: noteProvider })
     await runNoteStreamingForGeneratingNote(
       generatingId,
       note.taskFolder,
@@ -486,8 +448,9 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
       note.retryParams?.language || '',
       fetchNotes || (async () => undefined),
       setSelectedNoteId || (() => undefined),
-      deps,
+      buildDeps(),
       true,
+      selection,
     )
   }
 
@@ -502,9 +465,9 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
     generationTasks,
     handleCreateNote,
     handleRetryStage,
-    handleRetrySlideFile,
-    handleSkipSlideFile,
-    handleForceContinueSlides,
+    handleRetryFile,
+    handleSkipFile,
+    handleSkipFailedFiles,
     handleFailedImagesUpdate,
     handleSkipFailedAndGenerate: continueAfterImageFailures,
     handleSubmitOutlineReview,

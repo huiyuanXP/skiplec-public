@@ -11,7 +11,10 @@ import type { GeneratingNote } from '../../types'
 
 vi.mock('../../services/api', () => ({ apiService: { retryTask: vi.fn(), getTaskStatus: vi.fn() } }))
 vi.mock('./noteGenerationTaskPoller', () => ({ watchTaskWithStage: vi.fn() }))
-vi.mock('./noteGenerationStreaming', () => ({ runNoteStreamingForGeneratingNote: vi.fn() }))
+vi.mock('./noteGenerationStreaming', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./noteGenerationStreaming')>()),
+  runNoteStreamingForGeneratingNote: vi.fn(),
+}))
 vi.mock('../../lib/analytics', () => ({ trackNoteCreationStarted: vi.fn() }))
 
 function setup(withRecording = false) {
@@ -53,7 +56,6 @@ function setup(withRecording = false) {
     generationTasks: new GenerationRegistry(),
     streamingAccumulatorsRef: { current: new Map() },
     flushStreamingContent: vi.fn(),
-    provider: 'apiproxy',
     notifySuccess: vi.fn(),
     notifyError: vi.fn(),
     t: (key) => key,
@@ -112,7 +114,7 @@ describe('stage retry handoff', () => {
 
   it('retries parsing with the chosen provider and keeps the original provider for the note', async () => {
     const { deps } = setup()
-    await handleRetryStageFlow('generation', 'slides', { ...deps, retryProvider: 'mine' }, 'org/model')
+    await handleRetryStageFlow('generation', 'slides', deps, { model: 'org/model', provider: 'mine' })
     expect(apiService.retryTask).toHaveBeenCalledWith('slides-task', 'org/model', 'mine')
     expect(vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0][6].provider).toBe('apiproxy')
   })
@@ -197,10 +199,13 @@ describe('stage retry handoff', () => {
     expect(flush()[0].status).toBe('partial_failure')
   })
 
-  it('honors an explicit model override for a note retry', async () => {
+  it('honors an explicit model and source override for a note retry', async () => {
     const { deps } = setup()
-    await handleRetryStageFlow('generation', 'note', deps, 'replacement-model')
-    expect(vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0][2]).toBe('replacement-model')
+    await handleRetryStageFlow('generation', 'note', deps, { model: 'replacement-model', provider: 'other' })
+    const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+    expect(call[2]).toBe('replacement-model')
+    expect(call[6].provider).toBe('other')
+    expect(call[8]).toMatchObject({ model: 'replacement-model', provider: 'other' })
   })
 
   it('generates a refreshed note with its saved note model and note provider', async () => {
@@ -223,8 +228,8 @@ describe('stage retry handoff', () => {
     await handleRetryStageFlow(
       'generation',
       'note',
-      { ...deps, retryProvider: 'new-endpoint' },
-      'replacement-model',
+      deps,
+      { model: 'replacement-model', provider: 'new-endpoint' },
     )
     const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
     expect(call[2]).toBe('replacement-model')
@@ -235,11 +240,121 @@ describe('stage retry handoff', () => {
     'preserves the saved provider when retrying %s after settings change',
     async (stage) => {
       const { deps } = setup()
-      deps.provider = 'openrouter'
       await handleRetryStageFlow('generation', stage, deps)
       expect(vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0][6].provider).toBe('apiproxy')
     },
   )
+
+  it('keeps single mode and the Agent source when retrying an Agent note', async () => {
+    const { deps } = setup()
+    deps.generatingNotes[0].retryParams = {
+      files: [],
+      language: 'en',
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      noteModel: 'gpt-5-codex',
+      mode: 'single',
+    }
+    await handleRetryStageFlow('generation', 'note', deps)
+    const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+    expect(call.slice(0, 4)).toEqual(['generation', 'folder', 'gpt-5-codex', 'en'])
+    expect(call[6].provider).toBe('agent:codex')
+    expect(call[8]).toEqual({ model: 'gpt-5-codex', provider: 'agent:codex', mode: 'single' })
+  })
+
+  it('keeps chaptered mode and chapter source when retrying an Agent outline note', async () => {
+    const { deps } = setup()
+    deps.generatingNotes[0].retryParams = {
+      files: [],
+      language: 'en',
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      noteModel: 'gpt-5-codex',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    }
+    await handleRetryStageFlow('generation', 'note', deps)
+    const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+    expect(call[8]).toEqual({
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    })
+  })
+
+  it('keeps the Agent mode when changing to another Agent model on retry', async () => {
+    const { deps } = setup()
+    deps.generatingNotes[0].retryParams = {
+      files: [],
+      language: 'en',
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      noteModel: 'gpt-5-codex',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    }
+    await handleRetryStageFlow(
+      'generation',
+      'note',
+      deps,
+      { model: 'claude-sonnet', provider: 'agent:claude' },
+    )
+    const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+    expect(call[8]).toEqual({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    })
+  })
+
+  it('drops chapter mode and the chapter source when changing to an Endpoint on retry', async () => {
+    const { deps } = setup()
+    deps.generatingNotes[0].retryParams = {
+      files: [],
+      language: 'en',
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      noteModel: 'gpt-5-codex',
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    }
+    await handleRetryStageFlow(
+      'generation',
+      'note',
+      deps,
+      { model: 'gpt-4', provider: 'backup' },
+    )
+    const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+    expect(call[8]).toEqual({ model: 'gpt-4', provider: 'backup' })
+  })
+
+  it('drops mode when an external Agent single-mode note moves to an Endpoint on retry', async () => {
+    const { deps } = setup()
+    deps.generatingNotes[0].retryParams = {
+      files: [],
+      language: 'en',
+      model: 'gpt-5-codex',
+      provider: 'agent:codex',
+      noteModel: 'gpt-5-codex',
+      mode: 'single',
+    }
+    await handleRetryStageFlow(
+      'generation',
+      'note',
+      deps,
+      { model: 'gpt-4', provider: 'backup' },
+    )
+    const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+    expect(call[8]).toEqual({ model: 'gpt-4', provider: 'backup' })
+    expect(call[8]).not.toHaveProperty('mode')
+  })
 
   it('stops a retried stage when a deletion in flight succeeds after retryTask returns', async () => {
     const { deps } = setup()
@@ -381,6 +496,26 @@ it.each(['slides', 'recording'] as const)('uses the original %s provider when re
   expect(vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0][6].provider).toBe('lab')
 })
 
+it('retries a transcript-only recording stage with the saved note model and provider', async () => {
+  const { deps, flush } = setup(true)
+  const note = deps.generatingNotes[0]
+  note.retryParams = {
+    files: [],
+    language: 'en',
+    model: '',
+    noteModel: 'note-model',
+    provider: 'note-provider',
+  }
+
+  await handleRetryStageFlow('generation', 'recording', deps)
+
+  expect(apiService.retryTask).toHaveBeenCalledWith('recording-task', 'note-model', 'note-provider')
+  expect(flush()[0].stages?.find((stage) => stage.name === 'recording')?.selection).toBeUndefined()
+  const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]
+  expect(call.slice(0, 4)).toEqual(['generation', 'folder', 'note-model', 'en'])
+  expect(call[6].provider).toBe('note-provider')
+})
+
 it('uses the retried stage selection and endpoint when another stage model was reselected', async () => {
   const { deps } = setup(true)
   const note = deps.generatingNotes[0]
@@ -391,7 +526,7 @@ it('uses the retried stage selection and endpoint when another stage model was r
   slides.selection = { model: 'slides-model', provider: 'slides-api' }
   recording.selection = { model: 'recording-model', provider: 'recording-api' }
 
-  await handleRetryStageFlow('generation', 'recording', { ...deps, retryProvider: 'selected-api' })
+  await handleRetryStageFlow('generation', 'recording', deps)
 
   expect(apiService.retryTask).toHaveBeenCalledWith('recording-task', 'recording-model', 'recording-api')
   const call = vi.mocked(runNoteStreamingForGeneratingNote).mock.calls[0]

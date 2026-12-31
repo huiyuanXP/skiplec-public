@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { endpointSignature } from '../lib/endpointState'
 import { captureError } from '../lib/errors'
+import { announceModelConfigChange, onModelConfigChange } from '../lib/modelConfigSync'
 import { apiService } from '../services/api'
 import type { ModelDefaultEntry, ModelDefaultUpdateRequest, ModelPurpose } from '../services/api'
 import { useAuth } from './AuthContext'
@@ -12,7 +12,7 @@ export interface ModelDefaultsContextType {
   error: string | null
   savingPurpose: ModelPurpose | null
   refreshDefaults: () => Promise<void>
-  saveDefault: (purpose: ModelPurpose, endpointId: string, model: string) => Promise<boolean>
+  saveDefault: (purpose: ModelPurpose, source: string, model: string, thinking?: string) => Promise<boolean>
   saveProfileDefault: (purpose: ModelPurpose, profileId: string | null) => Promise<boolean>
 }
 
@@ -31,7 +31,7 @@ export function useModelDefaults(): ModelDefaultsContextType {
   return context
 }
 
-/** Loads the user's saved default models and reloads them when endpoint availability changes. */
+/** Loads the user's saved default models and reloads them when model settings change in this or another tab. */
 export function ModelDefaultsProvider({ children }: { children: ReactNode }): JSX.Element {
   const { user, isLoading: authIsLoading } = useAuth()
   // Reset pending writes and temporary selections along with the account's defaults.
@@ -51,20 +51,23 @@ function AccountDefaults({
   signedIn: boolean
   authIsLoading: boolean
 }): JSX.Element {
-  const { endpoints, configStatus } = useEndpointConfig()
-  const signature = useMemo(() => endpointSignature(endpoints), [endpoints])
+  const { configStatus } = useEndpointConfig()
   const [defaults, setDefaults] = useState<Record<string, ModelDefaultEntry> | null>(null)
   const [loading, setLoading] = useState(true)
   const [failure, setFailure] = useState<{ source: 'load' | 'save'; message: string } | null>(null)
   const error = failure?.message ?? null
   const [savingPurpose, setSavingPurpose] = useState<ModelPurpose | null>(null)
   const requestRef = useRef(0)
+  // Announcements from this provider's own save refresh other readers, not a second read here.
+  const ownChangeRef = useRef(0)
 
-  const refreshDefaults = useCallback(async (): Promise<void> => {
+  const readDefaults = useCallback(async (keepExisting: boolean): Promise<void> => {
     const request = ++requestRef.current
-    setDefaults(null)
-    setFailure((previous) => previous?.source === 'load' ? previous : null)
-    setLoading(true)
+    if (!keepExisting) {
+      setDefaults(null)
+      setFailure((previous) => previous?.source === 'load' ? previous : null)
+      setLoading(true)
+    }
     try {
       const response = await apiService.getModelDefaults()
       if (request !== requestRef.current) return
@@ -78,6 +81,8 @@ function AccountDefaults({
     }
   }, [])
 
+  const refreshDefaults = useCallback((): Promise<void> => readDefaults(false), [readDefaults])
+
   useEffect(() => {
     if (authIsLoading) return
     if (!signedIn) {
@@ -85,11 +90,19 @@ function AccountDefaults({
       return
     }
     if (configStatus === 'loading') return
-    void refreshDefaults()
+    void readDefaults(false)
     return () => {
       requestRef.current += 1
     }
-  }, [authIsLoading, signedIn, configStatus, refreshDefaults, signature])
+  }, [authIsLoading, signedIn, configStatus, readDefaults])
+
+  useEffect(() => {
+    if (authIsLoading || !signedIn) return
+    return onModelConfigChange(() => {
+      if (ownChangeRef.current > 0) return
+      void readDefaults(true)
+    })
+  }, [authIsLoading, signedIn, readDefaults])
 
   const saveModelDefault = useCallback(
     async (purpose: ModelPurpose, request: ModelDefaultUpdateRequest): Promise<boolean> => {
@@ -101,6 +114,12 @@ function AccountDefaults({
         setLoading(false)
         setDefaults(response.defaults)
         setFailure(null)
+        ownChangeRef.current += 1
+        try {
+          announceModelConfigChange()
+        } finally {
+          ownChangeRef.current -= 1
+        }
         return true
       } catch (saveError: unknown) {
         setFailure({ source: 'save', message: captureError(saveError, 'model-defaults-save') })
@@ -113,8 +132,8 @@ function AccountDefaults({
   )
 
   const saveDefault = useCallback(
-    (purpose: ModelPurpose, endpointId: string, model: string): Promise<boolean> =>
-      saveModelDefault(purpose, { endpoint_id: endpointId, model }),
+    (purpose: ModelPurpose, source: string, model: string, thinking = ''): Promise<boolean> =>
+      saveModelDefault(purpose, { endpoint_id: source, model, thinking }),
     [saveModelDefault],
   )
 

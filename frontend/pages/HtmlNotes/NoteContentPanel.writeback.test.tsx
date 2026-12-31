@@ -62,8 +62,6 @@ function renderNote(content = NOTE) {
       isNoteEditEnabled
       imageDescriptions={{ slides: null, frames: null }}
       retrySelection={null}
-      defaultModel=""
-      provider="openai"
       iframeRef={{ current: null }}
       tiptapEditorRef={editorRef}
       onRetryModelSelect={vi.fn()}

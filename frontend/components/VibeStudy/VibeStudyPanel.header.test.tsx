@@ -33,7 +33,13 @@ const scope = { task_id: 'task-1', kind: 'html_note' } as never
 function renderPanel() {
   return render(
     <VibeRuntimeContext.Provider value={createVibeRuntime()}>
-      <VibeStudyPanel scope={scope} noteTitle="Memory" model="model-1" onModelSelect={vi.fn()} deepLearn={null} />
+      <VibeStudyPanel
+        scope={scope}
+        noteTitle="Memory"
+        selection={{ model: 'model-1', provider: 'p1', thinking: '', select: vi.fn() }}
+        unavailableReason={null}
+        deepLearn={null}
+      />
     </VibeRuntimeContext.Provider>,
   )
 }

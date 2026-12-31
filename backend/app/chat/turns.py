@@ -35,7 +35,7 @@ from app.chat.service import conversation_service
 from app.chat.turn_prompt import document_tools, history_messages, history_prompt, system_guidance, user_prompt
 from app.gateway.billing import CallAttribution, negative_balance
 from app.gateway.capabilities import Capability
-from app.gateway.errors import AgentProviderError, InsufficientBalanceError
+from app.gateway.errors import AgentProviderError, InsufficientBalanceError, find_upstream_rejection
 from app.kernel.operations import OperationCaller
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
 from app.llm.model_source import agent_provider_id
@@ -166,6 +166,9 @@ def _prepare(turn: Turn) -> TurnPlan:
         budget_chars=SCOPE_CONTEXT_BUDGET_CHARS,
     )
     model = request["model"]
+    effort = request.get("thinking") or None
+    # Thinking tokens share the output limit, so stronger levels get a larger cap.
+    max_tokens = 32768 if effort in {"high", "xhigh", "max"} else 16384
     if agent_provider_id(request.get("provider")) is not None:
         resolve_endpoint_for_dispatch(
             uid, request.get("provider"), model, needs=Capability.TOOLS
@@ -207,12 +210,13 @@ def _prepare(turn: Turn) -> TurnPlan:
         endpoint_id=config.endpoint_id,
         model=model,
         accepts_images=vision,
-        max_tokens=16384,
+        max_tokens=max_tokens,
         temperature=0.7,
         max_turns=8,
         max_tool_result_chars=20000,
         max_context_chars=360000,
         attribution=CallAttribution("chat"),
+        effort=effort,
         tools=tools,
         workspaces=workspaces,
         meta={"sources": [source.model_dump() for source in context.used_sources], "truncated": context.truncated},
@@ -229,6 +233,9 @@ class ChatTurnKind:
             raise TurnRejected(exc.detail) from exc
 
     def failure(self, error: Exception) -> TurnRejected | None:
+        rejection = find_upstream_rejection(error)
+        if rejection is not None:
+            return TurnRejected(rejection.message, client_error=True)
         if isinstance(error, InsufficientBalanceError):
             return TurnRejected(error.message, error_kind="insufficient_tokens")
         if isinstance(error, AgentProviderError):

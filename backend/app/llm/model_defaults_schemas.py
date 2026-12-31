@@ -4,9 +4,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-EndpointId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+EndpointId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 ModelId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 ProfileId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+ThinkingId = Annotated[str, StringConstraints(strip_whitespace=True, max_length=32)]
 
 
 class ProfileDefaultUpdateRequest(BaseModel):
@@ -20,6 +21,7 @@ class DirectDefaultUpdateRequest(BaseModel):
 
     endpoint_id: EndpointId
     model: ModelId
+    thinking: ThinkingId = ""
 
 
 ModelDefaultUpdateRequest = ProfileDefaultUpdateRequest | DirectDefaultUpdateRequest
@@ -46,6 +48,7 @@ class ModelDefaultEntryResponse(BaseModel):
     model: str
     source: Literal["saved", "fallback"]
     invalidated: InvalidatedDefaultResponse | None = None
+    thinking: str = ""
 
 
 class ModelDefaultsResponse(BaseModel):

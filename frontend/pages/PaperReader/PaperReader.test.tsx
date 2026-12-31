@@ -26,7 +26,7 @@ import {
 import { resetPaperReaderTranslationRunHostForTest } from '../../lib/paperReaderTranslationRunHost'
 import { ApiClient, ApiError } from '../../services/api/client'
 import { registerPaperReaderApi } from '../../services/api/paperReaderApi'
-import type { PaperFolder } from '../../services/api/types'
+import type { ModelCatalogSource, PaperFolder } from '../../services/api/types'
 import { TRASH_RECOVERY } from '../../components/DeleteConfirmDialog'
 import { NotificationContainer, NotificationProvider } from '../../components/NotificationSystem'
 import { WorkspaceExitProvider } from '../../contexts/WorkspaceExitContext'
@@ -284,30 +284,68 @@ vi.mock('../../lib/pdfFigureCropper', () => ({
 
 let mockExtraChatModels: { id: string; name: string; endpoint_id: string }[] = []
 let mockChatModelsOverride: { id: string; name: string; endpoint_id: string }[] | null = null
-let mockEndpointConfigStatus: 'loading' | 'ready' | 'failed' = 'ready'
-let mockModelsError: string | null = null
 let mockEndpoints = [
-  { endpoint_id: 'openai', display_name: 'OpenAI', enabled: true, api_key_configured: true, model_ids: ['gpt-4o-mini'] },
-  { endpoint_id: 'lab', display_name: 'Lab', enabled: true, api_key_configured: true, model_ids: ['gpt-4o-mini'] },
-  { endpoint_id: 'prov-2', display_name: 'Provider 2', enabled: true, api_key_configured: true, model_ids: ['saved-translation'] },
+  { endpoint_id: 'openai', display_name: 'OpenAI', enabled: true },
+  { endpoint_id: 'lab', display_name: 'Lab', enabled: true },
+  { endpoint_id: 'prov-2', display_name: 'Provider 2', enabled: true },
 ]
-const mockRefreshEndpoints = vi.fn()
+let mockCatalogStatus: 'loading' | 'ready' | 'failed' = 'ready'
+let mockCatalogError: string | null = null
+let mockAdditionalCatalogSources: ModelCatalogSource[] = []
+const mockRefreshCatalog = vi.fn()
+
+function currentCatalogSources(): ModelCatalogSource[] {
+  const chatModels = mockChatModelsOverride ?? [
+    ...mockSelectedModels.map((id) => ({ id, name: id, endpoint_id: 'openai' })),
+    ...mockExtraChatModels,
+  ]
+  const endpoints = [
+    ...mockEndpoints,
+    ...chatModels
+      .filter((model) => !mockEndpoints.some((endpoint) => endpoint.endpoint_id === model.endpoint_id))
+      .map((model) => ({ endpoint_id: model.endpoint_id, display_name: model.endpoint_id, enabled: true })),
+  ]
+  const sources: ModelCatalogSource[] = endpoints.map((endpoint) => {
+    const disabled = endpoint.enabled === false
+    return {
+      source: endpoint.endpoint_id,
+      provider_id: 'pi',
+      endpoint_id: endpoint.endpoint_id,
+      label: endpoint.display_name,
+      kind: 'endpoint',
+      driver: 'openai_chat',
+      is_default: endpoint.endpoint_id === 'openai',
+      usable: !disabled,
+      code: disabled ? 'endpoint_disabled' : '',
+      reason: disabled ? `Endpoint '${endpoint.display_name}' is disabled.` : '',
+      models: chatModels
+        .filter((model) => model.endpoint_id === endpoint.endpoint_id)
+        .map((model) => ({ id: model.id, label: model.name || model.id, thinking_options: [], blocked: {} })),
+    }
+  })
+  return [...sources, ...mockAdditionalCatalogSources]
+}
+
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => ({
+    sources: currentCatalogSources(),
+    status: mockCatalogStatus,
+    error: mockCatalogError,
+    refresh: mockRefreshCatalog,
+  }),
+  useOptionalModelCatalog: () => ({
+    sources: currentCatalogSources(),
+    status: mockCatalogStatus,
+    error: mockCatalogError,
+    refresh: mockRefreshCatalog,
+  }),
+}))
 
 vi.mock('../../contexts/EndpointConfigContext', () => ({
   useOptionalEndpointConfig: () => undefined,
   useEndpointConfig: () => ({
     endpointId: 'openai',
-    configStatus: mockEndpointConfigStatus,
-    config: { selectedModels: mockSelectedModels },
-    availableModels: mockSelectedModels.map((id) => ({ id, name: id })),
     endpoints: mockEndpoints,
-    chatModels: mockChatModelsOverride ?? [
-      ...mockSelectedModels.map((id) => ({ id, name: id, endpoint_id: 'openai' })),
-      ...mockExtraChatModels,
-    ],
-    isLoading: false,
-    modelsError: mockModelsError,
-    refreshEndpoints: mockRefreshEndpoints,
   }),
 }))
 
@@ -319,6 +357,7 @@ const modelDefaultsState = vi.hoisted(() => ({
         endpoint_id: string
         model: string
         source: 'saved' | 'fallback'
+        thinking?: string
         invalidated: {
           profile_id: string
           profile_name: string
@@ -332,9 +371,29 @@ const modelDefaultsState = vi.hoisted(() => ({
     error: string | null
     savingPurpose: string | null
     refreshDefaults: () => Promise<void>
-    saveDefault: (purpose: string, provider: string, model: string) => Promise<boolean>
+    saveDefault: (purpose: string, provider: string, model: string, thinking?: string) => Promise<boolean>
   } | null,
 }))
+
+function purposeDefaults(): NonNullable<typeof modelDefaultsState.current> {
+  return {
+    defaults: {
+      chat: { endpoint_id: 'openai', model: 'gpt-4o-mini', thinking: '', source: 'saved', invalidated: null },
+      translation: {
+        endpoint_id: 'openai',
+        model: 'gpt-4o-mini',
+        thinking: '',
+        source: 'saved',
+        invalidated: null,
+      },
+    },
+    loading: false,
+    error: null,
+    savingPurpose: null,
+    refreshDefaults: vi.fn(),
+    saveDefault: vi.fn(async () => true),
+  }
+}
 
 vi.mock('../../contexts/ModelDefaultsContext', () => ({
   useOptionalModelDefaults: () => modelDefaultsState.current,
@@ -639,7 +698,7 @@ vi.mock('../../components/ChatInterface', () => ({
     onConfirmQuotedContext,
     onClearQuotedContext,
     autoConfirmQuotedContext,
-    selectedModelId,
+    selection,
     resourceScope,
     openSession,
     onOpenNote,
@@ -652,7 +711,7 @@ vi.mock('../../components/ChatInterface', () => ({
     onConfirmQuotedContext?: () => void
     onClearQuotedContext?: () => void
     autoConfirmQuotedContext?: boolean
-    selectedModelId?: string
+    selection?: { model: string; provider: string; thinking: string }
     resourceScope?: { kind: string; task_id: string; file_name: string }
     openSession?: { sessionId: string; nonce: number } | null
     onOpenNote?: (note: { taskId: string; fileName: string; title: string }) => void
@@ -662,7 +721,8 @@ vi.mock('../../components/ChatInterface', () => ({
     <div
       data-testid="chat-interface"
       data-auto-confirm={autoConfirmQuotedContext ? 'true' : 'false'}
-      data-selected-model={selectedModelId}
+      data-selected-model={selection?.model}
+      data-provider={selection?.provider}
       data-resource-scope={resourceScope ? JSON.stringify(resourceScope) : ''}
       data-open-session={openSession ? JSON.stringify(openSession) : ''}
       data-surface={surface ?? ''}
@@ -795,16 +855,17 @@ describe('PaperReader', () => {
     mockSelectedModels = ['gpt-4o-mini']
     mockExtraChatModels = []
     mockChatModelsOverride = null
-    mockEndpointConfigStatus = 'ready'
-    mockModelsError = null
     mockEndpoints = [
-      { endpoint_id: 'openai', display_name: 'OpenAI', enabled: true, api_key_configured: true, model_ids: ['gpt-4o-mini'] },
-      { endpoint_id: 'lab', display_name: 'Lab', enabled: true, api_key_configured: true, model_ids: ['gpt-4o-mini'] },
-      { endpoint_id: 'prov-2', display_name: 'Provider 2', enabled: true, api_key_configured: true, model_ids: ['saved-translation'] },
+      { endpoint_id: 'openai', display_name: 'OpenAI', enabled: true },
+      { endpoint_id: 'lab', display_name: 'Lab', enabled: true },
+      { endpoint_id: 'prov-2', display_name: 'Provider 2', enabled: true },
     ]
-    mockRefreshEndpoints.mockReset()
-    mockRefreshEndpoints.mockResolvedValue(undefined)
-    modelDefaultsState.current = null
+    mockCatalogStatus = 'ready'
+    mockCatalogError = null
+    mockAdditionalCatalogSources = []
+    mockRefreshCatalog.mockReset()
+    mockRefreshCatalog.mockResolvedValue(undefined)
+    modelDefaultsState.current = purposeDefaults()
     mockGetTaskStatus.mockResolvedValue({
       task_id: 'parse-task',
       type: 'paper_parse',
@@ -1131,18 +1192,29 @@ describe('PaperReader', () => {
     })
   })
 
-  it('follows changes to the global default chat model', async () => {
-    mockSelectedModels = ['chat-model-a']
+  it('follows changes to the saved Chat purpose default', async () => {
+    const defaults = (model: string, provider: string) => ({
+      defaults: { chat: { endpoint_id: provider, model, source: 'saved' as const, thinking: '', invalidated: null } },
+      loading: false,
+      error: null,
+      savingPurpose: null,
+      refreshDefaults: vi.fn(),
+      saveDefault: vi.fn(),
+    })
+    modelDefaultsState.current = defaults('chat-model-a', 'openai')
     const view = renderPaperReader()
 
     expect(await screen.findByTestId('chat-interface')).toHaveAttribute('data-selected-model', 'chat-model-a')
+    expect(screen.getByTestId('chat-interface')).toHaveAttribute('data-provider', 'openai')
 
-    mockSelectedModels = ['chat-model-b']
+    modelDefaultsState.current = defaults('chat-model-b', 'lab')
     view.rerender()
 
     await waitFor(() => {
       expect(screen.getByTestId('chat-interface')).toHaveAttribute('data-selected-model', 'chat-model-b')
     })
+    expect(screen.getByTestId('chat-interface')).toHaveAttribute('data-provider', 'lab')
+    modelDefaultsState.current = null
   })
 
   it('updates the visible Files list when cached document list revalidation returns fresh items', async () => {
@@ -4858,7 +4930,7 @@ describe('PaperReader', () => {
       modelItem.focus()
       await user.keyboard('{ArrowRight}')
       const submenu = await screen.findByRole('menu', { name: 'Translation model' })
-      expect(within(submenu).getByRole('menuitemradio', { name: 'second-model' })).toBeInTheDocument()
+      expect(within(submenu).getByRole('menuitemradio', { name: 'second-model · OpenAI' })).toBeInTheDocument()
       await user.keyboard('{Escape}')
       expect(screen.queryByRole('menu', { name: 'Translation model' })).not.toBeInTheDocument()
       expect(screen.getByRole('menu', { name: 'Translation menu' })).toBeVisible()
@@ -4871,15 +4943,29 @@ describe('PaperReader', () => {
       mockSelectedModels = ['gone-model']
       mockChatModelsOverride = [{ id: 'gpt-4o-mini', name: 'gpt-4o-mini', endpoint_id: 'openai' }]
       modelDefaultsState.current = {
-        defaults: {},
+        defaults: {
+          translation: {
+            endpoint_id: 'openai',
+            model: 'gone-model',
+            thinking: '',
+            source: 'saved',
+            invalidated: null,
+          },
+        },
         loading: false,
         error: null,
         savingPurpose: null,
         refreshDefaults: vi.fn(),
         saveDefault: vi.fn(),
       }
+      const user = userEvent.setup()
       renderPaperReader()
       await screen.findByRole('button', { name: 'label p1-b1' })
+      expect(await findTranslationMenuItem('Translation model')).toBeInTheDocument()
+      await user.click(getTranslationMenuItem('Translation model'))
+      await user.keyboard('{ArrowRight}')
+      const submenu = await screen.findByRole('menu', { name: 'Translation model' })
+      await user.click(requireMenuItem(submenu, 'gpt-4o-mini · OpenAI'))
       await waitFor(() => expect(getButton(document.body, 'Translate')).toBeEnabled())
 
       fireEvent.click(screen.getByRole('button', { name: 'label p1-b1' }))
@@ -4894,6 +4980,21 @@ describe('PaperReader', () => {
     })
 
     it('keeps an Agent default distinct from an endpoint offering the same translation model', async () => {
+      mockAdditionalCatalogSources = [
+        {
+          source: 'agent:codex',
+          provider_id: 'codex',
+          endpoint_id: '',
+          label: 'Codex',
+          kind: 'agent',
+          driver: '',
+          is_default: false,
+          usable: true,
+          code: '',
+          reason: '',
+          models: [{ id: 'gpt-4o-mini', label: 'gpt-4o-mini', thinking_options: [], blocked: {} }],
+        },
+      ]
       modelDefaultsState.current = {
         defaults: {
           translation: { endpoint_id: 'agent:codex', model: 'gpt-4o-mini', source: 'saved', invalidated: null },
@@ -4913,7 +5014,8 @@ describe('PaperReader', () => {
       await user.keyboard('{ArrowRight}')
       const submenu = await screen.findByRole('menu', { name: 'Translation model' })
       expect(modelItem).toHaveTextContent('gpt-4o-mini')
-      const option = requireMenuItem(submenu, 'gpt-4o-mini')
+      expect(requireMenuItem(submenu, 'gpt-4o-mini · Codex')).toHaveAttribute('aria-checked', 'true')
+      const option = requireMenuItem(submenu, 'gpt-4o-mini · OpenAI')
       expect(option).toHaveAttribute('aria-checked', 'false')
       await user.click(option)
       fireEvent.click(screen.getByRole('button', { name: 'label p1-b1' }))
@@ -4927,9 +5029,7 @@ describe('PaperReader', () => {
     })
 
     it('names a disabled endpoint in the translation model menu', async () => {
-      mockEndpoints = [
-        { endpoint_id: 'openai', display_name: 'OpenAI', enabled: false, api_key_configured: true, model_ids: ['gpt-4o-mini'] },
-      ]
+      mockEndpoints = [{ endpoint_id: 'openai', display_name: 'OpenAI', enabled: false }]
       modelDefaultsState.current = {
         defaults: {
           translation: { endpoint_id: 'openai', model: 'gpt-4o-mini', source: 'saved', invalidated: null },
@@ -4946,18 +5046,18 @@ describe('PaperReader', () => {
 
       const menu = openTranslationMenu()
       const modelItem = requireMenuItem(menu, 'Translation model')
-      expect(modelItem).toHaveTextContent('Endpoint disabled')
+      expect(modelItem).toHaveTextContent('Source disabled')
       modelItem.focus()
       await user.keyboard('{ArrowRight}')
       const submenu = await screen.findByRole('menu', { name: 'Translation model' })
-      const unavailable = menuItem(submenu, /Endpoint disabled/)
+      const unavailable = menuItem(submenu, /Source disabled/)
       expect(unavailable).toHaveTextContent('Choose another model.')
       expect(unavailable).toBeDisabled()
     })
 
     it('offers Retry in the translation model menu when the model list fails to load', async () => {
-      mockSelectedModels = []
-      mockModelsError = 'Failed to load endpoint configuration.'
+      mockCatalogStatus = 'failed'
+      mockCatalogError = 'Failed to load model catalog.'
       const user = userEvent.setup()
       renderPaperReader()
       await screen.findByTestId('markdown-renderer')
@@ -4967,24 +5067,34 @@ describe('PaperReader', () => {
       modelItem.focus()
       await user.keyboard('{ArrowRight}')
       const submenu = await screen.findByRole('menu', { name: 'Translation model' })
-      expect(menuItem(submenu, /Failed to load endpoint configuration/)).toBeInTheDocument()
+      expect(menuItem(submenu, /Failed to load model catalog/)).toBeInTheDocument()
       await user.click(requireMenuItem(submenu, 'Retry'))
-      expect(mockRefreshEndpoints).toHaveBeenCalledTimes(1)
+      expect(mockRefreshCatalog).toHaveBeenCalledTimes(1)
     })
 
     it('marks the translation model as default after saving it', async () => {
       mockSelectedModels = ['gpt-4o-mini', 'second-model']
-      const saveDefault = vi.fn(async (_purpose: string, provider: string, model: string) => {
+      const saveDefault = vi.fn(async (_purpose: string, provider: string, model: string, _thinking?: string) => {
         const current = modelDefaultsState.current
         if (!current) return false
         modelDefaultsState.current = {
           ...current,
-          defaults: { translation: { endpoint_id: provider, model, source: 'saved', invalidated: null } },
+          defaults: {
+            translation: { endpoint_id: provider, model, thinking: '', source: 'saved', invalidated: null },
+          },
         }
         return true
       })
       modelDefaultsState.current = {
-        defaults: {},
+        defaults: {
+          translation: {
+            endpoint_id: 'openai',
+            model: 'gpt-4o-mini',
+            thinking: '',
+            source: 'fallback',
+            invalidated: null,
+          },
+        },
         loading: false,
         error: null,
         savingPurpose: null,
@@ -5002,9 +5112,14 @@ describe('PaperReader', () => {
       const submenu = await screen.findByRole('menu', { name: 'Translation model' })
       await user.click(requireMenuItem(submenu, 'Set as default'))
 
-      await waitFor(() => expect(saveDefault).toHaveBeenCalledWith('translation', 'openai', 'gpt-4o-mini'))
+      await waitFor(() =>
+        expect(saveDefault).toHaveBeenCalledWith('translation', 'openai', 'gpt-4o-mini', ''),
+      )
       await waitFor(() => {
-        const option = menuItem(screen.getByRole('menu', { name: 'Translation model' }), 'gpt-4o-mini')
+        const option = menuItem(
+          screen.getByRole('menu', { name: 'Translation model' }),
+          'gpt-4o-mini · OpenAI',
+        )
         expect(option).toHaveTextContent('Default')
       })
       expect(screen.getByRole('menu', { name: 'Translation model' })).toBeVisible()
@@ -5018,7 +5133,15 @@ describe('PaperReader', () => {
         return false
       })
       modelDefaultsState.current = {
-        defaults: {},
+        defaults: {
+          translation: {
+            endpoint_id: 'openai',
+            model: 'gpt-4o-mini',
+            thinking: '',
+            source: 'fallback',
+            invalidated: null,
+          },
+        },
         loading: false,
         error: null,
         savingPurpose: null,
@@ -6509,8 +6632,24 @@ describe('PaperReader', () => {
     expect(await screen.findByTestId('mock-translation')).toHaveTextContent('恢复后的译文')
   })
 
-  it('falls back to the active provider and first selected model when saved translation settings are stale', async () => {
+  it('ignores stale saved translation settings and uses the purpose default', async () => {
     mockSelectedModels = ['active-model', 'second-model']
+    modelDefaultsState.current = {
+      defaults: {
+        translation: {
+          endpoint_id: 'openai',
+          model: 'active-model',
+          thinking: '',
+          source: 'saved',
+          invalidated: null,
+        },
+      },
+      loading: false,
+      error: null,
+      savingPurpose: null,
+      refreshDefaults: vi.fn(),
+      saveDefault: vi.fn(),
+    }
     const translationSettings = {
       provider: 'translation-provider',
       model: 'translation-model',
@@ -6532,7 +6671,7 @@ describe('PaperReader', () => {
 
     renderPaperReader()
 
-    expect(await screen.findByTestId('chat-interface')).toHaveAttribute('data-selected-model', 'active-model')
+    await screen.findByTestId('chat-interface')
     await user.click(getTranslationMenuItem('Full-text translation'))
 
     await waitFor(() => {
@@ -7497,7 +7636,7 @@ describe('PaperReader', () => {
       modelItem.focus()
       await user.keyboard('{ArrowRight}')
       const submenu = await screen.findByRole('menu', { name: 'Translation model' })
-      await user.click(requireMenuItem(submenu, 'gpt-4o-mini'))
+      await user.click(requireMenuItem(submenu, 'gpt-4o-mini · OpenAI'))
       expect(updateConfig).toHaveBeenCalledWith(DEFAULT_PAPER_DOCUMENT_ID, {
         model: 'gpt-4o-mini',
         provider: 'openai',
@@ -7517,6 +7656,27 @@ describe('PaperReader', () => {
       updateConfig.mockRestore()
       modelDefaultsState.current = null
     }
+  })
+
+  it('waits for the model catalog before resuming a recorded run', async () => {
+    vi.stubEnv('VITE_AUTH_MODE', 'local')
+    mockCatalogStatus = 'loading'
+    seedTranslationRun()
+    mockGeneratePaperReaderTranslations.mockImplementation(() => new Promise(() => undefined))
+    const view = renderPaperReader()
+    await screen.findByTestId('markdown-renderer')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(mockGeneratePaperReaderTranslations).not.toHaveBeenCalled()
+    expect(readPaperReaderTranslationRun(DEFAULT_PAPER_DOCUMENT_ID)).not.toBeNull()
+
+    mockCatalogStatus = 'ready'
+    view.rerender()
+    await waitFor(() => expect(mockGeneratePaperReaderTranslations).toHaveBeenCalled())
+    expect(mockGeneratePaperReaderTranslations.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ model: 'gpt-4o-mini', provider: 'openai' }),
+    )
   })
 
   it('keeps a recorded source that is no longer available unsent until the reader continues', async () => {
@@ -7541,11 +7701,13 @@ describe('PaperReader', () => {
   it('resumes a recorded run on a non-active endpoint offering the same model id', async () => {
     vi.stubEnv('VITE_AUTH_MODE', 'local')
     mockEndpoints = [
-      { endpoint_id: 'openai', display_name: 'OpenAI', enabled: true, api_key_configured: true, model_ids: ['shared-model'] },
-      { endpoint_id: 'lab', display_name: 'Lab', enabled: true, api_key_configured: true, model_ids: ['shared-model'] },
+      { endpoint_id: 'openai', display_name: 'OpenAI', enabled: true },
+      { endpoint_id: 'lab', display_name: 'Lab', enabled: true },
     ]
-    // The model picker keeps only the active endpoint's entry when both offer the same model id.
-    mockChatModelsOverride = [{ id: 'shared-model', name: 'shared-model', endpoint_id: 'openai' }]
+    mockChatModelsOverride = [
+      { id: 'shared-model', name: 'shared-model', endpoint_id: 'openai' },
+      { id: 'shared-model', name: 'shared-model', endpoint_id: 'lab' },
+    ]
     seedTranslationRun({ model: 'shared-model', provider: 'lab' })
     mockGeneratePaperReaderTranslations.mockImplementation(() => new Promise(() => undefined))
     renderPaperReader()

@@ -4,12 +4,15 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from app.agent_sessions import runtime, store
 from app.agent_sessions.kinds import TurnOutcome
 from app.chat.service import NewMessage, conversation_service
 from app.chat.turns import ChatTurnKind
+from app.gateway import agent_server
+from app.gateway.errors import UpstreamError
 
 
 def ask(
@@ -23,6 +26,7 @@ def ask(
     attachments=None,
     quoted_text=None,
     create=None,
+    node=None,
     **options,
 ):
     """Run the real dispatch target inline with a deterministic Node event stream."""
@@ -58,8 +62,9 @@ def ask(
         "create": create if conversation_id else create or {},
         **options,
     }
-    node = stub.service
-    node.events.return_value = [{"event": "text", "delta": "Answer"}, {"event": "result", "stop_reason": "stop"}]
+    if node is None:
+        node = stub.service
+        node.events.return_value = [{"event": "text", "delta": "Answer"}, {"event": "result", "stop_reason": "stop"}]
     with (
         patch.object(runtime, "dispatch_turn", lambda turn: runtime.run_turn(turn.id, turn.owner)),
         patch.object(runtime.node_process, "acquire", return_value=node),
@@ -577,6 +582,73 @@ def test_document_workspace_and_title(chat_accounts, chat_provider, queued, monk
         chat.prepare(turn)
 
 
+def test_thinking_high_sets_effort_and_larger_output_limit(chat_accounts, chat_provider, queued):
+    owner, _ = chat_accounts
+    assert owner.client.post(f"/api/conversations/{uuid4()}/turns", json=_body()).status_code == 201
+    turn = queued.call_args.args[0]
+    turn.request["thinking"] = "high"
+    plan = ChatTurnKind().prepare(turn)
+    assert (plan.effort, plan.max_tokens) == ("high", 32768)
+
+
+def test_empty_thinking_keeps_default_effort_and_output_limit(chat_accounts, chat_provider, queued):
+    owner, _ = chat_accounts
+    assert owner.client.post(f"/api/conversations/{uuid4()}/turns", json=_body()).status_code == 201
+    turn = queued.call_args.args[0]
+    turn.request["thinking"] = ""
+    plan = ChatTurnKind().prepare(turn)
+    assert (plan.effort, plan.max_tokens) == (None, 16384)
+
+
+def test_start_turn_saves_the_model_source_and_thinking(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    body = _body(model="gpt-5", provider="openrouter", thinking="high")
+
+    started = owner.client.post(url + "/turns", json=body)
+
+    assert started.status_code == 201, started.text
+    conversation = started.json()["conversation"]
+    assert (conversation["model"], conversation["provider"], conversation["thinking"]) == (
+        "gpt-5",
+        "openrouter",
+        "high",
+    )
+    turn = store.get(body["turn_id"], owner.clerk_id)
+    assert turn is not None and turn.request["thinking"] == "high"
+    fetched = owner.client.get(url).json()
+    assert (fetched["provider"], fetched["thinking"]) == ("openrouter", "high")
+
+
+def test_a_finished_reply_keeps_the_model_chosen_while_it_ran(chat_accounts, chat_provider, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    assert owner.client.post(url + "/turns", json=_body(model="gpt-5", provider="openrouter")).status_code == 201
+    turn = queued.call_args.args[0]
+    chosen = {"model": "glm-5", "provider": "second"}
+    assert owner.client.patch(url, json=chosen).status_code == 200
+
+    outcome = TurnOutcome("completed", "Answer", [], {})
+    assert store.settle(
+        turn.id, "completed", {}, owner=turn.owner, by="owner", write=lambda tx, t: ChatTurnKind().save(tx, t, outcome)
+    )
+
+    fetched = owner.client.get(url).json()
+    assert (fetched["model"], fetched["provider"]) == ("glm-5", "second")
+
+
+def test_start_turn_rejects_an_unsupported_thinking_effort(chat_accounts, queued):
+    owner, _ = chat_accounts
+    url = f"/api/conversations/{uuid4()}"
+    body = _body(model="gpt-5", provider="openrouter", thinking="max")
+
+    rejected = owner.client.post(url + "/turns", json=body)
+
+    assert rejected.status_code == 422
+    assert "minimal, low, medium, high" in rejected.json()["detail"]
+    assert owner.client.get(url).status_code == 404
+
+
 def test_branch_history_quote_and_citations(chat_accounts, chat_provider, queued):
     owner, _ = chat_accounts
     url = f"/api/conversations/{uuid4()}"
@@ -608,3 +680,49 @@ def test_branch_history_quote_and_citations(chat_accounts, chat_provider, queued
     assert plan.messages[0]["content"] == "2"
     assert plan.messages[-2]["content"] == "previous\n\n[Referenced context from note]:\ncontext"
     assert plan.messages[-1]["content"] == "next"
+
+
+class _GatewayNode:
+    """Node child stand-in that sends one gateway chat request, as the pi CLI does."""
+
+    def events(self, payload):
+        gateway = payload["gateway"]
+        httpx.post(
+            f"{gateway['url']}/chat/completions",
+            headers={"Authorization": f"Bearer {gateway['token']}"},
+            json={
+                "model": payload["model"]["id"],
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": True,
+            },
+            timeout=5.0,
+        )
+        yield {"event": "error", "kind": "failed", "message": "upstream refused the account"}
+
+    def close(self):
+        return None
+
+    def terminate(self):
+        return None
+
+
+def test_chat_turn_reports_an_upstream_key_rejection(chat_accounts, chat_provider, monkeypatch):
+    owner, _ = chat_accounts
+    message = (
+        "The model service rejected the API key (HTTP 401). "
+        "Update the key in Settings → Models, then try again."
+    )
+    prepared = MagicMock(model="gpt-4o-mini")
+    prepared.stream.side_effect = UpstreamError(
+        message,
+        upstream_status=401,
+        call_id="call_1",
+        upstream_error_kind="invalid_key",
+    )
+    monkeypatch.setattr(agent_server, "prepare_chat", MagicMock(return_value=prepared))
+
+    turn = ask(owner, chat_provider, message="Hello", node=_GatewayNode())
+
+    assert turn.status == "failed"
+    assert turn.result["error"] == message
+    assert turn.result["client_error"] is True

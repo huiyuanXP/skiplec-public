@@ -27,6 +27,7 @@ from .errors import (
     UpstreamStreamError,
     UpstreamTimeoutError,
     classify_upstream_error,
+    upstream_rejection,
 )
 from .vendors import vendor_features
 
@@ -241,13 +242,19 @@ def _error_detail(response: httpx.Response) -> str:
 
 
 def _error_message(value: Any) -> str:
+    """The upstream's message plus its named code and type, which may be the only mention of the cause."""
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, dict):
         for key in ("message", "error", "detail"):
             message = _error_message(value.get(key))
-            if message:
-                return message
+            if not message:
+                continue
+            if isinstance(value[key], str):
+                for name in (value.get("code"), value.get("type")):
+                    if isinstance(name, str) and name and name not in message:
+                        message = f"{message} [{name}]"
+            return message
     return ""
 
 
@@ -284,6 +291,29 @@ def _log_upstream_failure(
             "event_outcome": "failure",
             "fields": fields,
         },
+    )
+
+
+def _upstream_error(
+    status: int | None,
+    detail: str | None,
+    *,
+    message: str,
+    call_id: str | None = None,
+    retry_after: float | None = None,
+    usage: dict[str, Any] | None = None,
+) -> UpstreamError:
+    """A refused account gets its reason as the message; other failures keep ``message``."""
+    rejection = upstream_rejection(status, detail) if status is not None else None
+    kind, text = rejection or (classify_upstream_error(detail), message)
+    return UpstreamError(
+        text,
+        upstream_status=status,
+        retry_after=retry_after,
+        call_id=call_id,
+        upstream_error_kind=kind,
+        detail=detail,
+        usage=usage,
     )
 
 
@@ -341,12 +371,11 @@ def _reply_error(
         status_code=upstream_status,
         detail=detail or None,
     )
-    return UpstreamError(
-        message,
-        upstream_status=upstream_status,
+    return _upstream_error(
+        upstream_status,
+        detail or None,
+        message=message,
         call_id=call_id,
-        upstream_error_kind=classify_upstream_error(detail),
-        detail=detail or None,
         usage=reported_usage,
     )
 
@@ -363,13 +392,12 @@ def _raise_for_status(response: httpx.Response, call_id: str) -> None:
         detail=detail,
         retry_after=retry_after,
     )
-    raise UpstreamError(
-        f"Upstream returned HTTP {response.status_code}",
-        upstream_status=response.status_code,
-        retry_after=retry_after,
+    raise _upstream_error(
+        response.status_code,
+        detail,
+        message=f"Upstream returned HTTP {response.status_code}",
         call_id=call_id,
-        upstream_error_kind=classify_upstream_error(detail),
-        detail=detail,
+        retry_after=retry_after,
     )
 
 
@@ -815,7 +843,7 @@ def responses_payload(
     if text:
         payload["text"] = text
     reasoning = dict(reasoning_extra or {})
-    if reasoning_effort is not None:
+    if reasoning_effort:
         reasoning.setdefault("effort", reasoning_effort)
     if reasoning:
         payload["reasoning"] = reasoning
@@ -1312,11 +1340,8 @@ def fetch_models_url(
             status_code=response.status_code,
             detail=detail,
         )
-        raise UpstreamError(
-            f"Upstream returned HTTP {response.status_code}",
-            upstream_status=response.status_code,
-            upstream_error_kind=classify_upstream_error(detail),
-            detail=detail,
+        raise _upstream_error(
+            response.status_code, detail, message=f"Upstream returned HTTP {response.status_code}"
         )
     payload = response.json()
     raw_models = payload.get("data", payload.get("models", [])) if isinstance(payload, dict) else payload

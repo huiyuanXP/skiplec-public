@@ -25,6 +25,12 @@ function getOverallProgress(stages: GeneratingStage[]): number {
   return Math.round(sum / stages.length)
 }
 
+/** A file waiting for Retry; its card keeps generating until every file is settled. */
+function failedUpload(task: GeneratingNote) {
+  if (task.status !== 'generating') return undefined
+  return task.stages?.flatMap((stage) => stage.fileUploads ?? []).find((file) => file.status === 'error')
+}
+
 export function UnfinishedTasks({ tasks, selectedId, onSelect, onDelete }: UnfinishedTasksProps) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -71,7 +77,7 @@ export function UnfinishedTasks({ tasks, selectedId, onSelect, onDelete }: Unfin
             {task.status === 'pending' && <span className="text-xs">{t('Awaiting note')}</span>}
             {task.status === 'awaiting_review' && <span className="text-xs">{t('Waiting for your outline review')}</span>}
             {task.status === 'completed' && <span className="text-xs">{t('Completed')}</span>}
-            {failed && <FailureMessage task={task} />}
+            {(failed || failedUpload(task)) && <FailureMessage task={task} />}
           </button>
           {task.status === 'generating' && (
             <span
@@ -135,7 +141,10 @@ export function UnfinishedTasks({ tasks, selectedId, onSelect, onDelete }: Unfin
 
 function FailureMessage({ task }: { task: GeneratingNote }) {
   const { t } = useTranslation()
-  const reason = task.errorMessage || task.stages?.find((stage) => stage.status === 'error')?.errorMessage
+  const reason =
+    task.errorMessage ||
+    task.stages?.find((stage) => stage.status === 'error')?.errorMessage ||
+    failedUpload(task)?.errorMessage
   const message = reason
     ? explainError(reason, t, enrichmentRetryStep(task))
     : task.failedImages?.length

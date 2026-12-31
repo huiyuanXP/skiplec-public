@@ -44,9 +44,6 @@ vi.mock('../../services/api', async () => {
     apiService: mocks.api,
   }
 })
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => ({ config: { selectedModels: [] } }),
-}))
 vi.mock('../../contexts/CacheContext', () => ({ useCache: () => mocks.cache }))
 vi.mock('../../components/NotificationSystem', () => ({ useTaskNotifications: () => mocks.notify }))
 vi.mock('../../services/noteContentService', () => ({ fetchNoteContent: vi.fn().mockResolvedValue(null) }))

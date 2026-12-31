@@ -6,8 +6,8 @@ import { Loader2 } from 'lucide-react'
 import { controlButton, controlField, controlPrimaryButton } from '@/components/ui/controls'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { cn } from '@/lib/utils'
-import type { ProviderName } from '../../services/api'
 import type { VibeRetellMode, VibeRetellRecording, VibeRetellTarget } from '../../services/api/vibeStudyApi'
+import type { PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { MarkdownRenderer } from '../MarkdownRenderer'
 import { plainSourceMarkers } from './sourceMarkers'
 import { RetellComparison } from './RetellComparison'
@@ -34,9 +34,8 @@ interface RetellBoxProps {
   original: ReactNode
   /** What the learner is asked to retell. */
   stem: string
-  /** The model that judges. */
-  model: string
-  provider?: ProviderName
+  /** The chosen model source and name that judge. */
+  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
   /** The content has not been saved on the server, so it cannot be judged yet. */
   unsaved?: boolean
   onExplore?: (term: string) => void
@@ -54,8 +53,7 @@ export function RetellBox({
   target,
   original,
   stem,
-  model,
-  provider,
+  selection,
   unsaved = false,
   onExplore,
 }: RetellBoxProps): JSX.Element {
@@ -96,8 +94,8 @@ export function RetellBox({
       target: targetValue,
       retelling,
       language: language.startsWith('zh') ? 'zh' : 'en',
-      provider: provider ?? null,
-      model,
+      provider: selection.provider || null,
+      model: selection.model,
     })
   }
 

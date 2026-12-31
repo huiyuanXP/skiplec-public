@@ -21,7 +21,11 @@ from app.core.errors import capture_error
 from app.document_parsing.helpers import (
     check_negative_balance,
     read_picture_info_from_folder,
+    resolve_chapter_target,
+    resolve_note_generation_selection,
     resolve_task_folder_or_raise,
+    saved_note_mode,
+    saved_writer_selections,
     validate_user_model_access,
 )
 from app.document_parsing.run_liveness import settle_lost_run
@@ -52,8 +56,8 @@ from app.note_generation.chaptered.pipeline import (
     finish_generation,
     generate_chaptered_note,
     pause_generation,
+    plan_outline,
     plan_reviewed_outline,
-    resolve_generation_mode,
     resume_language,
 )
 from app.note_generation.chaptered.regenerate import (
@@ -175,21 +179,7 @@ def _parse_chapter_headings(raw: str) -> list[str] | None:
 
 def _resolve_chapter_target(current_user: CurrentUser, chapter_model: str, chapter_provider: str) -> tuple[str, str]:
     """Validate the Endpoint with tool support that writes chapters after an external outline Agent."""
-    model = (chapter_model or "").strip()
-    if not model:
-        raise HTTPException(
-            status_code=400,
-            detail="External Agent Providers generate the outline only; pass chapter_model with a Pi model for the chapter stage.",
-        )
-    provider = (chapter_provider or "").strip()
-    resolved_provider = resolve_endpoint_for_dispatch(
-        current_user.clerk_user_id,
-        provider,
-        model,
-        needs=Capability.TOOLS,
-    )
-    validate_user_model_access(current_user.effective_role, model, "note_generation", resolved_provider)
-    return model, resolved_provider
+    return resolve_chapter_target(current_user, chapter_model, chapter_provider)
 
 
 def _require_chapter_endpoint(current_user: CurrentUser, model: str, provider: str | None) -> None:
@@ -212,19 +202,29 @@ def generate_note_manually(
     max_completion_tokens: int = Form(128000),
     provider: str = Form(""),
     mode: str | None = Form(None),
+    chapter_model: str = Form(""),
+    chapter_provider: str = Form(""),
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    """Manually generate note for a task folder; ``mode`` is "single" or "chaptered" (default ``NOTE_GENERATION_MODE``)."""
+    """Manually generate note for a task folder.
+
+    ``mode`` is "single" or "chaptered"; an Endpoint source defaults to ``NOTE_GENERATION_MODE`` and an
+    external Agent source defaults to "single". An external Agent chaptered request writes the outline
+    on the Agent and the chapters on the tool-capable Endpoint from ``chapter_model`` and
+    ``chapter_provider``.
+    """
     username = current_user.username
-    try:
-        generation_mode = resolve_generation_mode(mode)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    needs = Capability.TOOLS if generation_mode == "chaptered" else Capability.CHAT
-    provider = resolve_endpoint_for_dispatch(
-        current_user.clerk_user_id, provider, model, needs=needs
+    selection = resolve_note_generation_selection(
+        current_user, provider, model, mode, chapter_model, chapter_provider
     )
-    validate_user_model_access(current_user.effective_role, model, "note_generation", provider)
+    provider = selection.provider
+    generation_mode = selection.mode
+    chapter_config = None
+    if selection.chapter_model:
+        _require_chapter_endpoint(current_user, selection.chapter_model, selection.chapter_provider)
+        chapter_config = gpt_handler.get_endpoint_config(
+            current_user.clerk_user_id, selection.chapter_provider, selection.chapter_model
+        )
     provider_config = gpt_handler.get_endpoint_config(current_user.clerk_user_id, provider, model)
 
     # Refuse new work while the balance is negative.
@@ -242,16 +242,22 @@ def generate_note_manually(
     task_manager.cancel_superseded_note_tasks(unique_id, current_user.clerk_user_id)
 
     base_version = note_base_version(username, unique_id)
+    initial_result: dict[str, Any] = {
+        "note_selection": {"model": model, "provider": provider, "mode": generation_mode},
+        "note_base_version": base_version,
+    }
+    if selection.chapter_model:
+        initial_result["chapter_selection"] = {
+            "model": selection.chapter_model,
+            "provider": selection.chapter_provider,
+        }
     task = task_manager.create_task(
         task_type=TaskType.NOTE_GENERATION,
         model=model,
         original_filename=f"Note generation for {unique_id}",
         clerk_user_id=current_user.clerk_user_id,
         short_id=unique_id,
-        result={
-            "note_selection": {"model": model, "provider": provider},
-            "note_base_version": base_version,
-        },
+        result=initial_result,
     )
 
     def generate_note_task():
@@ -261,7 +267,34 @@ def generate_note_manually(
 
             # The single-call prompt leaves the language to the model, so only chaptered notes have one to check.
             note_language = "中文" if generation_mode == "chaptered" else None
-            if generation_mode == "chaptered":
+            if generation_mode == "chaptered" and selection.chapter_model:
+                lecture_name = get_lecture_name(resolved_folder)
+                plan = plan_outline(
+                    resolved_folder,
+                    model,
+                    language=note_language,
+                    lecture_name=lecture_name,
+                    clerk_user_id=current_user.clerk_user_id,
+                    provider=provider,
+                    reuse=False,
+                    resume=True,
+                    should_stop=lambda: task_manager.should_stop(task.id),
+                    task_id=task.id,
+                )
+                note_content, _manifest = generate_chaptered_note(
+                    resolved_folder,
+                    selection.chapter_model,
+                    language=note_language,
+                    lecture_name=lecture_name,
+                    clerk_user_id=current_user.clerk_user_id,
+                    provider=chapter_config.endpoint_id,
+                    reuse=False,
+                    write_note=False,
+                    should_stop=lambda: task_manager.should_stop(task.id),
+                    task_id=task.id,
+                    plan=plan,
+                )
+            elif generation_mode == "chaptered":
                 note_content, _manifest = generate_chaptered_note(
                     resolved_folder,
                     model,
@@ -412,7 +445,7 @@ def generate_html_note_manually(
         clerk_user_id=current_user.clerk_user_id,
         short_id=unique_id,
         result={
-            "note_selection": {"model": model, "provider": provider},
+            "note_selection": {"model": model, "provider": provider, "mode": "single"},
             "note_base_version": base_version,
         },
     )
@@ -544,7 +577,8 @@ def generate_note_stream(
     Uses Server-Sent Events (SSE) to stream note content as it's generated.
     This allows the frontend to display the note in real-time.
 
-    ``mode`` is "single" or "chaptered" (default ``NOTE_GENERATION_MODE``). ``review_outline=true`` (chaptered
+    ``mode`` is "single" or "chaptered"; an Endpoint source defaults to ``NOTE_GENERATION_MODE`` and an
+    external Agent source defaults to "single". ``review_outline=true`` (chaptered
     mode only; absent means generate the whole note) stops after the outline: the stream ends with
     ``outline_review`` and the task waits as ``awaiting_outline_review`` until
     ``POST /notes/{task_folder}/outline-review`` submits the reviewed outline. An external Agent source
@@ -562,19 +596,14 @@ def generate_note_stream(
     (``merge`` / ``repair``); see ``streaming.generate_chaptered_note_stream_sse``.
     """
     username = current_user.username
-    provider = resolve_endpoint_for_dispatch(current_user.clerk_user_id, provider, model)
-    agent_outline = agent_provider_id(provider) is not None
-    validate_user_model_access(current_user.effective_role, model, "note_generation", provider)
-    try:
-        generation_mode = resolve_generation_mode(mode)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    resolved_chapter_model = ""
-    resolved_chapter_provider = ""
-    if generation_mode == "chaptered" and agent_outline:
-        resolved_chapter_model, resolved_chapter_provider = _resolve_chapter_target(
-            current_user, chapter_model, chapter_provider
-        )
+    selection = resolve_note_generation_selection(
+        current_user, provider, model, mode, chapter_model, chapter_provider
+    )
+    provider = selection.provider
+    generation_mode = selection.mode
+    resolved_chapter_model = selection.chapter_model
+    resolved_chapter_provider = selection.chapter_provider
+    if resolved_chapter_model:
         _require_chapter_endpoint(current_user, resolved_chapter_model, resolved_chapter_provider)
 
     # Refuse new work while the balance is negative.
@@ -603,11 +632,17 @@ def generate_note_stream(
         short_id=unique_id,
         result={"note_base_version": base_version},
     )
+    selections = {
+        "note_selection": {"model": model, "provider": provider, "mode": generation_mode}
+    }
+    if resolved_chapter_model:
+        # The knowledge scan follows the source that writes the chapters.
+        selections["chapter_selection"] = {"model": resolved_chapter_model, "provider": resolved_chapter_provider}
     task_manager.update_task_status(
         task.id,
         TaskStatus.PROCESSING,
         progress=5,
-        result={"note_selection": {"model": model, "provider": provider}},
+        result=selections,
     )
 
     headers = {
@@ -770,6 +805,8 @@ def submit_outline_review(
         lecture_name=get_lecture_name(resolved_folder),
         index=source_index,
     )
+    original_result = task.result or {}
+    generation_mode = saved_note_mode(task.result) or "chaptered"
     if not task_manager.transition_task(
         task.id,
         TaskStatus.AWAITING_OUTLINE_REVIEW,
@@ -777,7 +814,10 @@ def submit_outline_review(
         progress=25,
         current_step="chapters",
         model=model,
-        result={"note_selection": {"model": model, "provider": provider}},
+        result={
+            "note_selection": {"model": model, "provider": provider, "mode": generation_mode},
+            "outline_review": saved,
+        },
     ):
         raise HTTPException(status_code=409, detail="This note generation was already resumed, cancelled or deleted")
     try:
@@ -797,7 +837,10 @@ def submit_outline_review(
             progress=20,
             current_step="outline_review",
             model=task.model,
-            result={"note_selection": (task.result or {}).get("note_selection")},
+            result={
+                "note_selection": original_result.get("note_selection"),
+                "outline_review": original_result.get("outline_review"),
+            },
         )
         raise HTTPException(
             status_code=503,
@@ -855,7 +898,11 @@ def retry_outline_review(
             model=task.model if agent_provider_id(outline_provider) is not None else model,
             review_result={
                 "outline_review": saved,
-                "note_selection": {"model": model, "provider": provider},
+                "note_selection": {
+                    "model": model,
+                    "provider": provider,
+                    "mode": saved_note_mode(task.result) or "chaptered",
+                },
             },
             language=saved.get("language") or "中文",
             provider=outline_provider,
@@ -928,7 +975,7 @@ def generate_note_stream_v2(
         task.id,
         TaskStatus.PROCESSING,
         progress=5,
-        result={"note_selection": {"model": model, "provider": provider}},
+        result={"note_selection": {"model": model, "provider": provider, "mode": "single"}},
     )
 
     return StreamingResponse(
@@ -973,7 +1020,9 @@ def regenerate_note_chapter(
     between anchored headings backed by the saved note body; anything uncertain is 404 before any
     model call.
     ``model`` defaults to the note's chapter model from ``note_parts/run.json``, else
-    ``claude-opus-5-5``; ``language`` defaults to the note language recorded there, else ``中文``.
+    ``claude-opus-5-5``; ``language`` defaults to the note language recorded there, else ``中文``;
+    ``provider`` defaults to the Endpoint recorded by the newest writer task that used ``model``,
+    and with no such record the default Endpoint for ``model`` resolves.
     ``note.md`` is unchanged: the editor replaces the section with ``done.markdown`` and autosaves.
 
     Returns 409 when the note has no ``note_parts/outline.json`` (generated in single mode), 422 when
@@ -1010,6 +1059,18 @@ def regenerate_note_chapter(
 
     model = model or saved_writer_model(resolved_folder)
     language = language or saved_language(resolved_folder)
+    provider = provider.strip()
+    if not provider:
+        provider = next(
+            (
+                saved_source
+                for saved_model, saved_source in saved_writer_selections(
+                    os.path.basename(resolved_folder), current_user.clerk_user_id
+                )
+                if saved_model == model and agent_provider_id(saved_source) is None
+            ),
+            "",
+        )
     provider = resolve_endpoint_for_dispatch(
         current_user.clerk_user_id, provider, model, needs=Capability.TOOLS
     )
@@ -1160,7 +1221,7 @@ def _resolve_regeneration_models(
             if not model:
                 raise HTTPException(status_code=422, detail="Choose a note generation model")
             needs = (
-                Capability.TOOLS if step.kind in ("chapter", "repair") else Capability.CHAT
+                Capability.TOOLS if step.kind in ("outline", "chapter", "repair") else Capability.CHAT
             )
             target = (provider, model, needs)
         else:
@@ -1238,6 +1299,12 @@ def regenerate_note_stepwise(
     regenerating = {
         choice.id for choice in parsed.steps if choice.action == RegenerateStepAction.regenerate
     }
+    steps_by_id = {step.id: step for step in context.catalog.steps}
+    writes_note = any(
+        choice.action == RegenerateStepAction.regenerate
+        and steps_by_id[choice.id].model_purpose == "note_generation"
+        for choice in parsed.steps
+    )
     check_negative_balance(current_user.clerk_user_id)
     transcription = None
     if "transcript" in regenerating and not context.recording.subtitle_key:
@@ -1293,7 +1360,7 @@ def regenerate_note_stepwise(
             if active:
                 raise HTTPException(status_code=409, detail="A regeneration of this note is already running")
             task_manager.cancel_superseded_note_tasks(short_id, current_user.clerk_user_id)
-            regenerate_result = {
+            regenerate_result: dict[str, Any] = {
                 "note_base_version": base_version,
                 "regenerate": {
                     "model": model,
@@ -1303,6 +1370,12 @@ def regenerate_note_stepwise(
                     "transcription": transcription.to_dict() if transcription is not None else None,
                 },
             }
+            if writes_note:
+                regenerate_result["note_selection"] = {
+                    "model": model,
+                    "provider": provider,
+                    "mode": context.catalog.mode,
+                }
             submitted = True
             task_manager.create_task(
                 task_type=TaskType.NOTE_GENERATION,

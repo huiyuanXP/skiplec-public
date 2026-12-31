@@ -83,6 +83,7 @@ from app.llm.endpoint_config_service import (
     DispatchSelectionError,
     EndpointNotFoundError,
 )
+from app.llm.model_catalog_routes import router as model_catalog_router
 from app.llm.model_defaults_routes import router as settings_router
 from app.llm.profile_routes import router as profile_router
 from app.mcp_server.endpoint import MCPEndpoint, run_endpoint
@@ -157,6 +158,7 @@ app.include_router(admin_router, prefix="/api/admin", tags=["admin"])
 app.include_router(config_router, prefix="/api/config", tags=["config"])
 app.include_router(settings_router, prefix="/api", tags=["settings"])
 app.include_router(agent_provider_router, prefix="/api", tags=["settings"])
+app.include_router(model_catalog_router, prefix="/api", tags=["settings"])
 app.include_router(profile_router, prefix="/api", tags=["settings"])
 app.include_router(toolbar_preferences_router, prefix="/api", tags=["settings"])
 app.include_router(suggested_prompts_router, prefix="/api", tags=["settings"])

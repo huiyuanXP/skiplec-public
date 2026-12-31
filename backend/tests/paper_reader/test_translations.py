@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from unittest.mock import patch
 
+import httpx
 import pytest
 from sqlmodel import Session
 
@@ -20,6 +21,7 @@ from app.auth.local_mode import ensure_local_user
 from app.core.config import settings
 from app.core.db import engine
 from app.core.db_models import PaidAttemptRow
+from app.gateway import protocols
 from app.gateway.billing import CallAttribution
 from app.kernel import recipe_runner
 from app.kernel.artifact_schemas import migrate_payload
@@ -203,6 +205,49 @@ def test_generate_paper_reader_translations_wraps_provider_errors(
 
     assert response.status_code == 502
     assert response.json()["detail"] == "Unknown endpoint: missing_provider"
+
+
+def test_generate_paper_reader_translations_reports_an_upstream_account_rejection(
+    authenticated_client, created_test_user, test_data_dir, paper_route
+):
+    paper_route(created_test_user, "task-upstream-rejected")
+    task_dir = test_data_dir / "task-upstream-rejected"
+    task_dir.mkdir()
+
+    def payment_required(*_args, **_kwargs):
+        protocols._raise_for_status(
+            httpx.Response(
+                402,
+                json={"error": {"message": "Insufficient credits"}},
+                request=httpx.Request("POST", "https://api.example.test/v1/chat/completions"),
+            ),
+            "call-1",
+        )
+
+    with (
+        patch("app.paper_reader.translation_service.resolve_user_task_folder", return_value=str(task_dir)),
+        patch(GENERATE, side_effect=payment_required),
+    ):
+        response = authenticated_client.post(
+            "/api/paper_reader/task/task-upstream-rejected/translations/generate",
+            json={
+                "file_name": "paper.md",
+                "model": "gpt-4o-mini",
+                "provider": "openrouter",
+                "target_language": "zh-CN",
+                "blocks": [{"id": "p0-b1", "text": "First paragraph."}],
+            },
+        )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == {
+        "code": "upstream_rejected",
+        "kind": "quota_exhausted",
+        "message": (
+            "The model service has no remaining credit (HTTP 402). "
+            "Top up with the provider, then try again."
+        ),
+    }
 
 
 def test_get_paper_reader_translations_returns_persisted_cache(

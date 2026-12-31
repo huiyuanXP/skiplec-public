@@ -24,6 +24,7 @@ from fastapi import (
 from pydantic import BaseModel, Field
 
 from app.auth.dependencies import CurrentUser, get_current_user
+from app.document_parsing.source_files import available_source_name, check_upload_type
 from app.kernel.artifacts import pin_source_references, workspace_for_task_folder
 from app.notes import trash
 from app.shared.document_ownership import paper_document_ids
@@ -51,6 +52,7 @@ _MATERIAL_ID_PATTERN = re.compile(r"^[0-9a-f]{24}$")
 _STAGING_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 
 MATERIAL_STAGING_ROOT = ".staging/materials"
+ADDED_MATERIAL = "added"
 
 # Content types accepted for recording and document uploads
 ALLOWED_CONTENT_TYPES = frozenset(
@@ -108,12 +110,11 @@ def build_material_staging_key(
     material_id: str,
     filename: str,
 ) -> str:
-    """Build a server-owned staging key for a material replacement upload."""
+    """Build a server-owned staging key for a material replacement or addition upload."""
     return f"{material_staging_prefix(username, task_folder)}{material_id}/{uuid.uuid4().hex}/{filename}"
 
 
-def material_staging_filename(username: str, task_folder: str, s3_key: str) -> str | None:
-    """Return the staged filename when s3_key is under the note's material staging prefix."""
+def _staging_parts(username: str, task_folder: str, s3_key: str) -> tuple[str, str] | None:
     prefix = material_staging_prefix(username, task_folder)
     if not s3_key.startswith(prefix):
         return None
@@ -121,7 +122,9 @@ def material_staging_filename(username: str, task_folder: str, s3_key: str) -> s
     if len(parts) != 3:
         return None
     material_id, token, filename = parts
-    if not _MATERIAL_ID_PATTERN.fullmatch(material_id) or not _STAGING_TOKEN_PATTERN.fullmatch(token):
+    if material_id != ADDED_MATERIAL and not _MATERIAL_ID_PATTERN.fullmatch(material_id):
+        return None
+    if not _STAGING_TOKEN_PATTERN.fullmatch(token):
         return None
     if (
         not filename
@@ -132,7 +135,32 @@ def material_staging_filename(username: str, task_folder: str, s3_key: str) -> s
         or len(filename) > 255
     ):
         return None
+    return material_id, filename
+
+
+def material_staging_filename(
+    username: str,
+    task_folder: str,
+    s3_key: str,
+    *,
+    allow_added: bool = True,
+) -> str | None:
+    """Return the staged filename when s3_key is under the note's material staging prefix."""
+    parts = _staging_parts(username, task_folder, s3_key)
+    if parts is None:
+        return None
+    material_id, filename = parts
+    if material_id == ADDED_MATERIAL and not allow_added:
+        return None
     return filename
+
+
+def added_material_staging_filename(username: str, task_folder: str, s3_key: str) -> str | None:
+    """Return the staged filename when s3_key is an added-recording staging upload."""
+    parts = _staging_parts(username, task_folder, s3_key)
+    if parts is None or parts[0] != ADDED_MATERIAL:
+        return None
+    return parts[1]
 
 
 def _validate_material_id(material_id: str) -> str:
@@ -297,11 +325,39 @@ def generate_presigned_url(
     trash.ensure_live_note(current_user.clerk_user_id, body.task_folder)
     if body.task_folder in paper_document_ids(username):
         raise HTTPException(status_code=404, detail="Note not found")
-    safe_filename = sanitize_filename(body.filename)
+    safe_filename = available_source_name(body.filename, ())
+    check_upload_type(safe_filename)
     return _issue_presigned_upload(
         username,
         body.task_folder,
         build_s3_key(username, body.task_folder, safe_filename),
+        safe_filename,
+        body.file_size,
+        body.content_type,
+    )
+
+
+@router.post("/presign/material-addition", response_model=PresignResponse)
+def generate_material_addition_presigned_url(
+    body: PresignRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Generate a presigned PUT URL for a recording added to an existing note.
+
+    The upload lands under the note's dedicated staging prefix, so the original
+    recording and stored materials are never overwritten before confirmation.
+    """
+    username = current_user.username
+    validate_task_folder(body.task_folder)
+    trash.ensure_live_note(current_user.clerk_user_id, body.task_folder)
+    if body.task_folder in paper_document_ids(username):
+        raise HTTPException(status_code=404, detail="Note not found")
+    safe_filename = _validate_material_staging_filename(body.filename)
+    check_upload_type(safe_filename)
+    return _issue_presigned_upload(
+        username,
+        body.task_folder,
+        build_material_staging_key(username, body.task_folder, ADDED_MATERIAL, safe_filename),
         safe_filename,
         body.file_size,
         body.content_type,
@@ -325,6 +381,7 @@ def generate_material_replacement_presigned_url(
         raise HTTPException(status_code=404, detail="Note not found")
     material_id = _validate_material_id(body.material_id)
     safe_filename = _validate_material_staging_filename(body.filename)
+    check_upload_type(safe_filename)
     return _issue_presigned_upload(
         username,
         body.task_folder,

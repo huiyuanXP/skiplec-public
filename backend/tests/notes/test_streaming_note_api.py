@@ -110,7 +110,7 @@ class TestStreamingNoteGeneration:
         (task_folder / "transcription.txt").write_text("Test", encoding="utf-8")
 
         with patch("app.document_parsing.note_routes.resolve_task_folder_or_raise") as mock_resolve:
-            with patch("app.document_parsing.note_routes.validate_user_model_access") as mock_validate:
+            with patch("app.document_parsing.helpers.validate_user_model_access") as mock_validate:
                 with patch("app.document_parsing.streaming.generate_markdown_note_stream") as mock_stream:
                     mock_resolve.return_value = str(task_folder)
                     mock_validate.return_value = None
@@ -311,6 +311,76 @@ class TestRegenerateChapterRoute:
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
         assert [event["type"] for event in events] == ["start", "done"]
         assert seen["provider"] == "mine"
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_chapter_rewrite_without_provider_uses_the_endpoint_that_wrote_the_note(
+        self, authenticated_client_with_user, test_data_dir, monkeypatch, store_endpoint
+    ):
+        from sqlmodel import Session, select
+
+        from app.core.db import engine
+        from app.core.db_models import LLMProviderConfig, TaskJob
+        from app.document_parsing import streaming as streaming_mod
+        from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+        from app.note_generation.chaptered.models import Usage
+        from app.shared import path_helper
+        from tests.notes.test_stepwise_regenerate_api import _chaptered_folder
+
+        client, _ = authenticated_client_with_user
+        monkeypatch.setattr(path_helper, "use_object_storage", lambda: False)
+        folder = _chaptered_folder(test_data_dir)
+        (folder / "note_parts" / "run.json").write_text(
+            json.dumps({"models": {"writer": "claude-opus-5-5"}, "language": "English"}), encoding="utf-8"
+        )
+        clerk_user_id = ensure_local_user().clerk_user_id
+        store_endpoint(clerk_user_id, "default-endpoint", is_active=True, model_ids=["claude-opus-5-5"])
+        store_endpoint(clerk_user_id, "second-endpoint", is_active=False, model_ids=["claude-opus-5-5"])
+        task = task_manager.create_task(
+            task_type=TaskType.NOTE_GENERATION,
+            model="claude-opus-5-5",
+            original_filename="slides.pdf",
+            clerk_user_id=clerk_user_id,
+            short_id="test-task",
+        )
+        task_manager.update_task_status(
+            task.id,
+            TaskStatus.COMPLETED,
+            result={
+                "note_selection": {
+                    "model": "claude-opus-5-5",
+                    "provider": "second-endpoint",
+                    "mode": "chaptered",
+                }
+            },
+        )
+        seen: dict = {}
+
+        def fake_regenerate(*args, **kwargs):
+            seen["provider"] = kwargs["provider"]
+            return SimpleNamespace(markdown="## Graphs\n\nnew graphs", usage=Usage())
+
+        try:
+            with (
+                patch("app.document_parsing.note_routes.resolve_task_folder_or_raise", return_value=str(folder)),
+                patch.object(streaming_mod, "regenerate_chapter", side_effect=fake_regenerate),
+            ):
+                response = client.post(self.URL, data={"chapter_title": "Graphs", "chapter_index": "1"})
+
+            assert response.status_code == 200, response.text
+            assert seen["provider"] == "second-endpoint"
+        finally:
+            with Session(engine) as session:
+                job = session.get(TaskJob, task.id)
+                if job:
+                    session.delete(job)
+                for row in session.exec(
+                    select(LLMProviderConfig).where(
+                        LLMProviderConfig.clerk_user_id == clerk_user_id,
+                        LLMProviderConfig.provider_id.in_(["default-endpoint", "second-endpoint"]),
+                    )
+                ).all():
+                    session.delete(row)
+                session.commit()
 
     def test_language_defaults_to_the_note_language_recorded_in_run_json(self, authenticated_client, test_data_dir):
         folder = self._task(test_data_dir)

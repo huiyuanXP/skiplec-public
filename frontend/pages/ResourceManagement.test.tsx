@@ -104,6 +104,39 @@ describe('ResourceManagement', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(expected)
   })
 
+  it('shows the encoding hint when a subtitle replacement is rejected', async () => {
+    setTestLanguage('zh')
+    api.replaceSourceMaterial.mockRejectedValueOnce(
+      new ApiError(
+        'The text encoding of this subtitle file could not be recognized. Save it as UTF-8, then choose it again.',
+        400,
+        'Bad Request',
+      ),
+    )
+    renderPage()
+    await screen.findByText('lecture.srt')
+    fireEvent.change(screen.getByLabelText(/: lecture\.srt$/i, { selector: 'input' }), {
+      target: { files: [new File(['bad'], 'lecture.srt', { type: 'text/plain' })] },
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '无法识别这份字幕的文字编码，请另存为 UTF-8 后重新选择。',
+    )
+  })
+
+  it('asks for a PDF instead of replacing slides with a PowerPoint file', async () => {
+    renderPage()
+    await screen.findByText('slides.pdf')
+    fireEvent.change(screen.getByLabelText('Choose replacement file: slides.pdf'), {
+      target: { files: [new File(['ppt'], 'deck.pptx')] },
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'PowerPoint and Keynote files need to be exported to PDF first. Choose the exported PDF.',
+    )
+    expect(api.replaceSourceMaterial).not.toHaveBeenCalled()
+  })
+
   it('shows a loading state before the library arrives', () => {
     api.listSourceMaterials.mockReturnValue(new Promise(() => undefined))
     renderPage()

@@ -123,6 +123,13 @@ vi.mock('./contexts/ModelDefaultsContext', () => ({
   ),
 }))
 
+// Mock ModelCatalogContext
+vi.mock('./contexts/ModelCatalogContext', () => ({
+  ModelCatalogProvider: ({ children }: { children: React.ReactNode }) => (
+    <div data-testid="model-catalog-provider">{children}</div>
+  ),
+}))
+
 // Mock EndpointConfigContext
 vi.mock('./contexts/EndpointConfigContext', () => ({
   EndpointConfigProvider: ({ children }: { children: React.ReactNode }) => (
@@ -130,8 +137,6 @@ vi.mock('./contexts/EndpointConfigContext', () => ({
   ),
   useEndpointConfig: () => ({
     endpointId: 'openai',
-    config: { apiKey: '', baseUrl: '', selectedModels: [] },
-    availableModels: [],
   }),
 }))
 
@@ -210,7 +215,14 @@ describe('App', () => {
     expect(screen.getByTestId('token-provider')).toBeInTheDocument()
     expect(screen.getByTestId('cache-provider')).toBeInTheDocument()
     expect(screen.getByTestId('endpoint-config-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('model-catalog-provider')).toBeInTheDocument()
     expect(screen.getByTestId('model-defaults-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('endpoint-config-provider')).toContainElement(
+      screen.getByTestId('model-catalog-provider'),
+    )
+    expect(screen.getByTestId('model-catalog-provider')).toContainElement(
+      screen.getByTestId('model-defaults-provider'),
+    )
   })
 
   it('should render Sentry error boundary', () => {

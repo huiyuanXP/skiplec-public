@@ -28,6 +28,12 @@
 | `sdk/generate-ts.ts`、`sdk/generateTs.ts` | 前者读取 `sdk/operations.json` 并写入 [SDK](../sdk/README.md)，后者生成 TypeScript 输入输出类型、后台任务集合与工具定义 |
 | `sdk/generateTs.test.ts`、`sdk/client.test.ts` | 检查生成物漂移、生成结果可重复性、类型推断、任务启动、错误映射和取消信号 |
 
+### 模型数据
+
+| 文件 | 职责 |
+| --- | --- |
+| `update_model_efforts.py` | `uv run --with 'httpx[http2]' python scripts/update_model_efforts.py` 从 OpenRouter 模型列表（`https://openrouter.ai/api/v1/models`，`--source` 可读取本地 JSON）生成 `backend/app/llm/model_efforts.json`：每个模型记录它支持的思考强度，跳过带 `:` 的变体与 `~` 别名，带日期的模型同时登记无日期基名，同名取最新 `created` |
+
 ### 前端控件与报错显示
 
 | 文件 | 职责 |

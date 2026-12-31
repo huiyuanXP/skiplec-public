@@ -187,6 +187,7 @@ def stream_provider_events(
     model_id: str,
     context: PiProxyContext,
     options: PiProxyOptions,
+    effort: str = "",
 ) -> Generator[dict[str, Any], None, None]:
     require_chat_driver(service.driver)
     message = _assistant_message(model_id, provider_id)
@@ -209,7 +210,12 @@ def stream_provider_events(
             tool_order.append(upstream_index)
         return tool
 
-    extra = _reasoning_extra(service.prepared.endpoint.base_url, model_id) if options.reasoning == "minimal" else {}
+    if effort:
+        extra = {"reasoning_effort": effort}
+    elif options.reasoning == "minimal":
+        extra = _reasoning_extra(service.prepared.endpoint.base_url, model_id)
+    else:
+        extra = {}
     for event in service.prepared.stream(
         messages,
         max_tokens=options.max_tokens,

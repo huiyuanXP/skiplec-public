@@ -173,6 +173,15 @@ describe('error rule coverage', () => {
       'Unsupported file type for this material; allowed: .key, .pdf, .ppt, .pptx',
       '该材料不支持此文件类型，请选择以下格式的文件：.key, .pdf, .ppt, .pptx',
     ],
+    [
+      'PowerPoint and Keynote files need to be exported to PDF first. Choose the exported PDF.',
+      '请先把 PPT 或 Keynote 导出为 PDF，再选择导出的 PDF。',
+    ],
+    ['Two slide files have the same name. Rename one of them, then upload again.', '有两份课件同名，请给其中一份改名后重新上传。'],
+    [
+      'The text encoding of this subtitle file could not be recognized. Save it as UTF-8, then choose it again.',
+      '无法识别这份字幕的文字编码，请另存为 UTF-8 后重新选择。',
+    ],
     ['Failed to read PDF file', '读取 PDF 文件失败，请检查文件后重新上传'],
     ['JSON file exceeds the 200 MB limit', 'JSON 文件超过 200 MB，请压缩或拆分后重新上传'],
     ['File size exceeds maximum allowed (5 GB)', '文件大小超过 5 GB，请压缩或拆分后重新上传'],
@@ -371,6 +380,26 @@ describe('error rule coverage', () => {
     ['Model demo-1 failed: Upstream returned invalid JSON', '模型“demo-1”测试失败，上游返回了无效的 JSON'],
     ['Model demo-1 failed: Insufficient token balance for this request', '模型“demo-1”测试失败，本次请求的余额不足'],
     [
+      'The model service has no remaining credit (HTTP 402). Top up with the provider, then try again.',
+      '模型服务的额度已用完（HTTP 402），请到服务商处充值后再试。',
+    ],
+    [
+      'The model service rejected the API key (HTTP 401). Update the key in Settings → Models, then try again.',
+      '模型服务拒绝了 API Key（HTTP 401），请到“设置 → 模型”更新 Key 后再试。',
+    ],
+    [
+      'The model service refused access (HTTP 403). Check that this API key may use the selected model, then try again.',
+      '模型服务拒绝访问（HTTP 403），请确认这个 API Key 有权使用所选模型后再试。',
+    ],
+    [
+      'The model service is limiting requests (HTTP 429). Wait a while, then try again.',
+      '模型服务正在限流（HTTP 429），请稍等一会儿再试。',
+    ],
+    [
+      'Model demo-1 failed: The model service rejected the API key (HTTP 401). Update the key in Settings → Models, then try again.',
+      '模型“demo-1”测试失败：模型服务拒绝了 API Key（HTTP 401），请到“设置 → 模型”更新 Key 后再试。',
+    ],
+    [
       "Agent Provider 'codex' is unavailable: Skiplec daemon does not report Agent Provider 'codex'.",
       'Agent Provider“codex”不可用，Skiplec daemon 未列出“codex”，请检查宿主机配置',
     ],
@@ -382,6 +411,14 @@ describe('error rule coverage', () => {
     ],
   ])('translates backend detail %s', (message, chinese) => {
     expect(formatProviderError(message, translator(zh))).toBe(chinese)
+  })
+
+  it('keeps the upstream rejection wording without another retry step when a model test wraps it', () => {
+    const message =
+      'Model demo-1 failed: The model service rejected the API key (HTTP 401). Update the key in Settings → Models, then try again.'
+    const chinese = '模型“demo-1”测试失败：模型服务拒绝了 API Key（HTTP 401），请到“设置 → 模型”更新 Key 后再试。'
+    expect(explainError(new Error(message), translator(zh))).toBe(chinese)
+    expect(explainError(message, translator(en))).toBe(message)
   })
 
   it.each([
@@ -498,8 +535,8 @@ describe('error rule coverage', () => {
       'Agent Provider“codex”用完了本次运行的时间。请每次少选几个步骤，再重试。',
     ],
     [
-      "Claude Code runs one-shot tasks in Skiplec, and this step needs Skiplec's tool loop. Choose a Pi model for this step.",
-      'Claude Code 在 Skiplec 中只执行一次性任务，此步骤需要 Skiplec 的工具循环。请为此步骤选择 Pi 模型。',
+      "Claude Code is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step.",
+      'Claude Code 暂不支持此步骤：它只执行一次性任务，此步骤需要 Skiplec 的工具循环。请选择 API 模型。',
     ],
     [
       "Claude Code runs one-shot tasks in Skiplec, and writing a note by chapters needs Skiplec's tool loop. Start the new note again and choose a Pi model as the note generation model.",
@@ -1047,6 +1084,23 @@ describe.each(['en', 'zh'] as const)('explainError in %s', (lng) => {
     const expected = lng === 'zh' ? chinese : bare + '. ' + step
     expect(explainError(new Error(bare), t)).toBe(expected)
     expect(explainError(bare + '.', t)).toBe(expected)
+    expect(explainError(expected, t)).toBe(expected)
+  })
+
+  it.each([
+    [
+      'Network error during S3 upload',
+      '文件没有传完，网络中断了。请检查网络连接后重试。',
+      'The connection dropped before the file finished uploading. Check your network connection, then try again.',
+    ],
+    [
+      'S3 upload failed: 503 Service Unavailable',
+      '文件没有存进存储（503 服务暂时不可用）。请稍后重试。',
+      'The file could not be stored (503 Service Unavailable). Try again in a moment.',
+    ],
+  ])('explains an S3 upload failure: %s', (message, chinese, english) => {
+    const expected = lng === 'zh' ? chinese : english
+    expect(explainError(new Error(message), t)).toBe(expected)
     expect(explainError(expected, t)).toBe(expected)
   })
 

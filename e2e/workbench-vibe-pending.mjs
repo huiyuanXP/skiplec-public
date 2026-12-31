@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createNote, workbenchResponse } from './workbench-fixture.mjs'
+import { createNote, modelCatalogFor, workbenchResponse } from './workbench-fixture.mjs'
 import { installVibeModel, reply } from './workbench-vibe-model.mjs'
 
 const MODELS = [
@@ -65,6 +65,11 @@ function studyApi(api, notes) {
       return { json: { ...json, endpoints: json.endpoints.map((endpoint) => ({ ...endpoint, model_ids })) } }
     }
     if (method === 'GET' && path === '/api/config/endpoints/smoke/models') return { json: { models: MODELS } }
+    if (method === 'GET' && path === '/api/settings/model-catalog') {
+      const { json } = workbenchResponse(notes[0], { ...input, path: '/api/config/endpoints' })
+      const model_ids = MODELS.map((model) => model.id)
+      return { json: modelCatalogFor(json.endpoints.map((endpoint) => ({ ...endpoint, model_ids }))) }
+    }
     if (method === 'POST' && path === '/api/knowledge/match') {
       const start = request.postDataJSON().text.indexOf(TERM)
       const matches = start < 0 ? [] : [{ point: POINT, occurrences: [{ start, end: start + TERM.length }] }]
@@ -171,9 +176,10 @@ export default async function vibePending({ page, api, navigate, checkpoint }) {
     await page.locator('.tiptap').getByText(TERM, { exact: true }).click()
     await page.getByRole('dialog', { name: TERM }).getByRole('button', { name: 'Vibe Study' }).click()
     await read.arrived
-    await panel.getByRole('button', { name: /^Smoke model/ }).click()
-    await page.getByRole('button', { name: /^Second model/ }).click()
-    await panel.getByRole('button', { name: /^Second model/ }).waitFor()
+    await panel.getByRole('button', { name: /^smoke-model/ }).click()
+    await page.getByRole('combobox', { name: 'Search models' }).waitFor()
+    await page.getByRole('option', { name: 'second-model', exact: true }).click()
+    await panel.getByRole('button', { name: /^second-model/ }).waitFor()
     await checkpoint('vibe-pending-model-switched')
     read.release()
     await model.asked(1)

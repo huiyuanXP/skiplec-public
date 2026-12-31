@@ -507,6 +507,22 @@ describe('createPaperAnchorIndex on the rendered paper', () => {
       ...props,
     })
 
+  it('anchors List<T> values straight to their source offsets', async () => {
+    const source = 'Use List<T> values in the map.'
+    const codeBlock = block('code', source)
+    const { container } = render(
+      view({
+        content: ['# Rendered paper', '', '<!-- page 1 -->', '', source].join('\n'),
+        mineruBlocks: [codeBlock],
+      }),
+    )
+    await waitFor(() => expect(container.querySelector('[data-mineru-block-id="code"]')).not.toBeNull())
+    const { anchor, source: covered } = roundTrip(container, [codeBlock], select(container, 'List<T> values'))
+
+    expect(anchor.start).toMatchObject({ blockId: 'code', offset: source.indexOf('List<T> values') })
+    expect(covered).toBe('List<T> values')
+  })
+
   it('keeps anchors while translations, notes and pins come and go', async () => {
     const { container, rerender } = render(view())
     await waitFor(() => expect(container.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(3))

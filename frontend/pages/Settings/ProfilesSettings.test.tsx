@@ -4,12 +4,16 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfilesProvider } from '../../contexts/ProfilesContext'
-import type { AgentProvider, ModelDefaultEntry, Profile } from '../../services/api'
+import { onModelConfigChange } from '../../lib/modelConfigSync'
+import type { AgentProvider, ModelCatalogSource, ModelDefaultEntry, Profile } from '../../services/api'
 import { ApiError } from '../../services/api/client'
 import { ProfilesSettings } from './ProfilesSettings'
 
 let mockDefaults: Record<string, ModelDefaultEntry> | null = null
+let mockDefaultsError: string | null = null
+let mockSavingPurpose: string | null = null
 const mockRefreshDefaults = vi.fn()
+const mockSaveProfileDefault = vi.fn()
 
 const api = vi.hoisted(() => ({
   getAgentProviders: vi.fn(),
@@ -21,6 +25,12 @@ const api = vi.hoisted(() => ({
 
 vi.mock('../../services/api', () => ({ apiService: api }))
 vi.mock('../../contexts/AuthContext', () => ({ IS_LOCAL_AUTH_MODE: true }))
+let catalogSources: ModelCatalogSource[] = []
+let catalogStatus: 'loading' | 'ready' | 'failed' = 'ready'
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => ({ sources: catalogSources, status: catalogStatus, error: null, refresh: vi.fn() }),
+  useOptionalModelCatalog: () => ({ sources: catalogSources, status: catalogStatus, error: null, refresh: vi.fn() }),
+}))
 const endpointConfig = vi.hoisted(() => ({
   endpoints: [
     { endpoint_id: 'main', display_name: 'Main Endpoint', enabled: true, model_ids: [] },
@@ -39,11 +49,11 @@ vi.mock('../../contexts/ModelDefaultsContext', () => ({
   useOptionalModelDefaults: () => ({
     defaults: mockDefaults,
     loading: false,
-    error: null,
-    savingPurpose: null,
+    error: mockDefaultsError,
+    savingPurpose: mockSavingPurpose,
     refreshDefaults: mockRefreshDefaults,
     saveDefault: vi.fn(),
-    saveProfileDefault: vi.fn(),
+    saveProfileDefault: mockSaveProfileDefault,
   }),
 }))
 const i18n = createLocaleI18n('en', initReactI18next)
@@ -135,9 +145,67 @@ function renderProfiles() {
   )
 }
 
+function catalogFixture(): ModelCatalogSource[] {
+  return [
+    {
+      source: 'main',
+      provider_id: 'pi',
+      endpoint_id: 'main',
+      label: 'Main Endpoint',
+      kind: 'endpoint',
+      driver: 'openai_chat',
+      is_default: true,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [
+        { id: 'gpt-5', label: 'GPT 5', thinking_options: [], blocked: {} },
+      ],
+    },
+    {
+      source: 'disabled',
+      provider_id: 'pi',
+      endpoint_id: 'disabled',
+      label: 'Disabled Endpoint',
+      kind: 'endpoint',
+      driver: 'openai_chat',
+      is_default: false,
+      usable: false,
+      code: 'endpoint_disabled',
+      reason: "Endpoint 'Disabled Endpoint' is disabled.",
+      models: [],
+    },
+    {
+      source: 'agent:claude',
+      provider_id: 'claude',
+      endpoint_id: '',
+      label: 'Claude Code',
+      kind: 'agent',
+      driver: '',
+      is_default: false,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [
+        {
+          id: 'sonnet',
+          label: 'Sonnet',
+          thinking_options: [{ id: 'high', label: 'High' }],
+          blocked: {},
+        },
+      ],
+    },
+  ]
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   mockDefaults = null
+  mockDefaultsError = null
+  mockSavingPurpose = null
+  mockSaveProfileDefault.mockResolvedValue(true)
+  catalogSources = catalogFixture()
+  catalogStatus = 'ready'
   endpointConfig.endpoints = [
     { endpoint_id: 'main', display_name: 'Main Endpoint', enabled: true, model_ids: [] },
     { endpoint_id: 'disabled', display_name: 'Disabled Endpoint', enabled: false, model_ids: [] },
@@ -213,6 +281,9 @@ describe('ProfilesSettings', () => {
     expect(screen.queryByLabelText('Endpoint')).not.toBeInTheDocument()
     expect(screen.getByLabelText('Model')).toHaveValue('')
     expect(screen.getByLabelText('Mode')).toHaveValue('')
+    expect(screen.queryByLabelText('Thinking')).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Model'), 'sonnet')
     expect(screen.getByLabelText('Thinking')).toHaveValue('')
   })
 
@@ -244,8 +315,6 @@ describe('ProfilesSettings', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Profile name is already taken')
     expect(screen.getByLabelText('Name')).toHaveValue('Deep Work')
     expect(screen.getByLabelText('Model')).toHaveValue('gpt-5')
-    expect(mockRefreshDefaults).not.toHaveBeenCalled()
-
     api.createProfile.mockResolvedValueOnce({
       profile_id: 'p3',
       name: 'Deep Work',
@@ -273,7 +342,9 @@ describe('ProfilesSettings', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Profile saved.')
   })
 
-  it('updates a profile and refreshes purpose defaults', async () => {
+  it('updates a profile and announces the change to other readers', async () => {
+    const listener = vi.fn()
+    const unsubscribe = onModelConfigChange(listener)
     const user = userEvent.setup()
     renderProfiles()
 
@@ -293,11 +364,12 @@ describe('ProfilesSettings', () => {
         system_prompt: '',
       }),
     )
-    expect(mockRefreshDefaults).toHaveBeenCalledTimes(1)
     expect(await screen.findByRole('heading', { name: 'Faster' })).toBeInTheDocument()
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
   })
 
-  it('lists the purposes using a profile before deleting it and refreshes defaults', async () => {
+  it('lists the purposes using a profile before deleting it and announces the change', async () => {
     mockDefaults = {
       chat: {
         profile_id: 'p1',
@@ -330,6 +402,8 @@ describe('ProfilesSettings', () => {
         },
       },
     }
+    const listener = vi.fn()
+    const unsubscribe = onModelConfigChange(listener)
     const user = userEvent.setup()
     renderProfiles()
 
@@ -348,9 +422,10 @@ describe('ProfilesSettings', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => expect(api.deleteProfile).toHaveBeenCalledWith('p1'))
-    expect(mockRefreshDefaults).toHaveBeenCalledTimes(1)
     expect(await screen.findByRole('status')).toHaveTextContent('Profile deleted.')
     expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
   })
 
   it('keeps a saved edit when an older refresh finishes afterwards', async () => {
@@ -473,6 +548,46 @@ describe('ProfilesSettings', () => {
     expect(piOption.disabled).toBe(false)
   })
 
+  it('lets a pi profile choose a thinking option from the model catalog', async () => {
+    catalogSources = catalogFixture().map((source) =>
+      source.source === 'main'
+        ? {
+            ...source,
+            models: [
+              {
+                id: 'gpt-5',
+                label: 'GPT 5',
+                thinking_options: [
+                  { id: 'medium', label: 'Medium' },
+                  { id: 'high', label: 'High' },
+                ],
+                blocked: {},
+              },
+            ],
+          }
+        : source,
+    )
+    const user = userEvent.setup()
+    renderProfiles()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit profile Fast' }))
+    expect(screen.getByLabelText('Thinking')).toHaveValue('')
+    await user.selectOptions(screen.getByLabelText('Thinking'), 'medium')
+    await user.click(screen.getByRole('button', { name: 'Save profile' }))
+
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledWith('p1', {
+        name: 'Fast',
+        provider_id: 'pi',
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        mode: '',
+        thinking: 'medium',
+        system_prompt: '',
+      }),
+    )
+  })
+
   it('lists the models of the chosen Endpoint only', async () => {
     const user = userEvent.setup()
     renderProfiles()
@@ -482,6 +597,84 @@ describe('ProfilesSettings', () => {
 
     await user.selectOptions(screen.getByLabelText('Endpoint'), 'main')
     expect(within(screen.getByLabelText('Model')).getByRole('option', { name: 'GPT 5' })).toBeInTheDocument()
+  })
+
+  it('sets a profile as the default model for a chosen purpose', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+
+    const row = (await screen.findByRole('heading', { name: 'Fast' })).closest('li')
+    expect(row).not.toBeNull()
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Set as default' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Chat' }))
+
+    await waitFor(() => expect(mockSaveProfileDefault).toHaveBeenCalledWith('chat', 'p1'))
+  })
+
+  it('shows the default save error in the profiles section', async () => {
+    mockSaveProfileDefault.mockImplementationOnce(async () => {
+      mockDefaultsError = 'Model is not allowed for this purpose'
+      return false
+    })
+    const user = userEvent.setup()
+    renderProfiles()
+
+    const row = (await screen.findByRole('heading', { name: 'Fast' })).closest('li')
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Set as default' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Chat' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Model is not allowed for this purpose')
+  })
+
+  it('marks the purposes that already use the profile as default', async () => {
+    mockDefaults = {
+      chat: {
+        profile_id: 'p1',
+        profile_name: 'Fast',
+        endpoint_id: 'main',
+        model: 'gpt-5',
+        thinking: '',
+        source: 'saved',
+        invalidated: null,
+      },
+    }
+    const user = userEvent.setup()
+    renderProfiles()
+
+    const row = (await screen.findByRole('heading', { name: 'Fast' })).closest('li')
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Set as default' }))
+
+    expect(await screen.findByRole('menuitemradio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('menuitemradio', { name: 'Translation' })).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('disables and explains a purpose the profile cannot serve', async () => {
+    catalogSources = catalogFixture().map((source) =>
+      source.source === 'agent:claude'
+        ? {
+            ...source,
+            models: source.models.map((model) => ({
+              ...model,
+              blocked: {
+                chat: {
+                  code: 'tools_unsupported',
+                  reason:
+                    "Claude Code is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step.",
+                },
+              },
+            })),
+          }
+        : source,
+    )
+    const user = userEvent.setup()
+    renderProfiles()
+
+    const row = (await screen.findByRole('heading', { name: 'Claude Plan' })).closest('li')
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Set as default' }))
+
+    const chat = await screen.findByRole('menuitemradio', { name: 'Chat' })
+    expect(chat).toBeDisabled()
+    expect(chat).toHaveTextContent('Claude Code is not supported for this step yet')
   })
 
   it('reports a load failure and retries', async () => {

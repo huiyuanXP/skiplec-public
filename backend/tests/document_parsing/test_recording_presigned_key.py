@@ -5,6 +5,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.document_parsing.transcript_pipeline import _write_transcription
+from app.shared.path_helper import UniversalFileHandler
+
 
 class TestRecordingWithPresignedKey:
     """Tests for /recording endpoint with uploaded_s3_key (pre-uploaded file)."""
@@ -223,6 +226,38 @@ class TestRecordingWithPresignedKey:
 
         assert response.status_code == 400
         assert "transcript" in response.json()["detail"].lower()
+
+    def test_new_note_subtitle_named_transcription_stays_beside_the_transcript(
+        self, authenticated_client_with_user, mock_services, data_tmp_path, configured_platform_provider
+    ):
+        client, username = authenticated_client_with_user
+        s3_key = f"users/{username}/tasks/26-02-24-10-30-abc123/video.mp4"
+        subtitle_content = b"WEBVTT\n\n00:00.000 --> 00:00.005\nHello\n"
+
+        response = client.post(
+            "/api/file_parser/recording",
+            data={
+                "uploaded_s3_key": s3_key,
+                "uploaded_filename": "video.mp4",
+                "model": "gpt-4o-mini",
+                "task_folder": "26-02-24-10-30-abc123",
+            },
+            files={
+                "subtitle_file": ("transcription.vtt", io.BytesIO(subtitle_content), "text/vtt"),
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        mock_services["save_file"].assert_called_once()
+        subtitle_name = mock_services["save_file"].call_args.kwargs["custom_filename"]
+        assert subtitle_name == "transcription (2).vtt"
+
+        folder = data_tmp_path
+        folder.mkdir(parents=True, exist_ok=True)
+        subtitle_path = str(folder / subtitle_name)
+        assert UniversalFileHandler.write_file(subtitle_path, subtitle_content.decode(), require_s3_sync=True)
+        _write_transcription(str(folder), "transcription.txt", "WEBVTT\n\n00:00.000 --> 00:00.005\nHello\n", "sha")
+        assert UniversalFileHandler.read_file(subtitle_path, strict=True) == subtitle_content.decode()
 
 
     def test_recording_sanitizes_uploaded_filename(self, authenticated_client_with_user, mock_services, configured_platform_provider):

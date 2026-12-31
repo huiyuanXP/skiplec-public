@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EndpointConfig, StreamingMessage } from '../../services/api'
-import { OUTPUT_LIMITS } from '../outputLimits'
+import { MAX_OUTPUT_TOKENS, OUTPUT_LIMITS } from '../outputLimits'
 import { TURN_LIMIT_MESSAGE, runPiChatAgent } from './runChatAgent'
 
 import { buildAgentSystemPrompt, chatToolNames } from './prompt'
 import type { ChatResourceScope } from '../../services/api'
 
 function runDocument(
-  request: { message: string; model: string; provider?: string; driver?: EndpointConfig['driver']; resource_scope?: ChatResourceScope },
+  request: {
+    message: string
+    model: string
+    provider?: string
+    driver?: EndpointConfig['driver']
+    resource_scope?: ChatResourceScope
+    thinking?: string
+  },
   onChunk: (chunk: StreamingMessage) => void,
   signal?: AbortSignal,
   { outputPurpose = 'explain' }: { outputPurpose?: 'explain' | 'branch' } = {},
@@ -243,7 +250,67 @@ describe('runPiChatAgent', () => {
       vibePurposes.map((purpose) => OUTPUT_LIMITS[purpose]),
     )
     expect(proxyBodies.map((body) => body.options?.reasoning)).toEqual(['minimal', 'minimal'])
+    expect(proxyBodies.every((body) => !('effort' in body.model))).toBe(true)
   })
+
+  it('sends the selected thinking effort with the purpose output limit', async () => {
+    const proxyBodies: ProxyRequestBody[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, options: RequestInit) => {
+        expect(url).toBe('/api/chat/pi/api/stream')
+        proxyBodies.push(JSON.parse(String(options.body)) as ProxyRequestBody)
+        return sseResponse([
+          { type: 'start' },
+          { type: 'text_start', contentIndex: 0 },
+          { type: 'text_delta', contentIndex: 0, delta: 'Answer.' },
+          { type: 'text_end', contentIndex: 0 },
+          { type: 'done', reason: 'stop', usage: EMPTY_USAGE },
+        ])
+      }),
+    )
+
+    await runDocument(
+      { message: 'Explain entropy', model: 'gpt-test', provider: 'lab', thinking: 'medium' },
+      vi.fn(),
+      undefined,
+      { outputPurpose: 'branch' },
+    )
+
+    expect(proxyBodies[0].model.effort).toBe('medium')
+    expect(proxyBodies[0].options?.maxTokens).toBe(OUTPUT_LIMITS.branch)
+  })
+
+  it.each(['high', 'xhigh', 'max'])(
+    'raises the output limit to use the full window for %s thinking',
+    async (thinking) => {
+      const proxyBodies: ProxyRequestBody[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(async (url: string, options: RequestInit) => {
+          expect(url).toBe('/api/chat/pi/api/stream')
+          proxyBodies.push(JSON.parse(String(options.body)) as ProxyRequestBody)
+          return sseResponse([
+            { type: 'start' },
+            { type: 'text_start', contentIndex: 0 },
+            { type: 'text_delta', contentIndex: 0, delta: 'Answer.' },
+            { type: 'text_end', contentIndex: 0 },
+            { type: 'done', reason: 'stop', usage: EMPTY_USAGE },
+          ])
+        }),
+      )
+
+      await runDocument(
+        { message: 'Explain entropy', model: 'gpt-test', provider: 'lab', thinking },
+        vi.fn(),
+        undefined,
+        { outputPurpose: 'branch' },
+      )
+
+      expect(proxyBodies[0].model.effort).toBe(thinking)
+      expect(proxyBodies[0].options?.maxTokens).toBe(MAX_OUTPUT_TOKENS)
+    },
+  )
 
   it('sanitizes non-finite provider usage and sums the application token fee across turns', async () => {
     let proxyTurn = 0

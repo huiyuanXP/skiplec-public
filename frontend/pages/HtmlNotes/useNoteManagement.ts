@@ -3,8 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { apiService, type DeleteNoteResponse, type NoteBatchAction, type NoteBatchResult } from '../../services/api'
 import { ApiError } from '../../services/api/client'
 import { NoteBatchError, sendNoteBatch } from '../../services/noteBatch'
-import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
+import { usePurposeModelSelection, type PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { sourceFailure, useReadingSource, type SourceFailure } from '../../hooks/useReadingSource'
 import { useCache } from '../../contexts/CacheContext'
 import { useTaskNotifications } from '../../components/NotificationSystem'
@@ -20,6 +19,8 @@ import type { TiptapEditorRef } from '../../components/TiptapEditor'
 import { HtmlNoteView } from './types'
 import { noteViewFromItem } from './noteView'
 import type { GenerationRegistry } from './generationRegistry'
+import { rememberDismissal } from '../../lib/dismissals'
+import { enrichmentDismissalKey } from './taskRecovery'
 
 export interface UseNoteManagementReturn {
   notes: HtmlNoteView[]
@@ -81,10 +82,7 @@ export interface UseNoteManagementReturn {
   handleEditorTextSelect: (context: QuotedContext) => void
   /** Hands the context to the Chat input, which attaches it without a confirmation step. */
   handleAttachQuotedContext: (context: QuotedContext) => void
-  defaultModel: string
-  selectedChatModel: string
-  selectedChatProvider: string
-  setSelectedChatModel: (modelId: string) => void
+  chatSelection: PurposeModelSelection
 }
 
 interface UseNoteManagementOptions {
@@ -102,7 +100,6 @@ export function useNoteManagement({
   onEditorReload,
 }: UseNoteManagementOptions = {}): UseNoteManagementReturn {
   const { t } = useTranslation()
-  const { config, chatModels } = useEndpointConfig()
   const { notifySuccess, notifyError } = useTaskNotifications()
   const { fetchNotesList, addNoteToCache, removeNoteFromCache, updateNoteInCache, fetchAllPagesJson } = useCache()
 
@@ -150,22 +147,9 @@ export function useNoteManagement({
   const isNoteEditEnabled = import.meta.env.VITE_ENABLE_NOTE_EDIT !== 'false'
 
   const selectedNote = notes.find((note) => note.id === selectedNoteId) || null
-  const defaultModel = useMemo(() => config.selectedModels[0] || '', [config.selectedModels])
-  const {
-    model: selectedChatModel,
-    provider: selectedChatProvider,
-    select: selectChatModel,
-  } = usePurposeModelSelection('chat', {
-    fallbackModel: defaultModel,
+  const chatSelection = usePurposeModelSelection('chat', {
     resetKey: selectedNote?.taskId ?? null,
   })
-  const setSelectedChatModel = useCallback(
-    (modelId: string) => {
-      const provider = modelId ? chatModels?.find((model) => model.id === modelId)?.endpoint_id ?? '' : ''
-      selectChatModel(modelId, provider)
-    },
-    [chatModels, selectChatModel],
-  )
 
   // Read after awaits, so both have to be current rather than captured by a handler.
   const notesRef = useRef(notes)
@@ -587,6 +571,7 @@ export function useNoteManagement({
     }
 
     setIsDeleting(true)
+    const enrichment = !!generatingNote.enrichment
 
     try {
       const { taskFolder } = generatingNote
@@ -600,11 +585,18 @@ export function useNoteManagement({
               .map(async (stage) => {
                 try {
                   await apiService.cancelTask(stage.taskId!)
-                } catch {
-                  // Non-critical: cancellation best-effort
+                } catch (error) {
+                  // A finished task cancels with 200, so a failure means the cancel did not arrive.
+                  if (enrichment && !(error instanceof ApiError && error.statusCode === 404)) throw error
                 }
               })
             await Promise.all(cancelPromises)
+          }
+
+          if (enrichment) {
+            const noteTaskId = generatingNote.stages?.find((stage) => stage.name === 'note')?.taskId
+            if (noteTaskId) rememberDismissal(enrichmentDismissalKey(noteTaskId))
+            return undefined
           }
 
           if (!taskFolder) return undefined
@@ -618,7 +610,7 @@ export function useNoteManagement({
         },
       )
 
-      if (taskFolder && response) {
+      if (!enrichment && taskFolder && response) {
         publishNotesDeleted([taskFolder])
         removeNoteFromCache(taskFolder)
       }
@@ -628,16 +620,20 @@ export function useNoteManagement({
 
       if (selectedGeneratingNoteId === noteToDelete.id) {
         setSelectedGeneratingNoteId(null)
-        // Bring back the note the card replaced, as long as the sidebar still lists its course. An
-        // enrichment card shares its folder with its note, which has gone to the Trash with it.
-        const previous = notesRef.current.find((note) => note.id === lastOpenNoteIdRef.current)
+        // Bring back the note the card replaced, as long as the sidebar still lists its course.
+        // An enrichment card shares its folder with its note, which stays in the list.
+        const previous = enrichment
+          ? notesRef.current.find((note) => note.taskId === taskFolder)
+          : notesRef.current.find((note) => note.id === lastOpenNoteIdRef.current)
         const inScope = previous && (previous.courseId ?? null) === currentCourseId
-        if (inScope && previous.taskId !== taskFolder) {
+        if (inScope && (enrichment || previous.taskId !== taskFolder)) {
           setSelectedNoteId((current) => current ?? previous.id)
         }
       }
 
-      if (response?.restorable) {
+      if (enrichment) {
+        notifySuccess(t('Success'), t('The card was removed and the note is kept.'))
+      } else if (response?.restorable) {
         setNotes((prev) => prev.filter((note) => note.taskId !== taskFolder))
         notifyMovedToTrash('note', taskFolder, trashMessage(1))
       } else {
@@ -645,7 +641,12 @@ export function useNoteManagement({
       }
     } catch (error) {
       captureError(error, 'note-delete-generating')
-      notifyError(t('Task failed'), t('Failed to delete note'))
+      notifyError(
+        t('Task failed'),
+        enrichment
+          ? t('The enrichment was not removed. Check your connection and try again.')
+          : t('Failed to delete note'),
+      )
     } finally {
       setIsDeleting(false)
       setDeleteDialogOpen(false)
@@ -698,9 +699,6 @@ export function useNoteManagement({
     handleConfirmQuotedContext,
     handleEditorTextSelect,
     handleAttachQuotedContext,
-    defaultModel,
-    selectedChatModel,
-    selectedChatProvider,
-    setSelectedChatModel,
+    chatSelection,
   }
 }

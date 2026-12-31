@@ -406,11 +406,11 @@ def test_legacy_lookup_retries_storage_failure(monkeypatch):
         lambda uid, purpose, profile_id: saved.setdefault(purpose, profile_id),
     )
 
-    def ensure(clerk_user_id, endpoint_id, model):
-        ensured.append((clerk_user_id, endpoint_id, model))
-        return Profile(profile_id="p1", name=model, provider_id="pi", endpoint_id=endpoint_id, model=model)
+    def ensure(clerk_user_id, source, model, thinking=""):
+        ensured.append((clerk_user_id, source, model))
+        return Profile(profile_id="p1", name=model, provider_id="pi", endpoint_id=source, model=model)
 
-    monkeypatch.setattr(service, "ensure_pi_profile", ensure)
+    monkeypatch.setattr(service, "ensure_profile", ensure)
     monkeypatch.setattr(options, "get_translation_settings_path", lambda name: "legacy.json")
 
     def unavailable(path, *, strict=False):

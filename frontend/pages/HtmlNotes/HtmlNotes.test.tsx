@@ -120,10 +120,7 @@ const { mockNoteManagement, mockNoteGeneration, mockNoteDownload, mockNoteManage
     handleEditorTextSelect: vi.fn(),
     handleAttachQuotedContext: vi.fn(),
     activeConversationId: null,
-    defaultModel: 'gpt-4',
-    selectedChatModel: 'gpt-4',
-    selectedChatProvider: '',
-    setSelectedChatModel: vi.fn(),
+    chatSelection: { model: 'gpt-4', provider: '', thinking: '', select: vi.fn() },
   })
 
   const makeNoteGeneration = () => ({
@@ -212,15 +209,13 @@ vi.mock('./useFolders', () => ({
   }),
 }))
 
-// Mock EndpointConfigContext
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useOptionalEndpointConfig: () => undefined,
-  useEndpointConfig: () => ({
-    endpointId: 'openai',
-    config: { apiKey: 'test-key', baseUrl: '', selectedModels: ['gpt-4'] },
-    availableModels: [{ id: 'gpt-4', name: 'GPT-4', description: 'Powerful' }],
-  }),
-}))
+vi.mock('../../contexts/ModelCatalogContext', () => {
+  const catalog = { sources: [], status: 'ready', error: null, refresh: async () => undefined }
+  return {
+    useModelCatalog: () => catalog,
+    useOptionalModelCatalog: () => catalog,
+  }
+})
 
 const mockClearMarkdownCache = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 
@@ -538,8 +533,7 @@ vi.mock('../../components/ChatInterface', () => ({
     onOpenNote,
     openSession,
     noteId,
-    selectedModelId,
-    provider,
+    selection,
     surface,
     opening,
   }: {
@@ -549,8 +543,7 @@ vi.mock('../../components/ChatInterface', () => ({
     onOpenNote?: (note: { taskId: string; fileName: string; title: string }) => void | Promise<void>
     openSession?: { sessionId: string; nonce: number } | null
     noteId?: string | null
-    selectedModelId?: string
-    provider?: string
+    selection?: { model: string; provider: string; thinking: string }
     surface?: 'note' | 'paper'
     opening?: { failed: boolean; retry: () => void } | null
   }) => {
@@ -563,8 +556,8 @@ vi.mock('../../components/ChatInterface', () => ({
         data-resource-scope={resourceScope ? JSON.stringify(resourceScope) : ''}
         data-has-writeback={noteWriteback ? 'true' : 'false'}
         data-open-session={openSession ? JSON.stringify(openSession) : ''}
-        data-selected-model={selectedModelId ?? ''}
-        data-provider={provider ?? ''}
+        data-selected-model={selection?.model ?? ''}
+        data-provider={selection?.provider ?? ''}
         data-surface={surface ?? ''}
         data-opening={opening ? (opening.failed ? 'failed' : 'loading') : 'none'}
       >
@@ -962,8 +955,7 @@ describe('HtmlNotes', () => {
     mockNoteManagement.selectedNoteId = null
     mockNoteManagement.selectedNote = null
     mockNoteManagement.isDialogOpen = false
-    mockNoteManagement.selectedChatModel = 'gpt-4'
-    mockNoteManagement.selectedChatProvider = ''
+    mockNoteManagement.chatSelection = { model: 'gpt-4', provider: '', thinking: '', select: vi.fn() }
     mockNoteManagement.noteContentData = null
     mockNoteManagement.loadingNoteContent = false
     mockNoteManagement.noteContentError = null
@@ -1036,8 +1028,8 @@ describe('HtmlNotes', () => {
 
   it('does not change the Chat model when a new note is created', async () => {
     mockNoteManagement.isDialogOpen = true
-    mockNoteManagement.selectedChatModel = 'chat-model'
-    mockNoteManagement.selectedChatProvider = 'chat-endpoint'
+    const selectChat = vi.fn()
+    mockNoteManagement.chatSelection = { model: 'chat-model', provider: 'chat-endpoint', thinking: 'low', select: selectChat }
     const user = userEvent.setup()
     render(<HtmlNotes />)
 
@@ -1046,12 +1038,10 @@ describe('HtmlNotes', () => {
 
     await user.click(screen.getByRole('button', { name: 'submit new note' }))
 
-    expect(mockNoteManagement.setSelectedChatModel).not.toHaveBeenCalled()
+    expect(selectChat).not.toHaveBeenCalled()
     expect(screen.getByTestId('chat-interface')).toHaveAttribute('data-selected-model', 'chat-model')
     expect(mockNoteGeneration.handleCreateNote).toHaveBeenCalledWith(
       expect.objectContaining({ noteModel: 'note-model' }),
-      'note-model',
-      'gpt-4',
       mockNoteManagement.setIsDialogOpen,
       mockNoteManagement.setSelectedNoteId,
       mockNoteManagement.fetchNotes,
@@ -4262,7 +4252,6 @@ describe('HtmlNotes', () => {
     })
 
     it.each([
-      { name: 'an enrichment card', target: card, cards: [{ ...card, enrichment: true }], notes: [] },
       { name: 'a regeneration card', target: card, cards: [{ ...card, regenerate: true }], notes: [] },
       { name: 'a card sharing a listed note folder', target: card, cards: [card], notes: [note] },
       { name: 'a regular note', target: note, cards: [], notes: [note] },
@@ -4274,6 +4263,26 @@ describe('HtmlNotes', () => {
       expect(dialog.getByText('trash')).toBeInTheDocument()
       expect(dialog.queryByTestId('delete-description')).not.toBeInTheDocument()
     })
+
+    it.each([
+      ['en', 'Remove this enrichment', 'The note stays. This enrichment result will not be written to it.'],
+      ['zh', '移除这次丰富', '笔记保留，这次的丰富结果不会写入。'],
+    ] as const)(
+      'asks to remove an enrichment card and keep the note in %s',
+      (language, expectedTitle, expectedDescription) => {
+        mockNoteManagement.notes = []
+        mockNoteGeneration.generatingNotes = [{ ...card, enrichment: true }]
+        const dialog = openDeleteDialog(card)
+        const heading = dialog.getByRole('heading').textContent ?? ''
+        expect(createLocaleI18n(language).getResource(language, 'translation', heading)).toBe(expectedTitle)
+        const description = dialog.getByTestId('delete-description').textContent ?? ''
+        expect(createLocaleI18n(language).getResource(language, 'translation', description)).toBe(
+          expectedDescription,
+        )
+        expect(dialog.getByText('permanent')).toBeInTheDocument()
+        expect(dialog.queryByText('trash')).not.toBeInTheDocument()
+      },
+    )
 
     it('should call handleDeleteNoteRequest when delete is clicked', async () => {
       mockNoteManagement.notes = [

@@ -4,11 +4,13 @@ const collection = '/api/conversations/'
 export const turnPath = /^\/api\/conversations\/([^/]+)\/turns$/
 const now = () => new Date().toISOString()
 
-function summary({ id, title, model, note_id, date, updated_at, resource_scope, custom_instruction, messages }) {
+function summary({ id, title, model, provider, thinking, note_id, date, updated_at, resource_scope, custom_instruction, messages }) {
   return {
     id,
     title,
     model,
+    provider: provider ?? null,
+    thinking: thinking ?? null,
     note_id,
     date,
     updated_at,
@@ -51,6 +53,8 @@ function start(conversation, body) {
   conversation.active_turn = item
   conversation.updated_at = now()
   conversation.model = model
+  conversation.provider = provider ?? null
+  conversation.thinking = body.thinking ?? null
   const events = []
   const result = { content: '', steps: [], meta: {}, client_error: false, output_truncated: false }
   let settled

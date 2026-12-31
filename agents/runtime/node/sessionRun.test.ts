@@ -278,6 +278,19 @@ describe('runSession', () => {
       { event: 'error', kind: 'failed', message: expect.stringContaining('Interrupted'), final_text: 'partial' },
     ])
   })
+
+  it('sends the model effort as reasoning_effort in the upstream request body', async () => {
+    const { input, gateway, run } = await endpoints([answer])
+    input.model.effort = 'xhigh'
+    expect(await run()).toBe(0)
+    expect(gateway[0].body.reasoning_effort).toBe('xhigh')
+  })
+
+  it('omits reasoning_effort when the model has no effort', async () => {
+    const { gateway, run } = await endpoints([answer])
+    expect(await run()).toBe(0)
+    expect(gateway[0].body).not.toHaveProperty('reasoning_effort')
+  })
 })
 
 function startCli() {

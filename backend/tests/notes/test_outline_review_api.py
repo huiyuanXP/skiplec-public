@@ -13,6 +13,7 @@ import pytest
 from fastapi import HTTPException
 from sqlmodel import Session
 
+from app.auth.local_mode import ensure_local_user
 from app.core.db import engine
 from app.core.db_models import TaskJob
 from app.document_parsing import streaming as streaming_mod
@@ -170,7 +171,11 @@ class TestPauseAfterOutline:
         assert submitted.status_code == 200, submitted.text
         assert _events(submitted)[-1]["type"] == "done"
         assert seen["model"] == MODEL and seen["provider"] == active.endpoint_id
-        assert task_manager.get_task(task_id).result["note_selection"] == {"model": MODEL, "provider": active.endpoint_id}
+        assert task_manager.get_task(task_id).result["note_selection"] == {
+            "model": MODEL,
+            "provider": active.endpoint_id,
+            "mode": "chaptered",
+        }
 
     def test_review_stops_after_the_outline_and_persists_the_wait(self, authenticated_client_with_user, folder, created):
         client, _ = authenticated_client_with_user
@@ -325,8 +330,105 @@ class TestReadWaitingOutline:
 
 
 class TestSubmitReviewedOutline:
-    def _submit(self, client, task_id: str, outline: str):
-        return client.post(REVIEW_URL, data={"task_id": task_id, "outline": outline})
+    def _submit(self, client, task_id: str, outline: str, **fields):
+        return client.post(REVIEW_URL, data={"task_id": task_id, "outline": outline, **fields})
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_a_new_chapter_endpoint_is_recorded_on_the_task(
+        self, authenticated_client_with_user, folder, created, monkeypatch
+    ):
+        client, _ = authenticated_client_with_user
+        active = replace(
+            endpoints._empty_builtin_endpoint(),
+            endpoint_id="active",
+            is_system=False,
+            model_ids=[MODEL],
+            api_key="test",
+            base_url="https://example.test/v1",
+        )
+        second = replace(active, endpoint_id="second", is_active=False)
+        monkeypatch.setattr(endpoints, "list_endpoint_configs", lambda _: [active, second])
+        task = _waiting_task(ensure_local_user().clerk_user_id, created)
+        task_manager.update_task_status(
+            task.id,
+            TaskStatus.AWAITING_OUTLINE_REVIEW,
+            result={
+                "outline_review": {
+                    "language": "English",
+                    "provider": "agent:codex",
+                    "chapter_model": MODEL,
+                    "chapter_provider": "active",
+                }
+            },
+        )
+        seen: dict = {}
+        with (
+            patch.object(streaming_mod, "generate_chaptered_note", side_effect=_fake_pipeline(seen)),
+            patch.object(streaming_mod.UniversalFileHandler, "write_file", return_value=True),
+        ):
+            response = self._submit(client, task.id, _edited_outline_json(), model=MODEL, provider="second")
+
+        assert response.status_code == 200, response.text
+        assert seen["provider"] == "second"
+        saved = task_manager.get_task(task.id).result
+        assert saved["outline_review"] == {
+            "language": "English",
+            "provider": "agent:codex",
+            "chapter_model": MODEL,
+            "chapter_provider": "second",
+        }
+        assert saved["note_selection"] == {"model": MODEL, "provider": "second", "mode": "chaptered"}
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_a_save_failure_restores_the_outline_review_source(
+        self, authenticated_client_with_user, folder, created, monkeypatch
+    ):
+        client, _ = authenticated_client_with_user
+        active = replace(
+            endpoints._empty_builtin_endpoint(),
+            endpoint_id="active",
+            is_system=False,
+            model_ids=[MODEL],
+            api_key="test",
+            base_url="https://example.test/v1",
+        )
+        second = replace(active, endpoint_id="second", is_active=False)
+        monkeypatch.setattr(endpoints, "list_endpoint_configs", lambda _: [active, second])
+        task = _waiting_task(ensure_local_user().clerk_user_id, created)
+        task_manager.update_task_status(
+            task.id,
+            TaskStatus.AWAITING_OUTLINE_REVIEW,
+            result={
+                "outline_review": {
+                    "language": "English",
+                    "provider": "agent:codex",
+                    "chapter_model": MODEL,
+                    "chapter_provider": "active",
+                }
+            },
+        )
+        real_replace = os.replace
+        failed = False
+
+        def fail_once(src, dst):
+            nonlocal failed
+            if not failed and os.path.basename(str(dst)) == "outline.json":
+                failed = True
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_once)
+        response = self._submit(client, task.id, _edited_outline_json(), model=MODEL, provider="second")
+
+        assert response.status_code == 503
+        assert failed
+        saved = task_manager.get_task(task.id).result
+        assert saved["outline_review"] == {
+            "language": "English",
+            "provider": "agent:codex",
+            "chapter_model": MODEL,
+            "chapter_provider": "active",
+        }
 
     def test_resumes_generation_from_the_edited_outline(self, authenticated_client_with_user, folder, created):
         client, username = authenticated_client_with_user

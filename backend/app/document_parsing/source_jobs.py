@@ -62,15 +62,13 @@ class Sources:
     def files(self, role: materials.MaterialRole) -> list[SourceFile]:
         """Resolve current materials in citation order and register missing references."""
         available = {os.path.basename(path) for path in UniversalFileHandler.list_files(self.folder, strict=True)}
-        entries = materials.read_state(self.folder)
-        if entries is None:
-            entries = materials.ensure_state(
-                username=self.username,
-                task_folder=os.path.basename(self.folder),
-                folder_path=self.folder,
-                files=available,
-                tasks=task_manager.get_all_tasks(self.user_id),
-            )
+        entries = materials.ensure_state(
+            username=self.username,
+            task_folder=os.path.basename(self.folder),
+            folder_path=self.folder,
+            files=available,
+            tasks=task_manager.get_all_tasks(self.user_id),
+        )
         current = [
             entry for entry in materials.current_materials(entries, role, available) if entry.relative_path in available
         ]

@@ -56,8 +56,6 @@ function renderNote({ chaptered = true, content = NOTE }: { chaptered?: boolean;
     isNoteEditEnabled: true,
     imageDescriptions: { slides: null, frames: null },
     retrySelection: null,
-    defaultModel: '',
-    provider: 'openai',
     iframeRef: { current: null },
     tiptapEditorRef: editorRef,
     onRetryModelSelect: vi.fn(),

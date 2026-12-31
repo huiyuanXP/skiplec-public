@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePurposeModelSelection } from '../hooks/usePurposeModelSelection'
+import { announceModelConfigChange, onModelConfigChange } from '../lib/modelConfigSync'
 import { ModelDefaultsProvider, useModelDefaults } from './ModelDefaultsContext'
 
 const api = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ vi.mock('../services/api', async (importOriginal) => ({
 }))
 
 vi.mock('./AuthContext', () => ({
+  IS_LOCAL_AUTH_MODE: true,
   useAuth: () => ({ user: { username: 'alice' }, isLoading: false }),
 }))
 
@@ -43,15 +45,16 @@ const savedProfile = {
   profile_name: 'Profile One',
   endpoint_id: 'e1',
   model: 'm1',
+  thinking: '',
   source: 'saved',
   invalidated: null,
 }
 
-function pendingRead() {
+function pendingRead(entry: Record<string, unknown> = savedProfile) {
   let finish!: () => void
   let reject!: (error: Error) => void
   api.getModelDefaults.mockReturnValueOnce(new Promise((resolve, fail) => {
-    finish = () => resolve(defaultsResponse(savedProfile))
+    finish = () => resolve(defaultsResponse(entry))
     reject = fail
   }))
   return { finish, reject }
@@ -66,28 +69,42 @@ beforeEach(() => {
 })
 
 describe('ModelDefaultsContext profile defaults', () => {
-  it('waits for endpoint configuration and clears defaults during and after a failed signature refresh', async () => {
+  it('waits for endpoint configuration before reading defaults', async () => {
     endpointState.configStatus = 'loading'
     const { result, rerender } = renderHook(useModelDefaults, { wrapper: ModelDefaultsProvider })
     expect(api.getModelDefaults).not.toHaveBeenCalled()
 
     endpointState.configStatus = 'ready'
-    endpointState.isLoading = true
     rerender()
     await waitFor(() => expect(result.current.defaults?.chat).toEqual(savedProfile))
-    endpointState.isLoading = false
-    rerender()
     expect(api.getModelDefaults).toHaveBeenCalledOnce()
+  })
+
+  it('reloads on a model config change while keeping the existing defaults', async () => {
+    const { result } = renderHook(useModelDefaults, { wrapper: ModelDefaultsProvider })
+    await waitFor(() => expect(result.current.defaults?.chat).toEqual(savedProfile))
+
+    const updated = { ...savedProfile, model: 'm2', thinking: 'high' }
+    const { finish } = pendingRead(updated)
+    act(() => announceModelConfigChange())
+    expect(api.getModelDefaults).toHaveBeenCalledTimes(2)
+    expect(result.current.defaults?.chat).toEqual(savedProfile)
+    expect(result.current.loading).toBe(false)
+
+    await act(async () => finish())
+    expect(result.current.defaults?.chat).toEqual(updated)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('keeps the previous defaults when a config-change refresh fails', async () => {
+    const { result } = renderHook(useModelDefaults, { wrapper: ModelDefaultsProvider })
+    await waitFor(() => expect(result.current.defaults?.chat).toEqual(savedProfile))
 
     const { reject } = pendingRead()
-    endpointState.endpoints = [{ endpoint_id: 'e1', model_ids: ['m1', 'm2'] }]
-    rerender()
-    expect(api.getModelDefaults).toHaveBeenCalledTimes(2)
-    expect(result.current.loading).toBe(true)
-    expect(result.current.defaults).toBeNull()
+    act(() => announceModelConfigChange())
     await act(async () => reject(new Error('refresh failed')))
+    expect(result.current.defaults?.chat).toEqual(savedProfile)
     expect(result.current.error).toBe('refresh failed')
-    expect(result.current.defaults).toBeNull()
     expect(result.current.loading).toBe(false)
   })
 
@@ -97,6 +114,7 @@ describe('ModelDefaultsContext profile defaults', () => {
       profile_name: 'Profile Two',
       endpoint_id: 'e1',
       model: 'm2',
+      thinking: '',
       source: 'saved',
       invalidated: null,
     }
@@ -116,12 +134,54 @@ describe('ModelDefaultsContext profile defaults', () => {
     expect(result.current.error).toBeNull()
   })
 
+  it('saves a model default with its thinking, announces the change and skips its own reload', async () => {
+    const updated = { ...savedProfile, model: 'm2', thinking: 'high' }
+    api.saveModelDefault.mockResolvedValueOnce(defaultsResponse(updated))
+    const changed = vi.fn()
+    const unsubscribe = onModelConfigChange(changed)
+
+    const { result } = renderHook(useModelDefaults, { wrapper: ModelDefaultsProvider })
+    await waitFor(() => expect(result.current.defaults?.chat.model).toBe('m1'))
+
+    let saved = false
+    await act(async () => {
+      saved = await result.current.saveDefault('chat', 'e1', 'm2', 'high')
+    })
+
+    expect(saved).toBe(true)
+    expect(api.saveModelDefault).toHaveBeenCalledWith('chat', {
+      endpoint_id: 'e1',
+      model: 'm2',
+      thinking: 'high',
+    })
+    expect(changed).toHaveBeenCalledOnce()
+    expect(api.getModelDefaults).toHaveBeenCalledOnce()
+    expect(result.current.defaults?.chat).toEqual(updated)
+    unsubscribe()
+  })
+
+  it('saves an empty thinking value so the model default returns to the model default effort', async () => {
+    api.saveModelDefault.mockResolvedValueOnce(defaultsResponse(savedProfile))
+    const { result } = renderHook(useModelDefaults, { wrapper: ModelDefaultsProvider })
+    await waitFor(() => expect(result.current.defaults?.chat.model).toBe('m1'))
+
+    await act(async () => {
+      await result.current.saveDefault('chat', 'e1', 'm1')
+    })
+    expect(api.saveModelDefault).toHaveBeenCalledWith('chat', {
+      endpoint_id: 'e1',
+      model: 'm1',
+      thinking: '',
+    })
+  })
+
   it('returns a purpose to automatic selection with a null profile', async () => {
     const automatic = {
       profile_id: null,
       profile_name: null,
       endpoint_id: 'e1',
       model: 'm1',
+      thinking: '',
       source: 'fallback',
       invalidated: null,
     }
@@ -153,6 +213,22 @@ describe('ModelDefaultsContext profile defaults', () => {
       expect(await result.current.saveDefault('chat', 'e1', 'm2')).toBe(true)
     })
     expect(result.current.loading).toBe(false)
+    await act(async () => finish())
+    expect(result.current.defaults?.chat).toEqual(updated)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('keeps a successful save when a config-change reload answers with the older value', async () => {
+    const { result } = renderHook(useModelDefaults, { wrapper: ModelDefaultsProvider })
+    await waitFor(() => expect(result.current.defaults?.chat).toEqual(savedProfile))
+    const { finish } = pendingRead()
+    act(() => announceModelConfigChange())
+
+    const updated = { ...savedProfile, model: 'm2' }
+    api.saveModelDefault.mockResolvedValueOnce(defaultsResponse(updated))
+    await act(async () => {
+      expect(await result.current.saveDefault('chat', 'e1', 'm2')).toBe(true)
+    })
     await act(async () => finish())
     expect(result.current.defaults?.chat).toEqual(updated)
     expect(result.current.error).toBeNull()
@@ -203,41 +279,36 @@ describe('ModelDefaultsContext profile defaults', () => {
 })
 
 describe('usePurposeModelSelection', () => {
-  const fallback = { fallbackModel: 'first', fallbackProvider: 'active' }
-
   function useSelection(resetKey: boolean | string | null = false) {
     const { refreshDefaults } = useModelDefaults()
-    return { ...usePurposeModelSelection('chat', { ...fallback, resetKey }), refreshDefaults }
+    return { ...usePurposeModelSelection('chat', { resetKey }), refreshDefaults }
   }
 
-  it('uses the caller fallback outside the provider and when a loaded purpose has no model', async () => {
-    const outside = renderHook(() => usePurposeModelSelection('chat', fallback))
-    expect(outside.result.current).toMatchObject({ model: 'first', provider: 'active' })
-    api.getModelDefaults.mockResolvedValueOnce(defaultsResponse({ model: '', endpoint_id: 'other' }))
+  it('returns empty outside the defaults provider and when the default has no model', async () => {
+    const outside = renderHook(() => usePurposeModelSelection('chat'))
+    expect(outside.result.current).toMatchObject({ model: '', provider: '', thinking: '' })
+    api.getModelDefaults.mockResolvedValueOnce(defaultsResponse({ model: '', endpoint_id: 'other', thinking: '' }))
     const { result } = renderHook(useSelection, { wrapper: ModelDefaultsProvider })
-    await waitFor(() => expect(result.current).toMatchObject({ model: 'first', provider: 'active' }))
+    await waitFor(() => expect(result.current).toMatchObject({ model: '', provider: '', thinking: '' }))
   })
 
-  it('keeps manual choices until cleared and retains the provider only for the same model', async () => {
+  it('keeps manual choices until cleared and restores the latest server default', async () => {
     const { result } = renderHook(useSelection, { wrapper: ModelDefaultsProvider })
-    const { select, selectAuto } = result.current
-    act(() => selectAuto('first', 'active'))
-    expect(result.current).toMatchObject({ model: '', provider: '' })
     await waitFor(() => expect(result.current.model).toBe('m1'))
-    act(() => select('m1', ''))
-    expect(result.current.provider).toBe('e1')
-    api.getModelDefaults.mockResolvedValueOnce(defaultsResponse({ ...savedProfile, model: 'm2' }))
+    const { select } = result.current
+    act(() => select('m1', 'e1', 'high'))
+    expect(result.current).toMatchObject({ model: 'm1', provider: 'e1', thinking: 'high' })
+    api.getModelDefaults.mockResolvedValueOnce(defaultsResponse({ ...savedProfile, model: 'm2', thinking: 'low' }))
     await act(() => result.current.refreshDefaults())
-    expect(result.current).toMatchObject({ model: 'm1', provider: 'e1', select, selectAuto })
-    act(() => select('new', ''))
-    expect(result.current.provider).toBe('active')
+    expect(result.current).toMatchObject({ model: 'm1', provider: 'e1', thinking: 'high' })
     act(() => select('', ''))
-    expect(result.current).toMatchObject({ model: 'm2', provider: 'e1' })
+    expect(result.current).toMatchObject({ model: 'm2', provider: 'e1', thinking: 'low' })
   })
 
   it.each(['endpoint_missing', 'endpoint_disabled'])('preserves the saved pair on %s until manual selection or restoration', async (reason) => {
     api.getModelDefaults.mockResolvedValueOnce(defaultsResponse({
-      model: 'automatic', endpoint_id: 'other', source: 'fallback', invalidated: { ...savedProfile, reason },
+      model: 'automatic', endpoint_id: 'other', thinking: '', source: 'fallback',
+      invalidated: { ...savedProfile, reason },
     }))
     const { result } = renderHook(useSelection, { wrapper: ModelDefaultsProvider })
     await waitFor(() => expect(result.current).toMatchObject({ model: 'm1', provider: 'e1' }))
@@ -248,27 +319,15 @@ describe('usePurposeModelSelection', () => {
     expect(result.current).toMatchObject({ model: 'm1', provider: 'e1' })
   })
 
-  it('tracks new defaults after automatic correction to the server pair', async () => {
-    const { result } = renderHook(useSelection, { wrapper: ModelDefaultsProvider })
-    await waitFor(() => expect(result.current.model).toBe('m1'))
-    const { selectAuto } = result.current
-    act(() => selectAuto('m1', 'other'))
-    expect(result.current.provider).toBe('other')
-    act(() => selectAuto('m1', 'e1'))
-    api.getModelDefaults.mockResolvedValueOnce(defaultsResponse({ ...savedProfile, model: 'm2' }))
-    await act(() => result.current.refreshDefaults())
-    expect(result.current.model).toBe('m2')
-  })
-
   it('skips rendering when clearing an already empty choice', () => {
     const rendered = vi.fn()
     const { result } = renderHook(() => {
       rendered()
-      return usePurposeModelSelection('chat', fallback)
+      return usePurposeModelSelection('chat')
     })
     act(() => result.current.select('temporary', 'other'))
     act(() => result.current.select('', ''))
-    expect(result.current.model).toBe('first')
+    expect(result.current.model).toBe('')
     rendered.mockClear()
     act(() => result.current.select('', ''))
     expect(rendered).not.toHaveBeenCalled()

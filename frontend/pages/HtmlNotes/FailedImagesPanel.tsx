@@ -2,16 +2,18 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { agentProviderFailure, explainError } from '../../lib/providerErrors'
 import { RotateCcw, AlertTriangle } from 'lucide-react'
-import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
-import { endpointIssue } from '../../lib/endpointState'
+import { useModelCatalog } from '../../contexts/ModelCatalogContext'
+import { blockNotice, modelBlock } from '../../lib/modelCatalog'
 import { UserModelSelector } from '../../components/UserModelSelector'
-import { apiService } from '../../services/api'
+import { apiService, type ModelPurpose } from '../../services/api'
 import { ApiError } from '../../services/api/client'
 import type { FailedImage } from '../../services/api/types'
+import type { NoteStreamSelection } from '../../types'
 import { captureError } from '../../lib/errors'
 import { contentLabel } from '@/lib/contentLabel'
 import { cn } from '@/lib/utils'
 import { controlButton, controlPrimaryButton, controlQuietButton, rowList } from '@/components/ui/controls'
+import { blockedNoteSelection, switchNoteSelection } from './noteGenerationStreaming'
 
 interface ModelChoice {
   model: string
@@ -22,7 +24,7 @@ interface FailedImagesPanelProps {
   failedImages: FailedImage[]
   taskId: string
   parsingPurpose?: 'slide_parsing' | 'lecture_parsing'
-  noteSelection?: ModelChoice
+  noteSelection?: NoteStreamSelection
   defaultModel: string
   provider: string
   /** Runs before the request, so a rejected retry still counts as this session's. */
@@ -60,11 +62,20 @@ export function FailedImagesPanel({
 }: FailedImagesPanelProps): JSX.Element {
   const { t } = useTranslation()
 
-  const config = useOptionalEndpointConfig()
-  const unavailable = (choice: ModelChoice) => !choice.model || !!endpointIssue(config, choice.provider)
+  const { sources, status } = useModelCatalog()
+  const unavailable = (purpose: ModelPurpose, choice: ModelChoice) =>
+    status !== 'ready' || !choice.model || !choice.provider ||
+    modelBlock(sources, purpose, choice.provider, choice.model) !== null
   const initial = { model: defaultModel, provider }
+  const initialNote: ModelChoice = noteSelection
+    ? { model: noteSelection.model, provider: noteSelection.provider }
+    : initial
   const [retryAll, setRetryAll] = useState(initial)
-  const [note, setNote] = useState(noteSelection ?? initial)
+  const [note, setNote] = useState(initialNote)
+  const effectiveNote = noteSelection ? switchNoteSelection(noteSelection, note) : note
+  const noteBlock = blockedNoteSelection(sources, effectiveNote)
+  const noteChoiceBlock = modelBlock(sources, 'note_generation', note.provider, note.model)
+  const chapterBlock = noteBlock && !noteChoiceBlock ? noteBlock : null
   const [perImageModels, setPerImageModels] = useState<Record<string, ModelChoice>>({})
   const [retryingKeys, setRetryingKeys] = useState<Set<string>>(new Set())
   const [retryingAll, setRetryingAll] = useState(false)
@@ -143,13 +154,12 @@ export function FailedImagesPanel({
               selectedModel={retryAll.model}
               selectedProvider={retryAll.provider}
               onModelSelect={(model, provider) => setRetryAll({ model, provider })}
-              keepSelection
               openUpward
             />
           </div>
           <button
             onClick={handleRetryAll}
-            disabled={retryingAll || retryingKeys.size > 0 || unavailable(retryAll)}
+            disabled={retryingAll || retryingKeys.size > 0 || unavailable(parsingPurpose, retryAll)}
             className={controlPrimaryButton}
           >
             {retryingAll ? (
@@ -169,18 +179,22 @@ export function FailedImagesPanel({
               selectedModel={note.model}
               selectedProvider={note.provider}
               onModelSelect={(model, provider) => setNote({ model, provider })}
-              keepSelection
               openUpward
             />
           </div>
           <button
             onClick={() => onSkipAndGenerate(note.model, note.provider)}
-            disabled={retryingAll || retryingKeys.size > 0 || unavailable(note)}
+            disabled={retryingAll || retryingKeys.size > 0 || status !== 'ready' || noteBlock !== null}
             className={cn(controlButton, 'h-auto min-h-8 max-w-full whitespace-normal')}
           >
             {t('Skip failed and generate notes')}
           </button>
         </div>
+        {chapterBlock && (
+          <p role="alert" className="basis-full text-xs text-destructive">
+            {blockNotice(chapterBlock, t)}
+          </p>
+        )}
       </div>
 
       {/* Failed images list */}
@@ -206,13 +220,12 @@ export function FailedImagesPanel({
                       onModelSelect={(model, provider) => setPerImageModels((prev) => ({
                         ...prev, [img.page_key]: { model, provider },
                       }))}
-                      keepSelection
                       openUpward
                     />
                   </div>
                   <button
                     onClick={() => handleRetryImage(img.page_key)}
-                    disabled={isRetrying || unavailable(choice)}
+                    disabled={isRetrying || unavailable(parsingPurpose, choice)}
                     className={controlQuietButton}
                   >
                     {retryingKeys.has(img.page_key) ? (

@@ -1084,3 +1084,23 @@ note-chapter-end *::highlight(note-tool-selection) {
   border-top: 1px solid oklch(var(--border));
   padding-top: theme('spacing.block');
 }
+
+/* A narrow composer gives its width to the model name; the tooltip still names each control. */
+[data-composer-narrow] {
+  display: none;
+}
+
+.composer-row {
+  container-type: inline-size;
+}
+
+@container (max-width: 24rem) {
+  .composer-row [data-composer-source],
+  .composer-row [data-composer-wide] {
+    display: none;
+  }
+
+  .composer-row [data-composer-narrow] {
+    display: inline-flex;
+  }
+}

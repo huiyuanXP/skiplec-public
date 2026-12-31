@@ -18,7 +18,11 @@ from app.document_parsing.celery_tasks import (
     celery_run_note_step_task,
     celery_run_source_step_task,
 )
-from app.document_parsing.helpers import get_username_by_clerk_id
+from app.document_parsing.helpers import (
+    get_username_by_clerk_id,
+    saved_note_chapter,
+    saved_note_mode,
+)
 from app.document_parsing.task_service import TaskStatus, TaskType, hold_run, task_manager
 from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
 from app.shared.logger import get_logger
@@ -146,6 +150,8 @@ def run_oneoff_task(task_id: str, kind: str, stop_after_cpu: bool = False) -> No
         recording_task_id = workflow.get("recording_task_id")
         if not slides_task_id or not recording_task_id:
             raise RuntimeError(f"Note task {task_id} is missing workflow prerequisites")
+        note_result = task.result if isinstance(task.result, dict) else {}
+        chapter_model, chapter_provider = saved_note_chapter(note_result)
         celery_generate_notes_task.run(
             slides_task_id=slides_task_id,
             recording_task_id=recording_task_id,
@@ -154,7 +160,10 @@ def run_oneoff_task(task_id: str, kind: str, stop_after_cpu: bool = False) -> No
             username=username,
             language=workflow.get("language", "中文"),
             note_task_id=task_id,
-            provider=provider,
+            provider=workflow.get("note_provider") or provider,
+            mode=saved_note_mode(note_result) or workflow.get("mode"),
+            chapter_model=chapter_model,
+            chapter_provider=chapter_provider,
         )
         return
 

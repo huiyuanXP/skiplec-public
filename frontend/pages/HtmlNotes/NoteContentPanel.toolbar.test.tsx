@@ -159,8 +159,6 @@ function props(overrides: Record<string, unknown> = {}) {
     isNoteEditEnabled: false,
     imageDescriptions: { slides: null, frames: null },
     retrySelection: null,
-    defaultModel: '',
-    provider: 'openai',
     iframeRef: createRef<HTMLIFrameElement>(),
     tiptapEditorRef: editorRef,
     onRetryModelSelect: vi.fn(),

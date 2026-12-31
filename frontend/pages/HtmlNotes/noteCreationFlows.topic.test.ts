@@ -3,31 +3,27 @@
  * real request functions build from the uploaded keys.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NoteCreationOptions, NoteFile } from '../../types'
+import type { GeneratingNote, NoteCreationOptions, NoteFile } from '../../types'
 import { GenerationRegistry } from './generationRegistry'
 import { handleCreateNoteFlow, type CreationFlowDeps } from './noteCreationFlows'
-import { uploadSlidesFiles, waitForFileSettlement } from './multiFileUpload'
+import { findUploadBatch } from './multiFileUpload'
 import { watchTaskWithStage } from './noteGenerationTaskPoller'
 
 const client = vi.hoisted(() => ({ postForm: vi.fn() }))
+const presigned = vi.hoisted(() => ({ uploadFilePresigned: vi.fn() }))
 
 vi.mock('../../services/api/presignedUpload', () => ({
-  uploadFilePresigned: vi.fn().mockResolvedValue({ s3Key: 'key', filename: 'file' }),
+  uploadFilePresigned: presigned.uploadFilePresigned,
 }))
 vi.mock('../../services/api', async () => {
   const { registerDocumentParsingApi } = await import('../../services/api/documentParsingApi')
   return { apiService: registerDocumentParsingApi(client as never) }
 })
-vi.mock('./multiFileUpload', () => ({
-  uploadSlidesFiles: vi.fn(),
-  waitForFileSettlement: vi.fn(),
-  buildMultiUploadResult: (states: { fileName: string }[]) => ({
-    successKeys: states.map((state) => state.fileName),
-    successFilenames: states.map((state) => state.fileName),
-  }),
-}))
 vi.mock('./noteGenerationTaskPoller', () => ({ watchTaskWithStage: vi.fn() }))
-vi.mock('./noteGenerationStreaming', () => ({ runNoteStreamingForGeneratingNote: vi.fn() }))
+vi.mock('./noteGenerationStreaming', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./noteGenerationStreaming')>()),
+  runNoteStreamingForGeneratingNote: vi.fn(),
+}))
 vi.mock('../../lib/analytics', () => ({ trackNoteCreationStarted: vi.fn() }))
 
 const recording: NoteFile = {
@@ -42,8 +38,6 @@ const slides = (name: string): NoteFile => ({
   file: new File(['pdf'], name, { type: 'application/pdf' }),
   selectedSources: ['screenshot'],
 })
-const uploaded = (status: 'completed' | 'error') => (files: File[]) =>
-  Promise.resolve(files.map((file) => ({ fileName: file.name, status, progress: 100 })))
 
 const deps: CreationFlowDeps = {
   generatingNotes: [],
@@ -53,7 +47,6 @@ const deps: CreationFlowDeps = {
   generationTasks: new GenerationRegistry(),
   streamingAccumulatorsRef: { current: new Map() },
   flushStreamingContent: vi.fn(),
-  provider: 'apiproxy',
   notifySuccess: vi.fn(),
   notifyError: vi.fn(),
   t: (key) => key,
@@ -64,13 +57,22 @@ const deps: CreationFlowDeps = {
 async function createNote(
   files: NoteCreationOptions['files'],
   topic?: string,
-  noteProvider?: string,
+  noteProvider = 'note-endpoint',
   destination: { folderId?: string; courseId?: string } = {},
 ): Promise<[string, FormData][]> {
   await handleCreateNoteFlow(
-    { files, language: 'en', noteModel: 'note-model', topic, noteProvider, ...destination },
-    'chat-model',
-    'default-model',
+    {
+      files,
+      language: 'en',
+      noteModel: 'note-model',
+      noteProvider,
+      slidesModel: 'slide-model',
+      slidesProvider: 'slide-endpoint',
+      recordingModel: 'recording-model',
+      recordingProvider: 'recording-endpoint',
+      topic,
+      ...destination,
+    },
     vi.fn(),
     vi.fn(),
     vi.fn().mockResolvedValue(undefined),
@@ -103,7 +105,9 @@ const uploads = [
 beforeEach(() => {
   vi.clearAllMocks()
   client.postForm.mockResolvedValue({ task_id: 'task', status: 'pending' })
-  vi.mocked(uploadSlidesFiles).mockImplementation(uploaded('completed'))
+  presigned.uploadFilePresigned.mockImplementation(async (file: File) => ({
+    s3Key: `key/${file.name}`, filename: file.name,
+  }))
   vi.mocked(watchTaskWithStage).mockResolvedValue({ success: false })
 })
 
@@ -138,19 +142,70 @@ describe.each(uploads)('uploading $name', ({ files, paths }) => {
     expect(sent.map(([, body]) => body.getAll('note_provider'))).toEqual(paths.map(() => ['note-endpoint']))
   })
 
-  it('uses the current provider as the note provider when none was chosen', async () => {
-    const sent = await createNote(files)
-    expect(sent.map(([, body]) => body.getAll('note_provider'))).toEqual(paths.map(() => ['apiproxy']))
+  it('refuses to upload when the note provider is missing', async () => {
+    await handleCreateNoteFlow(
+      {
+        files,
+        language: 'en',
+        noteModel: 'note-model',
+        slidesModel: 'slide-model',
+        slidesProvider: 'slide-endpoint',
+        recordingModel: 'recording-model',
+        recordingProvider: 'recording-endpoint',
+      },
+      vi.fn(),
+      vi.fn(),
+      vi.fn().mockResolvedValue(undefined),
+      deps,
+    )
+    expect(client.postForm).not.toHaveBeenCalled()
+    expect(deps.notifyError).toHaveBeenCalledWith('Task failed', 'Please select a model before generating a note.')
   })
 })
 
 it('keeps the topic when a failed slide upload is retried before parsing starts', async () => {
-  vi.mocked(uploadSlidesFiles).mockImplementation(uploaded('error'))
-  vi.mocked(waitForFileSettlement).mockResolvedValue([
-    { fileName: 'a.pdf', status: 'completed', progress: 100 },
-    { fileName: 'b.pdf', status: 'completed', progress: 100 },
-  ])
-  const sent = await createNote([slides('a.pdf'), slides('b.pdf')], 'Eigenvalue')
-  expect(waitForFileSettlement).toHaveBeenCalled()
+  let failedOnce = false
+  presigned.uploadFilePresigned.mockImplementation(async (file: File) => {
+    if (file.name === 'b.pdf' && !failedOnce) {
+      failedOnce = true
+      throw new Error('Network error during S3 upload')
+    }
+    return { s3Key: `key/${file.name}`, filename: file.name }
+  })
+  let notes: GeneratingNote[] = []
+  const localDeps: CreationFlowDeps = {
+    ...deps,
+    generatingNotes: notes,
+    setGeneratingNotes: (update) => {
+      notes = typeof update === 'function' ? update(notes) : update
+      localDeps.generatingNotes = notes
+    },
+  }
+  const pending = handleCreateNoteFlow(
+    {
+      files: [slides('a.pdf'), slides('b.pdf')],
+      language: 'en',
+      noteModel: 'note-model',
+      noteProvider: 'note-endpoint',
+      slidesModel: 'slide-model',
+      slidesProvider: 'slide-endpoint',
+      recordingModel: 'recording-model',
+      recordingProvider: 'recording-endpoint',
+      topic: 'Eigenvalue',
+    },
+    vi.fn(),
+    vi.fn(),
+    vi.fn().mockResolvedValue(undefined),
+    localDeps,
+  )
+  await vi.waitFor(() => {
+    const uploads = notes[0]?.stages?.find((stage) => stage.name === 'slides')?.fileUploads
+    expect(uploads?.some((file) => file.status === 'error')).toBe(true)
+  })
+  const batch = findUploadBatch(notes[0].id, 'slides')
+  expect(batch).toBeDefined()
+  await batch?.retry(1)
+  await pending
+  const sent = client.postForm.mock.calls as [string, FormData][]
   expect(sent.map(([, body]) => body.get('topic'))).toEqual(['Eigenvalue'])
 })

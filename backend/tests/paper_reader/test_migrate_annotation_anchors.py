@@ -501,3 +501,9 @@ def test_one_damaged_paper_does_not_hold_back_the_others(paper, learner):
 
     assert json.loads(stored_bytes(learner.username, task_id))["version"] == 5
     assert stored_bytes(learner.username, damaged) == b"{not json"
+
+
+def test_only_typesetting_tags_leave_the_comparable_text():
+    units = annotation_locator._decode_source("a List<T> and <div> hold x<sup>2</sup><br/>")
+
+    assert "".join(unit.char for unit in units) == "a List<T> and <div> hold x2"

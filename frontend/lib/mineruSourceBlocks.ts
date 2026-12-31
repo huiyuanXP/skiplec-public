@@ -24,6 +24,156 @@ const PAGE_MARKER = /^\s*<!--\s*page\s+(\d+)\s*-->\s*$/i
 const BLOCK_SEPARATOR = '<!-- mineru-block-end -->'
 const SIMPLE_BLOCK_TAGS = new Set(['p', 'h1', 'h2', 'h3'])
 
+/**
+ * Lowercase typesetting tags that MinerU emits and PaperReader renders as HTML. Every other tag
+ * in paper text is author text such as `List<T>`.
+ */
+export const PAPER_TYPESET_HTML_TAGS: ReadonlySet<string> = new Set([
+  'sup',
+  'sub',
+  'br',
+  'b',
+  'i',
+  'em',
+  'strong',
+  'u',
+  's',
+  'del',
+  'ins',
+  'mark',
+  'small',
+])
+
+const RAW_HTML_TAG = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/
+const RAW_HTML_COMMENT = /^\s*<!--[\s\S]*-->\s*$/
+const PRESERVED_BLOCK_HTML =
+  /^\s*(?:<(?:table|thead|tbody|tfoot|tr|td|th|caption|colgroup|col)(?=[\s>/])|<(?:div|figure)\b[^>]*\bclass="[^"]*\bmineru-artifact\b)/i
+const BLOCK_RAW_PARENT_TAGS = new Set([
+  'blockquote',
+  'li',
+  'div',
+  'section',
+  'article',
+  'aside',
+  'details',
+  'figure',
+  'figcaption',
+])
+
+export interface PaperHtmlSegment {
+  /** Markup that stays HTML for rehypeRaw or marked. */
+  raw: boolean
+  value: string
+}
+
+/** Splits raw HTML into kept typesetting markup and the literal text shown for every other tag. */
+export function splitPaperHtmlTags(value: string): PaperHtmlSegment[] {
+  const segments: PaperHtmlSegment[] = []
+  const pushText = (text: string) => {
+    if (!text) return
+    const last = segments[segments.length - 1]
+    if (last && !last.raw) last.value += text
+    else segments.push({ raw: false, value: text })
+  }
+  let cursor = 0
+  let index = 0
+  while (index < value.length) {
+    if (value.startsWith('<!--', index)) {
+      const end = value.indexOf('-->', index + 4)
+      const stop = end < 0 ? value.length : end + 3
+      pushText(value.slice(cursor, index))
+      segments.push({ raw: true, value: value.slice(index, stop) })
+      index = stop
+      cursor = stop
+      continue
+    }
+    if (value[index] === '<') {
+      const match = RAW_HTML_TAG.exec(value.slice(index))
+      if (match) {
+        const [, , tagName] = match
+        pushText(value.slice(cursor, index))
+        if (PAPER_TYPESET_HTML_TAGS.has(tagName)) segments.push({ raw: true, value: match[0] })
+        else pushText(match[0])
+        index += match[0].length
+        cursor = index
+        continue
+      }
+    }
+    index += 1
+  }
+  pushText(value.slice(cursor))
+  return segments
+}
+
+function isBlockRaw(parentTag: string | null, siblings: readonly RootContent[], node: RootContent): boolean {
+  if (parentTag === null) return true
+  if (!BLOCK_RAW_PARENT_TAGS.has(parentTag)) return false
+  // A tight list item holds inline raw HTML between words; a block raw node stands alone.
+  return siblings.every((sibling) => sibling === node || (sibling.type === 'text' && !sibling.value.trim()))
+}
+
+/** Block-level HTML the reader and the export render as markup: tables, renderer artifacts and comments. */
+export function preservesBlockHtml(value: string): boolean {
+  return RAW_HTML_COMMENT.test(value) || PRESERVED_BLOCK_HTML.test(value)
+}
+
+function segmentNode(segment: PaperHtmlSegment): RootContent {
+  return segment.raw
+    ? ({ type: 'raw', value: segment.value } as unknown as RootContent)
+    : { type: 'text', value: segment.value }
+}
+
+function appendNode(output: RootContent[], node: RootContent): void {
+  const last = output[output.length - 1]
+  if (node.type === 'text' && last?.type === 'text') {
+    last.value += node.value
+    return
+  }
+  output.push(node)
+}
+
+function convertChildNodes(children: RootContent[], parentTag: string | null): RootContent[] {
+  const output: RootContent[] = []
+  for (const node of children) {
+    if (node.type === 'raw') {
+      const raw = node as unknown as { value: string; position?: Element['position'] }
+      if (isBlockRaw(parentTag, children, node)) {
+        if (preservesBlockHtml(raw.value)) {
+          appendNode(output, node)
+          continue
+        }
+        const paragraph: Element = {
+          type: 'element',
+          tagName: 'p',
+          properties: {},
+          children: splitPaperHtmlTags(raw.value).map(segmentNode) as ElementContent[],
+          ...(raw.position ? { position: raw.position } : {}),
+        }
+        appendNode(output, paragraph)
+        continue
+      }
+      for (const segment of splitPaperHtmlTags(raw.value)) appendNode(output, segmentNode(segment))
+      continue
+    }
+    if (node.type === 'element') {
+      node.children = convertChildNodes(node.children as unknown as RootContent[], node.tagName) as ElementContent[]
+    }
+    appendNode(output, node)
+  }
+  return output
+}
+
+/**
+ * Treats every raw HTML tag except the lowercase typesetting tags as literal text before rehypeRaw
+ * parses the tree. Block-level raw HTML that is table markup, a renderer artifact or a comment
+ * keeps its markup.
+ */
+export function rehypeMineruLiteralTags() {
+  return (tree: Root) => {
+    tree.children = convertChildNodes(tree.children, null)
+  }
+}
+
 function buildPageBlocks(blocks: readonly MineruLayoutBlock[]): Map<number, PageBlocks> {
   const pages = new Map<number, PageBlocks>()
   for (const block of blocks) {

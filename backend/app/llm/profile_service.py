@@ -7,6 +7,8 @@ from uuid import uuid4
 from app.llm import profile_store
 from app.llm.agent_provider_registry import PI_ID, get_agent_provider
 from app.llm.endpoint_config_service import canonical_endpoint_id
+from app.llm.model_efforts import supported_efforts
+from app.llm.model_source import split_source
 from app.persistence.locking import named_lock
 
 _MAX_NAME = 120
@@ -39,6 +41,14 @@ def _checked_text(value: str, field: str, max_length: int) -> str:
     if len(value) > max_length:
         raise ProfileValidationError(f"{field} must be at most {max_length} characters.")
     return value
+
+
+def _validated_pi_thinking(model: str, thinking: str) -> None:
+    """pi models accept only the thinking efforts the model declares."""
+    if thinking and thinking not in supported_efforts(model):
+        raise ProfileValidationError(
+            f"Thinking option '{thinking}' is not available for model '{model}'."
+        )
 
 
 def _validated_profile(
@@ -86,6 +96,7 @@ def _validated_profile(
             raise ProfileValidationError(
                 f"Model '{clean_model}' is not available for Endpoint '{resolved_endpoint_id}'."
             )
+        _validated_pi_thinking(clean_model, clean_thinking)
         clean_endpoint_id = resolved_endpoint_id
     else:
         if endpoint_id.strip():
@@ -188,27 +199,40 @@ def delete_profile(clerk_user_id: str, profile_id: str) -> None:
         raise ProfileNotFoundError(f"Profile not found: {profile_id}")
 
 
-def ensure_pi_profile(clerk_user_id: str, endpoint_id: str, model: str) -> profile_store.Profile:
-    """Reuse the plain pi profile for this endpoint and model, or create one without validation."""
-    resolved_endpoint_id = canonical_endpoint_id(endpoint_id)
+def ensure_profile(
+    clerk_user_id: str, source: str, model: str, thinking: str = ""
+) -> profile_store.Profile:
+    """Reuse the bare Profile for this source, model and thinking, or create one."""
+    provider_id, endpoint_id = split_source(source)
+    if provider_id == PI_ID:
+        resolved_endpoint_id = canonical_endpoint_id(endpoint_id)
+        _validated_pi_thinking(model, thinking)
+        prefix = ""
+    else:
+        resolved_endpoint_id = ""
+        provider = get_agent_provider(clerk_user_id, provider_id)
+        prefix = f"{provider.label if provider is not None else provider_id} · "
+    suffix = f" · {thinking}" if thinking else ""
+    name = f"{prefix}{model}{suffix}"[:_MAX_NAME]
     # A page load can ask for the same missing profile twice at once.
-    with named_lock(f"pi-profile:{clerk_user_id}"):
+    with named_lock(f"profile:{clerk_user_id}"):
         for profile in profile_store.list_profiles(clerk_user_id):
             if (
-                profile.provider_id == PI_ID
+                profile.provider_id == provider_id
                 and profile.endpoint_id == resolved_endpoint_id
                 and profile.model == model
+                and profile.thinking == thinking
                 and profile.mode == ""
-                and profile.thinking == ""
                 and profile.system_prompt == ""
             ):
                 return profile
         profile = profile_store.Profile(
             profile_id=uuid4().hex,
-            name=model[:_MAX_NAME],
-            provider_id=PI_ID,
+            name=name,
+            provider_id=provider_id,
             endpoint_id=resolved_endpoint_id,
             model=model,
+            thinking=thinking,
         )
         profile_store.insert_profile(clerk_user_id, profile)
         return profile

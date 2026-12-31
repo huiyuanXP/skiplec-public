@@ -7,15 +7,6 @@ import type { GeneratingNote } from '../../types'
 import { GenerationRegistry } from './generationRegistry'
 import { useNoteManagement } from './useNoteManagement'
 
-const openAIState = vi.hoisted(() => ({
-  current: {
-    config: { apiKey: '', baseUrl: '', selectedModels: ['alpha-model'] },
-    availableModels: [
-      { id: 'alpha-model', name: 'Alpha' },
-      { id: 'beta-model', name: 'Beta' },
-    ],
-  },
-}))
 const cacheState = vi.hoisted(() => ({
   fetchNotesList: vi.fn().mockResolvedValue([]),
   removeNoteFromCache: vi.fn(),
@@ -25,7 +16,10 @@ const cacheState = vi.hoisted(() => ({
 const notificationState = vi.hoisted(() => ({ notifySuccess: vi.fn(), notifyError: vi.fn() }))
 const modelDefaultsState = vi.hoisted(() => ({
   current: null as {
-    defaults: Record<string, { endpoint_id: string; model: string; source: string; invalidated: null }>
+    defaults: Record<
+      string,
+      { endpoint_id: string; model: string; source: string; thinking?: string; invalidated: null }
+    >
     saveDefault: ReturnType<typeof vi.fn>
   } | null,
 }))
@@ -33,10 +27,6 @@ const modelDefaultsState = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
-}))
-
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => openAIState.current,
 }))
 
 vi.mock('../../contexts/ModelDefaultsContext', () => ({
@@ -59,98 +49,101 @@ vi.mock('../../services/api', () => ({
 describe('useNoteManagement model synchronization', () => {
   beforeEach(() => {
     modelDefaultsState.current = null
-    openAIState.current = {
-      config: { apiKey: '', baseUrl: '', selectedModels: ['alpha-model'] },
-      availableModels: [
-        { id: 'alpha-model', name: 'Alpha' },
-        { id: 'beta-model', name: 'Beta' },
-      ],
-    }
   })
 
-  it('follows a newly selected global default model', async () => {
+  it('follows a newly saved Chat purpose default', async () => {
+    modelDefaultsState.current = {
+      defaults: {
+        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', thinking: 'high', invalidated: null },
+      },
+      saveDefault: vi.fn(),
+    }
     const { result, rerender } = renderHook(() => useNoteManagement())
 
-    await waitFor(() => expect(result.current.selectedChatModel).toBe('alpha-model'))
+    await waitFor(() => expect(result.current.chatSelection.model).toBe('beta-model'))
+    expect(result.current.chatSelection.provider).toBe('studio')
+    expect(result.current.chatSelection.thinking).toBe('high')
 
-    openAIState.current = {
-      ...openAIState.current,
-      config: { ...openAIState.current.config, selectedModels: ['beta-model'] },
+    modelDefaultsState.current = {
+      ...modelDefaultsState.current,
+      defaults: {
+        chat: { endpoint_id: 'openai', model: 'alpha-model', source: 'saved', thinking: '', invalidated: null },
+      },
     }
     rerender()
 
-    await waitFor(() => expect(result.current.selectedChatModel).toBe('beta-model'))
+    await waitFor(() => expect(result.current.chatSelection.model).toBe('alpha-model'))
+    expect(result.current.chatSelection.provider).toBe('openai')
+    expect(result.current.chatSelection.thinking).toBe('')
   })
 
   it('starts Chat with its saved purpose default and keeps a temporary switch local', async () => {
     const saveDefault = vi.fn()
     modelDefaultsState.current = {
       defaults: {
-        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', invalidated: null },
+        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', thinking: '', invalidated: null },
       },
       saveDefault,
     }
     const { result } = renderHook(() => useNoteManagement())
 
-    await waitFor(() => expect(result.current.selectedChatModel).toBe('beta-model'))
+    await waitFor(() => expect(result.current.chatSelection.model).toBe('beta-model'))
 
-    act(() => result.current.setSelectedChatModel('alpha-model'))
+    act(() => result.current.chatSelection.select('alpha-model', 'openai', 'low'))
 
-    expect(result.current.selectedChatModel).toBe('alpha-model')
+    expect(result.current.chatSelection.model).toBe('alpha-model')
+    expect(result.current.chatSelection.provider).toBe('openai')
+    expect(result.current.chatSelection.thinking).toBe('low')
     expect(saveDefault).not.toHaveBeenCalled()
   })
 
   it('returns to the default Chat model when a note switch starts a new conversation', async () => {
     modelDefaultsState.current = {
       defaults: {
-        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', invalidated: null },
+        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', thinking: '', invalidated: null },
       },
       saveDefault: vi.fn(),
     }
     const { result } = renderHook(() => useNoteManagement())
 
-    await waitFor(() => expect(result.current.selectedChatModel).toBe('beta-model'))
-    act(() => result.current.setSelectedChatModel('alpha-model'))
-    expect(result.current.selectedChatModel).toBe('alpha-model')
+    await waitFor(() => expect(result.current.chatSelection.model).toBe('beta-model'))
+    act(() => result.current.chatSelection.select('alpha-model', 'openai'))
+    expect(result.current.chatSelection.model).toBe('alpha-model')
 
     act(() => result.current.setSelectedNoteId('first-note'))
-    expect(result.current.selectedChatModel).toBe('alpha-model')
+    expect(result.current.chatSelection.model).toBe('alpha-model')
 
     cacheState.fetchNotesList.mockResolvedValueOnce([{ task_id: 'first-note', file_name: 'note.html', mtime: 1 }])
     await act(() => result.current.fetchNotes())
     expect(result.current.selectedNote?.taskId).toBe('first-note')
-    expect(result.current.selectedChatModel).toBe('beta-model')
+    expect(result.current.chatSelection.model).toBe('beta-model')
   })
 
   it('restores the default Chat model when the selection is cleared', async () => {
     modelDefaultsState.current = {
       defaults: {
-        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', invalidated: null },
+        chat: { endpoint_id: 'studio', model: 'beta-model', source: 'saved', thinking: 'high', invalidated: null },
       },
       saveDefault: vi.fn(),
     }
     const { result } = renderHook(() => useNoteManagement())
 
-    await waitFor(() => expect(result.current.selectedChatModel).toBe('beta-model'))
-    act(() => result.current.setSelectedChatModel('alpha-model'))
-    expect(result.current.selectedChatModel).toBe('alpha-model')
+    await waitFor(() => expect(result.current.chatSelection.model).toBe('beta-model'))
+    act(() => result.current.chatSelection.select('alpha-model', 'openai', 'low'))
+    expect(result.current.chatSelection.model).toBe('alpha-model')
 
-    act(() => result.current.setSelectedChatModel(''))
+    act(() => result.current.chatSelection.select('', ''))
 
-    expect(result.current.selectedChatModel).toBe('beta-model')
-    expect(result.current.selectedChatProvider).toBe('studio')
+    expect(result.current.chatSelection.model).toBe('beta-model')
+    expect(result.current.chatSelection.provider).toBe('studio')
+    expect(result.current.chatSelection.thinking).toBe('high')
   })
 
-  it('does not use a discovered model that was not selected in Settings', async () => {
-    openAIState.current = {
-      ...openAIState.current,
-      config: { ...openAIState.current.config, selectedModels: [] },
-    }
-
+  it('starts empty when no Chat purpose default is saved', async () => {
     const { result } = renderHook(() => useNoteManagement())
 
-    expect(result.current.defaultModel).toBe('')
-    expect(result.current.selectedChatModel).toBe('')
+    expect(result.current.chatSelection.model).toBe('')
+    expect(result.current.chatSelection.provider).toBe('')
     await waitFor(() => expect(cacheState.fetchNotesList).toHaveBeenCalled())
     await waitFor(() => expect(result.current.loadingNotes).toBe(false))
   })
@@ -614,18 +607,84 @@ describe('deleting the card that replaced the open note', () => {
     expect(result.current.selectedNoteId).toBeNull()
   })
 
-  it('removes the shared note and offers Undo when an enrichment card takes it to the Trash', async () => {
-    vi.mocked(apiService.restoreTrashItem).mockResolvedValue({ success: true })
+  function enrichmentCards(noteStatus: 'error' | 'processing' = 'error') {
+    onTestFinished(() =>
+      window.localStorage.removeItem('skiplec.enrichment.dismissed:note-enrich-1'),
+    )
+    const enrichmentCard: GeneratingNote = {
+      ...card,
+      taskFolder: 'vectors',
+      enrichment: true,
+      stages: [
+        { name: 'recording', label: 'Recording', status: 'completed', progress: 100, taskId: 'recording-1' },
+        { name: 'note', label: 'Enrich note', status: noteStatus, progress: 0, taskId: 'note-enrich-1' },
+      ],
+    }
+    const remaining: GeneratingNote = { ...card, id: 'generating-2', taskFolder: 'other' }
+    let current = [enrichmentCard, remaining]
+    const setGeneratingNotes = vi.fn((update: React.SetStateAction<GeneratingNote[]>) => {
+      current = typeof update === 'function' ? update(current) : update
+    })
+    return { enrichmentCard, remaining, current: () => current, setGeneratingNotes }
+  }
+
+  it('removes an enrichment card and keeps its note', async () => {
+    vi.mocked(apiService.cancelTask).mockClear()
+    vi.mocked(apiService.deleteHtmlNote).mockClear()
+    notificationState.notifySuccess.mockClear()
+    notificationState.notifyError.mockClear()
+    const setup = enrichmentCards()
+    const setSelectedGeneratingNoteId = vi.fn()
     const { result } = await replaceOpenNoteWithCard()
-    await deleteCard(result, { deleted: { ...card, taskFolder: 'vectors', enrichment: true } })
-    expect(result.current.selectedNoteId).toBeNull()
-    expect(result.current.notes.map((note) => note.taskId)).toEqual(['other'])
-    expect(notificationState.notifySuccess).toHaveBeenCalledTimes(1)
-    const [, , , action] = notificationState.notifySuccess.mock.calls[0]
-    expect(action.label).toBe('Undo')
-    await act(() => action.onClick())
-    expect(apiService.restoreTrashItem).toHaveBeenCalledWith('note', 'vectors')
-    expect(result.current.notes.map((note) => note.taskId)).toEqual(['vectors', 'other'])
+    await act(() => result.current.handleDeleteGeneratingNote(setup.enrichmentCard.id, setup.enrichmentCard.title))
+    await act(async () => {
+      await result.current.handleDeleteGeneratingNoteConfirm(
+        setup.current(),
+        setup.enrichmentCard.id,
+        setup.setGeneratingNotes,
+        setSelectedGeneratingNoteId,
+        new GenerationRegistry(),
+        null,
+      )
+    })
+    expect(apiService.deleteHtmlNote).not.toHaveBeenCalled()
+    expect(apiService.cancelTask).toHaveBeenCalledTimes(1)
+    expect(apiService.cancelTask).toHaveBeenCalledWith('note-enrich-1')
+    expect(setup.current()).toEqual([setup.remaining])
+    expect(window.localStorage.getItem('skiplec.enrichment.dismissed:note-enrich-1')).toBe('1')
+    expect(result.current.selectedNoteId).toBe('vectors')
+    expect(setSelectedGeneratingNoteId).toHaveBeenCalledWith(null)
+    expect(notificationState.notifySuccess.mock.calls).toEqual([
+      ['Success', 'The card was removed and the note is kept.'],
+    ])
+    expect(notificationState.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('keeps the enrichment card and its note when the cancel request fails', async () => {
+    notificationState.notifySuccess.mockClear()
+    notificationState.notifyError.mockClear()
+    vi.mocked(apiService.cancelTask).mockRejectedValueOnce(new Error('offline'))
+    const setup = enrichmentCards('processing')
+    const setSelectedGeneratingNoteId = vi.fn()
+    const { result } = await replaceOpenNoteWithCard()
+    await act(() => result.current.handleDeleteGeneratingNote(setup.enrichmentCard.id, setup.enrichmentCard.title))
+    await act(async () => {
+      await result.current.handleDeleteGeneratingNoteConfirm(
+        setup.current(),
+        setup.enrichmentCard.id,
+        setup.setGeneratingNotes,
+        setSelectedGeneratingNoteId,
+        new GenerationRegistry(),
+        null,
+      )
+    })
+    expect(setup.current()).toEqual([setup.enrichmentCard, setup.remaining])
+    expect(window.localStorage.getItem('skiplec.enrichment.dismissed:note-enrich-1')).toBeNull()
+    expect(setSelectedGeneratingNoteId).not.toHaveBeenCalled()
+    expect(notificationState.notifySuccess).not.toHaveBeenCalled()
+    expect(notificationState.notifyError.mock.calls).toEqual([
+      ['Task failed', 'The enrichment was not removed. Check your connection and try again.'],
+    ])
   })
 
   it('reports permanent deletion without Undo when the server cannot restore the folder', async () => {

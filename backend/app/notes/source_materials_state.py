@@ -2,9 +2,21 @@
 
 A finished note stores its source materials in `.source_materials.json` inside the task folder.
 The file records each material's role, stored relative path, original filename and storage keys.
-It is the marker for the one-time migration: when the file is absent, the state is built from the
-parse task inputs (or, for notes without task inputs, from the material files in the folder root)
-and written once. Readers use this state as the single source of truth for a note's materials.
+It is the single source of truth for a note's materials. When the file is absent, `ensure_state`
+builds it from the parse task inputs (or, for notes without task inputs, from the material files
+in the folder root) and writes it. Task inputs are visited newest first, so recordings appear
+newest first with each recording's subtitles right after it. Entries whose file is gone stay
+listed as absent.
+
+Every read through `ensure_state` also supplements an existing state: recording and subtitle
+entries named by parse task inputs whose file is present in the folder and missing from the
+state are merged in with `with_recordings`. Slide entries are left to the initial migration and
+files no longer in the folder are not added back.
+
+`current_materials` chooses the entries in effect. Slides keep upload order; the first present
+recording is the current recording; a subtitle belongs to the current recording when it sits
+between that recording and the next one. Subtitles before the first recording belong to the
+first recording, and a note with no recordings selects subtitles the same way as before.
 
 `sync_pdf_manifest` updates `pdf_manifest.json` when stepwise slide parsing commits new slides,
 so the note's PDF panel and citation hashes describe the current slide sources. Replacing a PDF
@@ -23,7 +35,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, TypeGuard
 
-from app.document_parsing.helpers import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+from app.document_parsing.source_files import (
+    MEDIA_EXTENSIONS,
+    RESERVED_FILES,
+    SLIDES_EXTENSIONS,
+    SOURCE_MATERIALS_FILE,
+    SUBTITLE_EXTENSIONS,
+    MaterialRole,
+)
 from app.document_parsing.task_service import Task
 from app.kernel.artifacts import pin_source_references, workspace_for_task_folder
 from app.notes.note_helpers import _get_task_lock, _is_auxiliary_note_file, _is_note_file
@@ -43,35 +62,13 @@ from app.shared.pdf_manifest import (
 logger = get_logger(__name__)
 
 MaterialKind = Literal["slides", "media"]
-MaterialRole = Literal["slides", "media", "subtitle"]
 
-SOURCE_MATERIALS_FILE = ".source_materials.json"
 STATE_VERSION = 1
 _PDF_HASH_ALIASES_KEY = "pdf_hash_aliases"
 
 _ROLE_ORDER: dict[str, int] = {"slides": 0, "media": 1, "subtitle": 2}
 _ROLE_KIND: dict[str, MaterialKind] = {"slides": "slides", "media": "media", "subtitle": "media"}
-_SLIDES_EXTENSIONS = frozenset({".pdf", ".ppt", ".pptx", ".key"})
-_SUBTITLE_EXTENSIONS = frozenset({".srt", ".vtt", ".txt"})
-_MEDIA_EXTENSIONS = frozenset(VIDEO_EXTENSIONS | AUDIO_EXTENSIONS | {".ogg", ".flac", ".aac", ".mpeg", ".mpg"})
-_ROLE_EXTENSIONS: dict[str, frozenset[str]] = {
-    "slides": _SLIDES_EXTENSIONS,
-    "media": _MEDIA_EXTENSIONS,
-    "subtitle": _SUBTITLE_EXTENSIONS,
-}
-_RESERVED_FILES = frozenset(
-    {
-        "note.md",
-        "note.html",
-        "note_with_images.md",
-        "pdf_manifest.json",
-        SOURCE_MATERIALS_FILE,
-        "transcription.vtt",
-        "transcription.txt",
-        "transcription.json",
-    }
-)
-_SKIPPED_FILES = _RESERVED_FILES | frozenset(
+_SKIPPED_FILES = RESERVED_FILES | frozenset(
     {"paper_reader_translations.json", "paper_reader_lens_workspace.json"}
 )
 _PDF_HASH_COPY = re.compile(r"^[0-9a-f]{8}\.pdf$")
@@ -97,12 +94,61 @@ class MaterialEntry:
 
 
 def current_materials(entries: list[MaterialEntry], role: MaterialRole, available: set[str]) -> list[MaterialEntry]:
-    """Slides follow upload order. Recording tasks use one media file and one subtitle key."""
+    """Slides follow upload order; recordings pair with the subtitles between them."""
+    if role == "subtitle":
+        return _current_subtitles(entries, available)
     candidates = [entry for entry in entries if entry.role == role]
     present = [entry for entry in candidates if entry.relative_path in available]
     if role == "slides":
         return present
     return (present or candidates)[:1]
+
+
+def _current_subtitles(entries: list[MaterialEntry], available: set[str]) -> list[MaterialEntry]:
+    """Subtitles after the current recording and before the next recording.
+
+    Pairs positions over the complete entry list, trashed entries included, then prefers a
+    present file. Subtitles before the first recording belong to that recording. With no
+    recordings listed, subtitle selection keeps returning the first subtitle.
+    """
+    if not any(entry.role == "media" for entry in entries):
+        candidates = [entry for entry in entries if entry.role == "subtitle"]
+        present = [entry for entry in candidates if entry.relative_path in available]
+        return (present or candidates)[:1]
+    current = current_materials(entries, "media", available)[0]
+    index = entries.index(current)
+    start = max((i for i, entry in enumerate(entries[:index]) if entry.role == "media"), default=-1) + 1
+    end = next((i for i in range(index + 1, len(entries)) if entries[i].role == "media"), len(entries))
+    candidates = [entry for entry in entries[start:end] if entry.role == "subtitle"]
+    present = [entry for entry in candidates if entry.relative_path in available]
+    return (present or candidates)[:1]
+
+
+def with_recordings(entries: list[MaterialEntry], added: Iterable[MaterialEntry]) -> list[MaterialEntry]:
+    """Merge supplemented recording and subtitle entries before the existing recordings.
+
+    ``added`` lists recordings newest first, each followed by its subtitles. Entries whose role
+    and relative path already exist are skipped. Subtitles that sat before the first existing
+    recording move right after it, so they stay paired with that recording rather than the new
+    ones. Slide entries keep their relative order.
+    """
+    known = {(entry.role, entry.relative_path) for entry in entries}
+    fresh: list[MaterialEntry] = []
+    for entry in added:
+        identity = (entry.role, entry.relative_path)
+        if identity in known:
+            continue
+        known.add(identity)
+        fresh.append(entry)
+    if not fresh:
+        return list(entries)
+    first_recording = next((i for i, entry in enumerate(entries) if entry.role == "media"), None)
+    if first_recording is None:
+        return [*entries, *fresh]
+    earlier_subtitles = [entry for entry in entries[:first_recording] if entry.role == "subtitle"]
+    leading = [entry for entry in entries[:first_recording] if entry.role != "subtitle"]
+    recording = entries[first_recording]
+    return [*leading, *fresh, recording, *earlier_subtitles, *entries[first_recording + 1 :]]
 
 
 # --- Path and key helpers ---------------------------------------------------------------
@@ -547,11 +593,11 @@ def _migrate_from_folder_files(
         if lower in _SKIPPED_FILES or lower in manifest_hash_names or lower.startswith("transcription."):
             continue
         extension = os.path.splitext(lower)[1]
-        if extension in _SLIDES_EXTENSIONS:
+        if extension in SLIDES_EXTENSIONS:
             role: MaterialRole = "slides"
-        elif extension in _MEDIA_EXTENSIONS:
+        elif extension in MEDIA_EXTENSIONS:
             role = "media"
-        elif extension in _SUBTITLE_EXTENSIONS:
+        elif extension in SUBTITLE_EXTENSIONS:
             role = "subtitle"
         else:
             continue
@@ -559,7 +605,7 @@ def _migrate_from_folder_files(
         if extension == ".mp3":
             stem = lower[: -len(".mp3")]
             if any(
-                name != lower and name.startswith(stem + ".") and name[len(stem) :] in _MEDIA_EXTENSIONS
+                name != lower and name.startswith(stem + ".") and name[len(stem) :] in MEDIA_EXTENSIONS
                 for name in lower_files
             ):
                 continue
@@ -593,6 +639,28 @@ def migrate_entries(
     )
 
 
+def _unlisted_recordings(
+    username: str | None,
+    task_folder: str,
+    tasks: list[Task],
+    existing: list[MaterialEntry],
+    files: set[str],
+) -> list[MaterialEntry]:
+    """Recording and subtitle task inputs whose file is present but missing from the state.
+
+    PDF manifest names describe PDFs only, so recording and subtitle entries need no manifest.
+    """
+    candidates, _ = _migrate_from_task_inputs(username, task_folder, tasks, {}, {})
+    recorded = {(entry.role, entry.relative_path) for entry in existing}
+    return [
+        entry
+        for entry in candidates
+        if entry.role in ("media", "subtitle")
+        and entry.relative_path in files
+        and (entry.role, entry.relative_path) not in recorded
+    ]
+
+
 def ensure_state(
     *,
     username: str | None,
@@ -601,9 +669,12 @@ def ensure_state(
     files: set[str],
     tasks: Iterable[Task] | Mapping[str, Task],
 ) -> list[MaterialEntry]:
-    """Return the note's persisted entries, migrating and writing them once when absent."""
+    """Return the note's persisted entries, migrating or supplementing them when needed."""
+    task_list = _task_list(tasks)
     existing = read_state(folder_path)
-    if existing is not None:
+    if existing is not None and not _unlisted_recordings(
+        username, task_folder, task_list, existing, files
+    ):
         return existing
     lock = (
         (_get_task_lock(username, task_folder), named_lock(f"materials:{username}:{task_folder}"))
@@ -612,9 +683,20 @@ def ensure_state(
     )
     with lock[0], lock[1]:
         existing = read_state(folder_path)
-        if existing is not None:
+        if existing is None:
+            entries = migrate_entries(username, task_folder, folder_path, files, task_list)
+            if not write_state(folder_path, entries):
+                raise RuntimeError("Could not save the source material state")
+            return entries
+        added = _unlisted_recordings(username, task_folder, task_list, existing, files)
+        if not added:
             return existing
-        entries = migrate_entries(username, task_folder, folder_path, files, tasks)
-        if not write_state(folder_path, entries):
-            raise RuntimeError("Could not save the source material state")
-        return entries
+        merged = with_recordings(existing, added)
+        try:
+            written = write_state(folder_path, merged)
+        except Exception:
+            logger.error("Could not save supplemented source material state for %s", task_folder, exc_info=True)
+            return merged
+        if not written:
+            logger.error("Could not save supplemented source material state for %s", task_folder)
+        return merged

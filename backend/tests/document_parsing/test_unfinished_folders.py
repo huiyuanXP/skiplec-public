@@ -1,6 +1,6 @@
 """Folder recovery survives terminal jobs, missing history, and refreshes."""
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -128,8 +128,6 @@ def test_inflight_generation_is_not_ready_for_duplicate_generation(unified_authe
 def test_claimed_folder_with_late_files_or_note_is_hidden_from_unfinished_and_note_lists(
     unified_authenticated_client, tmp_path
 ):
-    from datetime import timezone
-
     from sqlmodel import Session, select
 
     from app.core.db import engine
@@ -144,7 +142,7 @@ def test_claimed_folder_with_late_files_or_note_is_hidden_from_unfinished_and_no
     ):
         (tmp_path / name).mkdir()
         (tmp_path / name / file_name).write_text("content")
-    claimed_at = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS + 1)
+    claimed_at = datetime.now(UTC) - timedelta(days=RETENTION_DAYS + 1)
     with Session(engine) as session:
         session.add(NoteTrash(clerk_user_id="clerk_testuser", task_id="claimed-late", deleted_at=claimed_at))
         session.add(NoteTrash(clerk_user_id="clerk_testuser", task_id="claimed-note", deleted_at=claimed_at))
@@ -421,7 +419,7 @@ def _listed_note_folder(tasks):
     return folder
 
 
-def _folder_task(task_id, kind, status, *, model="gpt-4o", result=None, minutes_ago=0):
+def _folder_task(task_id, kind, status, *, model="gpt-4o", result=None, minutes_ago=0, display_name=None):
     created = datetime.now() - timedelta(minutes=minutes_ago)
     return Task(
         id=task_id,
@@ -433,6 +431,7 @@ def _folder_task(task_id, kind, status, *, model="gpt-4o", result=None, minutes_
         updated_at=created,
         model=model,
         original_filename="lecture.pdf",
+        display_name=display_name,
         result=result,
     )
 
@@ -456,6 +455,79 @@ def test_unfinished_folder_reports_parsing_and_note_providers_separately():
     ])
     assert (folder["model"], folder["provider"]) == ("parse-model", "parse-endpoint")
     assert (folder["note_model"], folder["note_provider"]) == ("note-model", "note-endpoint")
+    assert (folder["note_mode"], folder["chapter_model"], folder["chapter_provider"]) == ("", "", "")
+
+
+def test_unfinished_folder_reports_the_saved_mode_and_external_chapter_source():
+    folder = _listed_note_folder([
+        _folder_task(
+            "slides",
+            TaskType.SLIDES,
+            TaskStatus.COMPLETED,
+            model="parse-model",
+            result={
+                "workflow": {
+                    "task_folder": "doc",
+                    "provider": "parse-endpoint",
+                    "note_model": "agent-model",
+                    "note_provider": "agent:codex",
+                    "mode": "single",
+                }
+            },
+            minutes_ago=5,
+        ),
+        _folder_task(
+            "note",
+            TaskType.NOTE_GENERATION,
+            TaskStatus.FAILED,
+            model="agent-model",
+            result={
+                "note_selection": {
+                    "model": "agent-model",
+                    "provider": "agent:codex",
+                    "mode": "chaptered",
+                },
+                "chapter_selection": {
+                    "model": "chapter-model",
+                    "provider": "chapter-endpoint",
+                },
+            },
+            minutes_ago=1,
+        ),
+    ])
+    assert (folder["note_model"], folder["note_provider"]) == ("agent-model", "agent:codex")
+    assert folder["note_mode"] == "chaptered"
+    assert (folder["chapter_model"], folder["chapter_provider"]) == (
+        "chapter-model",
+        "chapter-endpoint",
+    )
+
+
+def test_unfinished_folder_reports_the_workflow_mode_and_chapter_source():
+    folder = _listed_note_folder([
+        _folder_task(
+            "slides",
+            TaskType.SLIDES,
+            TaskStatus.COMPLETED,
+            model="parse-model",
+            result={
+                "workflow": {
+                    "task_folder": "doc",
+                    "provider": "parse-endpoint",
+                    "note_model": "agent-model",
+                    "note_provider": "agent:codex",
+                    "mode": "chaptered",
+                    "chapter_model": "chapter-model",
+                    "chapter_provider": "chapter-endpoint",
+                }
+            },
+        )
+    ])
+    assert folder["note_mode"] == "chaptered"
+    assert (folder["chapter_model"], folder["chapter_provider"]) == (
+        "chapter-model",
+        "chapter-endpoint",
+    )
 
 
 def test_unfinished_folder_keeps_the_failed_note_selection():
@@ -528,3 +600,59 @@ def test_legacy_records_without_note_provider_fall_back_only_for_the_parsing_mod
     folder = _listed_note_folder(tasks)
     assert folder["note_model"] == note_model
     assert folder["note_provider"] == expected_provider
+
+
+@pytest.mark.parametrize(
+    ("note_work", "listed"),
+    [
+        pytest.param([("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.FAILED, 1)], True, id="failed-enrichment"),
+        pytest.param([("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.TIMED_OUT, 1)], True, id="timed-out-enrichment"),
+        pytest.param(
+            [
+                ("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.FAILED, 5),
+                ("retry", TaskType.NOTE_ENRICHMENT, TaskStatus.COMPLETED, 1),
+            ],
+            False,
+            id="retry-completed",
+        ),
+        pytest.param(
+            [
+                ("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.FAILED, 5),
+                ("generate", TaskType.NOTE_GENERATION, TaskStatus.COMPLETED, 1),
+            ],
+            False,
+            id="generation-completed",
+        ),
+        pytest.param([("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.CANCELLED, 1)], False, id="cancelled-enrichment"),
+        pytest.param(
+            [
+                ("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.FAILED, 5),
+                ("retry", TaskType.NOTE_ENRICHMENT, TaskStatus.CANCELLED, 1),
+            ],
+            False,
+            id="cancelled-retry",
+        ),
+    ],
+)
+def test_failed_enrichment_with_a_note_stays_recoverable(note_work, listed):
+    from app.document_parsing import unfinished_folders
+
+    tasks = [
+        _folder_task(
+            task_id,
+            kind,
+            status,
+            minutes_ago=minutes_ago,
+            display_name="Enriched note",
+            result={"workflow": {"task_folder": "doc", "provider": "note-endpoint"}},
+        )
+        for task_id, kind, status, minutes_ago in note_work
+    ]
+    with patch.object(unfinished_folders, "task_folder_inventory", return_value={"doc": {"note.md", "slides.pdf"}}):
+        folders = unfinished_folders.unfinished_folders(
+            "testuser", {task.id: task for task in tasks}, trashed_ids=set()
+        )
+    assert [folder["task_folder"] for folder in folders] == (["doc"] if listed else [])
+    if listed:
+        assert folders[0]["can_generate"] is False
+        assert folders[0]["title"] == "Enriched note"

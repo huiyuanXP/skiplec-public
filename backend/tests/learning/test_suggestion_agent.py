@@ -21,7 +21,7 @@ from app.auth.local_mode import ensure_local_user
 from app.core.config import settings
 from app.core.db import engine
 from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS
-from app.document_parsing.task_service import TaskStatus, task_manager
+from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.gateway import agent_provider, protocols
 from app.gateway.errors import AgentProviderError
 from app.learning import encyclopedia, knowledge_backend, suggestion_tasks
@@ -209,6 +209,212 @@ def agent_env(learner, monkeypatch) -> Iterator[AgentEnv]:
     monkeypatch.setattr(encyclopedia, "lookup", lambda *args, **kwargs: {})
     yield AgentEnv(learner, daemon, http, dispatched)
     _clear_user_rows(learner.clerk_user_id)
+
+
+def _note_task(
+    learner,
+    note_id: str,
+    result: dict,
+    *,
+    task_type: TaskType = TaskType.NOTE_GENERATION,
+    status: TaskStatus | None = None,
+) -> str:
+    task = task_manager.create_task(
+        task_type=task_type,
+        model=MODEL,
+        original_filename=f"Note {task_type.value} for {note_id}",
+        clerk_user_id=learner.clerk_user_id,
+        short_id=note_id,
+        result=result,
+    )
+    if status is not None:
+        task_manager.update_task_status(
+            task.id, status, error_message=None if status is TaskStatus.COMPLETED else "Stopped"
+        )
+    return task.id
+
+
+def _make_backup_the_note_default(learner) -> str:
+    model = USER_NOTE_GENERATION_MODELS[0]["id"]
+    profile_store.insert_profile(
+        learner.clerk_user_id,
+        Profile(
+            profile_id="backup-profile",
+            name="Backup",
+            provider_id="pi",
+            endpoint_id="backup",
+            model=model,
+        ),
+    )
+    profile_store.save_purpose_default(learner.clerk_user_id, "note_generation", "backup-profile")
+    return model
+
+
+def test_a_note_written_through_an_external_agent_scans_through_that_agent(agent_env: AgentEnv):
+    env = agent_env
+    _make_backup_the_note_default(env.learner)
+    _note_task(env.learner, "memory", {"note_selection": {"model": MODEL, "provider": SOURCE}})
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == SOURCE
+    assert task.result["workflow"]["model"] == MODEL
+
+
+@pytest.mark.parametrize(
+    ("task_type", "result"),
+    [
+        (
+            TaskType.NOTE_GENERATION,
+            {
+                "note_base_version": 1,
+                "regenerate": {"model": MODEL, "provider": SOURCE, "language": "中文"},
+                "note_selection": {"model": MODEL, "provider": SOURCE, "mode": "chaptered"},
+            },
+        ),
+        (
+            TaskType.NOTE_ENRICHMENT,
+            {"workflow": {"task_folder": "memory", "model": MODEL, "provider": SOURCE}},
+        ),
+    ],
+    ids=["stepwise_regenerate", "note_enrichment"],
+)
+def test_the_newest_writer_task_sets_the_scan_source(
+    agent_env: AgentEnv, task_type: TaskType, result: dict
+):
+    env = agent_env
+    backup_model = _make_backup_the_note_default(env.learner)
+    _note_task(
+        env.learner,
+        "memory",
+        {"note_selection": {"model": backup_model, "provider": "backup"}},
+    )
+    _note_task(env.learner, "memory", result, task_type=task_type)
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == SOURCE
+    assert task.result["workflow"]["model"] == MODEL
+
+
+@pytest.mark.parametrize("status", [TaskStatus.FAILED, TaskStatus.CANCELLED])
+def test_a_stopped_newer_writer_task_keeps_the_earlier_source(agent_env: AgentEnv, status: TaskStatus):
+    env = agent_env
+    backup_model = _make_backup_the_note_default(env.learner)
+    _note_task(
+        env.learner,
+        "memory",
+        {"note_selection": {"model": MODEL, "provider": SOURCE}},
+        status=TaskStatus.COMPLETED,
+    )
+    _note_task(
+        env.learner,
+        "memory",
+        {"note_selection": {"model": backup_model, "provider": "backup"}},
+        status=status,
+    )
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == SOURCE
+    assert task.result["workflow"]["model"] == MODEL
+
+
+def test_a_source_only_regeneration_keeps_the_earlier_writer_source(agent_env: AgentEnv):
+    env = agent_env
+    _make_backup_the_note_default(env.learner)
+    _note_task(
+        env.learner,
+        "memory",
+        {"note_selection": {"model": MODEL, "provider": SOURCE}},
+        status=TaskStatus.COMPLETED,
+    )
+    _note_task(
+        env.learner,
+        "memory",
+        {"note_base_version": 1, "regenerate": {"model": MODEL, "provider": "backup", "language": "中文"}},
+    )
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == SOURCE
+    assert task.result["workflow"]["model"] == MODEL
+
+
+def test_a_saved_knowledge_suggestion_default_wins_over_the_note_source(agent_env: AgentEnv):
+    env = agent_env
+    backup_model = _make_backup_the_note_default(env.learner)
+    profile_store.save_purpose_default(
+        env.learner.clerk_user_id, "knowledge_suggestion", "backup-profile"
+    )
+    _note_task(env.learner, "memory", {"note_selection": {"model": MODEL, "provider": SOURCE}})
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == "backup"
+    assert task.result["workflow"]["model"] == backup_model
+
+
+def test_a_note_without_generation_history_scans_with_the_note_generation_default(agent_env: AgentEnv):
+    env = agent_env
+    backup_model = _make_backup_the_note_default(env.learner)
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == "backup"
+    assert task.result["workflow"]["model"] == backup_model
+
+
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_an_agent_outline_note_scans_with_the_endpoint_that_wrote_its_chapters(agent_env: AgentEnv, reviewed: bool):
+    env = agent_env
+    backup_model = _make_backup_the_note_default(env.learner)
+    chapters = (
+        {"outline_review": {"provider": SOURCE, "chapter_model": backup_model, "chapter_provider": "backup"}}
+        if reviewed
+        else {"chapter_selection": {"model": backup_model, "provider": "backup"}}
+    )
+    _note_task(env.learner, "memory", {"note_selection": {"model": MODEL, "provider": SOURCE}, **chapters})
+
+    saved = note_store.save_note(
+        env.learner.username, "memory", NOTE, source="generate", file_name="note.md"
+    )
+
+    assert saved.version == 1
+    assert len(env.dispatched) == 1
+    task = task_manager.get_task(env.dispatched[0])
+    assert task is not None and task.result["workflow"]["provider"] == "backup"
+    assert task.result["workflow"]["model"] == backup_model
 
 
 def test_a_generated_note_scan_dispatches_to_the_external_agent(agent_env: AgentEnv):

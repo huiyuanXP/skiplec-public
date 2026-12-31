@@ -5,6 +5,7 @@ import type {
   ChatSourceScope,
   FailedImage,
   GenerationModelSelection,
+  NoteGenerationMode,
   OutlineDoc,
   OutlineFallback,
   ScreenshotFailure,
@@ -67,6 +68,10 @@ export interface ChatSessionSummary {
   readonly title: string
   /** Chat model selected in this conversation, restored when it is reopened. */
   readonly model?: string | null
+  /** Source of the selected model; empty when the source is unknown. */
+  readonly provider?: string | null
+  /** Thinking effort of the selected model; empty for the model default. */
+  readonly thinking?: string | null
   readonly messageCount: number
   readonly createdAt: number
   readonly updatedAt: number
@@ -111,7 +116,27 @@ export interface NoteFile {
   selectedSources?: NoteFileSource[]
 }
 
-export interface NoteCreationOptions {
+/** Agent-only generation shape: one writer for the whole note or an outline plus API chapters. */
+export interface NoteGenerationShape {
+  mode?: NoteGenerationMode
+  chapterModel?: string
+  chapterProvider?: string
+}
+
+export interface NoteStreamSelection extends GenerationModelSelection, NoteGenerationShape {}
+
+/** A reviewed outline submitted to the paused generation, optionally with a new model choice. */
+export interface OutlineReviewResume {
+  taskId: string
+  outline: OutlineDoc
+  originalOutline?: OutlineDoc
+  draft?: OutlineDoc
+  fallback?: OutlineFallback | null
+  revision?: number
+  selection?: GenerationModelSelection
+}
+
+export interface NoteCreationOptions extends NoteGenerationShape {
   files: NoteFile[]
   language: string
   /** What the note is about; sent with the parsing uploads and stored with the note. */
@@ -127,10 +152,10 @@ export interface NoteCreationOptions {
 // Stage status for multi-step note generation
 export type StageStatus = 'pending' | 'uploading' | 'processing' | 'completed' | 'error'
 
-/** Upload status for a single file within a multi-file upload */
+/** Upload status for a single file of a source upload */
 export type FileUploadStatus = 'pending' | 'uploading' | 'completed' | 'error' | 'skipped'
 
-/** Per-file upload state for multi-file slides upload */
+/** Per-file upload state; every source stage keeps one for its files */
 export interface FileUploadState {
   fileName: string
   status: FileUploadStatus
@@ -154,7 +179,7 @@ export interface GeneratingStage {
   charCount?: number
   /** Current processing step from backend (e.g. 'extracting_frames', 'transcribing_and_analyzing') */
   currentStep?: string
-  /** Per-file upload states for multi-file slides — present when uploading multiple PDFs */
+  /** Per-file upload states of this source stage */
   fileUploads?: FileUploadState[]
 }
 
@@ -217,11 +242,6 @@ export interface GeneratingNote {
     retryErrorCode?: string
     error?: string
   }
-  /**
-   * Original File objects for multi-file slides upload retry.
-   * Ephemeral — not persisted to localStorage. Undefined after page refresh.
-   */
-  slidesFiles?: File[]
   /** Images that failed during parsing — present when status is 'partial_failure' */
   failedImages?: FailedImage[]
   /** Task ID of the parsing stage that produced failed images (for retry endpoint) */
@@ -234,5 +254,5 @@ export interface GeneratingNote {
     provider: string
     /** Note generation model — separate from parsing model used for slides/recording */
     noteModel?: string
-  }
+  } & NoteGenerationShape
 }

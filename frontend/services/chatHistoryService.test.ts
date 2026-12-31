@@ -103,6 +103,7 @@ describe('chatHistoryService', () => {
           turnId: 't',
           model: 'gpt-5',
           provider: 'local',
+          thinking: 'high',
           userMessage: question,
           resourceScope: scope,
           customInstruction: 'Brief',
@@ -116,6 +117,7 @@ describe('chatHistoryService', () => {
           turn_id: 't',
           model: 'gpt-5',
           provider: 'local',
+          thinking: 'high',
           resource_scope: scope,
           custom_instruction: 'Brief',
           user_message: {
@@ -168,7 +170,9 @@ describe('chatHistoryService', () => {
   describe('reading', () => {
     it('lists the conversations of a note as summaries', async () => {
       const service = await loadService()
-      api.listConversations.mockResolvedValue([{ ...SERVER_CONVERSATION, message_count: 4 }])
+      api.listConversations.mockResolvedValue([
+        { ...SERVER_CONVERSATION, provider: 'lab', thinking: 'high', message_count: 4 },
+      ])
 
       const sessions = await service.getSessionsForNote('note-1')
 
@@ -179,6 +183,8 @@ describe('chatHistoryService', () => {
           noteId: 'note-1',
           title: 'Entropy',
           model: 'gpt-5',
+          provider: 'lab',
+          thinking: 'high',
           messageCount: 4,
           createdAt: Date.parse('2026-12-10T08:00:00Z'),
           updatedAt: Date.parse('2026-12-10T09:00:00Z'),
@@ -204,6 +210,8 @@ describe('chatHistoryService', () => {
       const service = await loadService()
       api.getConversation.mockResolvedValue({
         ...SERVER_CONVERSATION,
+        provider: 'lab',
+        thinking: 'high',
         messages: [
           { id: 'm1', role: 'user', content: 'q', timestamp: '2026-12-10T08:00:00+00:00', quoted_text: 'H(X)' },
           {
@@ -225,6 +233,8 @@ describe('chatHistoryService', () => {
       const session = await service.getSession('c1')
 
       expect(session?.model).toBe('gpt-5')
+      expect(session?.provider).toBe('lab')
+      expect(session?.thinking).toBe('high')
       expect(session?.messages[0]).toMatchObject({ id: 'm1', quotedText: 'H(X)' })
       expect(session?.messages[0].timestamp).toEqual(new Date('2026-12-10T08:00:00Z'))
       expect(session?.messages[1]).toMatchObject({
@@ -612,11 +622,21 @@ describe('chatHistoryService', () => {
       const service = await loadService()
 
       await service.renameSession('c1', 'Better')
+      await service.setSessionModel('c1', 'gpt-5', 'lab', 'high')
       await service.setSessionModel('c1', 'gpt-5')
       await service.deleteSession('c1')
 
       expect(api.updateConversation).toHaveBeenNthCalledWith(1, 'c1', { title: 'Better' })
-      expect(api.updateConversation).toHaveBeenNthCalledWith(2, 'c1', { model: 'gpt-5' })
+      expect(api.updateConversation).toHaveBeenNthCalledWith(2, 'c1', {
+        model: 'gpt-5',
+        provider: 'lab',
+        thinking: 'high',
+      })
+      expect(api.updateConversation).toHaveBeenNthCalledWith(3, 'c1', {
+        model: 'gpt-5',
+        provider: '',
+        thinking: '',
+      })
       expect(api.deleteConversation).toHaveBeenCalledWith('c1')
     })
 

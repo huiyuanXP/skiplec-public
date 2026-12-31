@@ -37,6 +37,7 @@ RETRY = f"{PARSER}/generate-note-stream/notes/dispatch/outline-review/retry"
 STEPS = f"{PARSER}/generate-note-stream/notes/dispatch/regenerate"
 STALE = {"provider": "old", "model": "removed"}
 NEW = {"provider": "new", "model": "chosen"}
+EXPECTED_SELECTION = {**NEW, "mode": "chaptered"}
 
 
 @pytest.fixture
@@ -310,7 +311,7 @@ def test_review_reselection_survives_refresh(generation, monkeypatch, external, 
     if retry:
         task = task_manager.get_task(task_id)
         assert task.status == TaskStatus.AWAITING_OUTLINE_REVIEW, accepted.text
-        assert task.result["note_selection"] == NEW
+        assert task.result["note_selection"] == EXPECTED_SELECTION
         assert task.model == planner.call_args.args[1] == ("agent-model" if external else "chosen")
         assert planner.call_args.kwargs["provider"] == ("agent:codex" if external else "new")
         if external:
@@ -321,7 +322,7 @@ def test_review_reselection_survives_refresh(generation, monkeypatch, external, 
         assert accepted.status_code == 200, accepted.text
     task = task_manager.get_task(task_id)
     assert task.status == TaskStatus.COMPLETED, accepted.text
-    assert task.result["note_selection"] == NEW
+    assert task.result["note_selection"] == EXPECTED_SELECTION
     assert task.model == writer.call_args.args[1] == "chosen"
     assert writer.call_args.kwargs["provider"] == "new"
 
@@ -361,6 +362,26 @@ def test_step_overrides_apply_to_parsing_models_only(generation):
     assert response.status_code == 422
     assert "chapter:1" in response.json()["detail"]
     assert not task_manager.get_all_tasks(uid)
+
+
+def test_outline_regeneration_rejects_an_external_agent_before_any_model_call(generation, monkeypatch):
+    client, uid, _, _ = generation
+    before = task_manager.get_all_tasks(uid)
+    model_calls = Mock(side_effect=AssertionError("Unexpected model call"))
+    monkeypatch.setattr("app.gateway.protocols.new_client", model_calls)
+    monkeypatch.setattr("app.kernel.recipe_runner.run_agent_stream", model_calls)
+    monkeypatch.setattr("app.kernel.recipe_runner.complete", model_calls)
+    response = client.post(
+        STEPS,
+        data={"plan": _plan(client, "outline"), "provider": "agent:codex", "model": "agent-model"},
+    )
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["error"]["code"] == "capability_unsupported"
+    assert "tool loop" in body["detail"]
+    assert task_manager.get_all_tasks(uid) == before
+    model_calls.assert_not_called()
 
 
 @pytest.mark.parametrize("route", ["slides", "recording", "slides-and-recording"])
@@ -473,7 +494,7 @@ def test_invalid_saved_endpoint_blocks_dispatch_until_restored(
 def test_restored_during_dispatch_uses_the_saved_endpoint(
     created_test_user, store_endpoint, monkeypatch, self_hosted_edition
 ):
-    from app.llm import model_defaults_service
+    from app.llm import model_catalog
 
     uid = f"clerk_{created_test_user}"
     store_endpoint(uid, "other", is_active=True, model_ids=["chosen"])
@@ -486,7 +507,7 @@ def test_restored_during_dispatch_uses_the_saved_endpoint(
         endpoints.set_endpoint_enabled(user_id, "saved", True)
         return snapshot
 
-    monkeypatch.setattr(model_defaults_service, "allowed_endpoints", read_then_restore)
+    monkeypatch.setattr(model_catalog, "allowed_endpoints", read_then_restore)
     resolved = resolve_model_default(uid, created_test_user, "cheatsheet", role="admin")
     assert (resolved.endpoint_id, resolved.source) == ("saved", "saved")
     assert resolved.profile.endpoint_id == "saved"

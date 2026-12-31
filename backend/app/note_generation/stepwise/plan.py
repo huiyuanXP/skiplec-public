@@ -89,6 +89,7 @@ class RegenerateStep(BaseModel):
     can_keep: bool
     can_regenerate: bool
     model: str | None = None
+    provider: str | None = None
     model_purpose: str | None = None
     chapter_id: int | None = None
     stale: bool = False
@@ -475,6 +476,7 @@ def load_regeneration_context(
                 can_keep=has_slides_artifact,
                 can_regenerate=slides_can_regenerate,
                 model=slides_model,
+                provider=_task_provider(slides_task) or None,
                 model_purpose="slide_parsing",
                 stale=("slides.page_analysis", "all_pages") in stale,
             )
@@ -503,6 +505,7 @@ def load_regeneration_context(
                 can_keep=frames_artifact,
                 can_regenerate=screenshots_can_regenerate,
                 model=recording_model,
+                provider=_task_provider(recording_task) or None,
                 model_purpose="lecture_parsing",
                 stale=("recording.page_analysis", "all_pages") in stale,
             )

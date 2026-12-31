@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from app.document_parsing.source_files import SubtitleEncodingError, decode_subtitle
 from app.document_parsing.task_service import task_manager
 from app.kernel import operations as ops
 from app.kernel.artifacts import workspace_for_path
@@ -93,7 +94,7 @@ def _resolve_material(request: ReadSource, caller: ops.OperationCaller) -> Mater
 @ops.operation(
     "source.read",
     description=(
-        "Get source metadata, a download path and inline text for UTF-8 subtitles up to 2 MiB. "
+        "Get source metadata, a download path and inline text for subtitles up to 2 MiB. "
         "Use the returned workspace with artifact.list and artifact.get to read parsed slides "
         "(slides.page_analysis) and recordings (recording.transcript)."
     ),
@@ -116,13 +117,13 @@ def read_source(request: ReadSource, call: ops.OperationCall) -> SourceContent:
     size = info["size"]
     content = None
     if material.role == "subtitle" and size <= MAX_SUBTITLE_BYTES:
+        raw = UniversalFileHandler.read_bytes(path, strict=True)
+        if raw is None:
+            raise ops.not_found("Material not found")
         try:
-            content = UniversalFileHandler.read_current_file(path)
-        except UnicodeDecodeError:
+            content = decode_subtitle(raw)
+        except SubtitleEncodingError:
             content = None
-        else:
-            if content is None:
-                raise ops.not_found("Material not found")
     task_id = quote(request.task_id, safe="")
     filename = quote(material.relative_path, safe="")
     return SourceContent(

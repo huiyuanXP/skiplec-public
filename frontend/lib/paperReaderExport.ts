@@ -2,7 +2,7 @@ import JSZip from 'jszip'
 import katex from 'katex'
 import katexLicense from 'katex/LICENSE?raw'
 import katexCss from 'katex/dist/katex.min.css?raw'
-import { marked } from 'marked'
+import { marked, type Token } from 'marked'
 import fontStacksCss from '../styles/fontStacks.css?raw'
 import type { MineruLayoutBlock } from '../services/api/types'
 import type { PdfFigurePageSize } from './pdfFigureCropper'
@@ -15,6 +15,7 @@ import {
 } from './paperReaderTableTranslations'
 import { sanitizeRichHtml } from '../utils/markdownConverter'
 import { normalizeMineruLatexSource, prepareMineruMathContent, prepareMineruTranslationContent } from './mineruMath'
+import { preservesBlockHtml, splitPaperHtmlTags } from './mineruSourceBlocks'
 import { blockLanguage, contentLanguage, type ContentLanguage } from './contentLanguage'
 
 export type PaperReaderExportLanguageMode = 'source' | 'translation' | 'both'
@@ -181,7 +182,21 @@ function markdownToExportHtml(markdown: string): string {
       return token
     },
   )
-  let html = sanitizeRichHtml(marked.parse(protectedMarkdown, { async: false }) as string)
+  let html = sanitizeRichHtml(
+    marked.parse(protectedMarkdown, {
+      async: false,
+      walkTokens(token) {
+        if (token.type !== 'html') return
+        const htmlToken = token as Token & { text: string; raw: string; block?: boolean }
+        if (htmlToken.block && preservesBlockHtml(htmlToken.text)) return
+        const value = splitPaperHtmlTags(htmlToken.text)
+          .map((segment) => (segment.raw ? segment.value : escapeHtml(segment.value)))
+          .join('')
+        htmlToken.text = value
+        htmlToken.raw = value
+      },
+    }) as string,
+  )
   for (const formula of formulas) {
     let replacement: string
     try {

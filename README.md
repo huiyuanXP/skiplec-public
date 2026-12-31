@@ -68,7 +68,7 @@ Click **Save**, select a vision model from the list or add its ID manually, then
 ## Create your first note
 
 1. Open **Notes** and click **New Note**.
-2. Click **Upload presentation file** and choose a short PDF slide deck.
+2. Click **Upload slides (PDF)** and choose a short PDF slide deck.
 3. Use your vision model for both **Parsing Model for Slides** and **Note Generation Model**. Check **Review the outline before generating** and **I understand that the configured services may process my materials**, then click **Generate Note**.
 4. When the outline appears, review the chapters and click **Start generating**. You can reload or leave the page while Skiplec writes the chapters; the note shows its progress when you come back.
 5. Open a citation to check a slide, then add a sentence to the note. Edits save automatically.

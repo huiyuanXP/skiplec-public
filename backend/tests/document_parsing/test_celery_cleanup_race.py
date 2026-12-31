@@ -122,7 +122,7 @@ def test_the_work_dir_is_released_before_the_note_task_can_download_into_it(tmp_
     assert present_at_trigger == [False]
 
 
-def test_upload_skips_transcription_chunks_and_staged_media(tmp_path):
+def test_upload_skips_the_note_transcription_chunks_and_staged_media(tmp_path):
     from app.document_parsing import celery_tasks
 
     work_dir = tmp_path / "task"
@@ -131,14 +131,16 @@ def test_upload_skips_transcription_chunks_and_staged_media(tmp_path):
     chunk.write_text("{}", encoding="utf-8")
     transcript = work_dir / "transcription.vtt"
     transcript.write_text("WEBVTT\n", encoding="utf-8")
-    published = ["slides_img/page_001.png", "frames/frame_00_00.jpg", "My lecture.mp3"]
+    published = ["slides_img/page_001.png", "frames/frame_00_00.jpg", "My lecture.mp3", "slides_img/page.md"]
+    # The note was renamed on the server; the copy from before the rename is still on this machine.
+    renamed_away = ["note.md", "note.html"]
     interrupted = [
         ".skiplec-slides-old/page_001.png",
         "nested/.skiplec-frames-old/tmp_0001.jpg",
         ".skiplec-old.mp3",
         "nested/.skiplec-old.log",
     ]
-    for name in published + interrupted:
+    for name in published + renamed_away + interrupted:
         path = work_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"media")

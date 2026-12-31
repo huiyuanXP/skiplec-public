@@ -1,18 +1,22 @@
 /**
- * Multi-file upload orchestrator for slides uploads.
+ * Multi-file upload orchestrator for slides and recording uploads.
  *
- * Handles parallel uploads with per-file progress, failure recovery (retry / skip),
- * and S3 cleanup for skipped/cancelled files.
+ * A card owns one UploadBatch per parse stage. The batch keeps a single
+ * per-file state array; first upload, retry and skip all update that array
+ * through one path so files never overwrite each other's progress.
  *
  * Design:
  * - Each file uploads independently with its own progress 0-100.
- * - On any failure, all states are surfaced to the caller via onStateChange.
- * - The caller pauses the flow and shows Retry / Skip / Force Continue UI.
- * - skipFile() cleans up partial S3 objects before marking a file skipped.
- * - uploadSlidesFiles() resolves only once all files are either completed or skipped.
+ * - A failed file becomes 'error'; run() waits until the user retries or
+ *   skips every file, then resolves with the settled states.
+ * - Skipping an errored file cleans up its S3 object (when one was already
+ *   uploaded before confirmation failed) and marks it 'skipped'.
+ * - Aborting deletionSignal rejects run() with Error('cancelled') and stops
+ *   further state updates; aborting cardSignal rejects only when failed files
+ *   remain and no transfer is running.
  */
 
-import { FileUploadState, FileUploadStatus } from '../../types'
+import { FileUploadState } from '../../types'
 import { uploadFilePresigned } from '../../services/api/presignedUpload'
 import { apiService } from '../../services/api'
 
@@ -21,228 +25,235 @@ export interface MultiFileUploadResult {
   successKeys: string[]
   /** Corresponding original filenames */
   successFilenames: string[]
-  /** Names of files that were skipped */
-  skippedFiles: string[]
 }
 
-type StateChangeCallback = (states: FileUploadState[]) => void
-
-// Module-level map: generatingId → resolver for paused multi-file upload flows
-const uploadWaiters = new Map<string, (settled: FileUploadState[]) => void>()
-
-/**
- * Create a Promise that the flow awaits when files have errors.
- * The UI calls resolveFileSettlement() to unblock the flow once all files are settled.
- */
-export function waitForFileSettlement(generatingId: string): Promise<FileUploadState[]> {
-  return new Promise((resolve) => {
-    uploadWaiters.set(generatingId, resolve)
-  })
+export interface UploadBatchOptions {
+  files: File[]
+  taskFolder: string
+  onChange: (states: FileUploadState[]) => void
+  /** Aborts the transfers: the card was deleted. */
+  deletionSignal?: AbortSignal
+  /** Aborted when nobody can press Retry any more: the page is gone. Running transfers still finish. */
+  cardSignal?: AbortSignal
 }
 
-/**
- * Called by useNoteGeneration when the user has settled all errored files
- * (via retry, skip, or force continue). Unblocks the paused upload flow.
- */
-export function resolveFileSettlement(generatingId: string, settledStates: FileUploadState[]): void {
-  const resolver = uploadWaiters.get(generatingId)
-  if (resolver) {
-    resolver(settledStates)
-    uploadWaiters.delete(generatingId)
-  }
-}
+export type UploadStage = 'slides' | 'recording'
 
-/** Check if all file uploads are settled (no pending or error states remaining) */
-export function areAllFilesSettled(states: FileUploadState[]): boolean {
-  return states.every((s) => s.status === 'completed' || s.status === 'skipped')
-}
+export class UploadBatch {
+  private readonly files: File[]
+  private readonly taskFolder: string
+  private readonly onChange: (states: FileUploadState[]) => void
+  private readonly deletionSignal?: AbortSignal
+  private readonly cardSignal?: AbortSignal
+  private states: FileUploadState[]
+  private runPromise?: Promise<FileUploadState[]>
+  private resolveRun?: (states: FileUploadState[]) => void
+  private rejectRun?: (error: Error) => void
+  private finished = false
+  private onDeletionAbort?: () => void
+  private onCardAbort?: () => void
 
-/**
- * Upload multiple slides files in parallel.
- *
- * Pauses after the first pass if any file failed — the caller is expected to
- * surface Retry / Skip / Force Continue UI and call the returned action functions
- * until all files are settled (completed | skipped).
- *
- * Returns the final FileUploadState[] after all parallel uploads complete.
- * Callers should check for 'error' states and call waitForFileSettlement() if needed.
- */
-export async function uploadSlidesFiles(
-  files: File[],
-  taskFolder: string,
-  onStateChange: StateChangeCallback,
-  signal?: AbortSignal,
-): Promise<FileUploadState[]> {
-  // Initialise all files as pending
-  let states: FileUploadState[] = files.map((f) => ({
-    fileName: f.name,
-    status: 'pending' as FileUploadStatus,
-    progress: 0,
-  }))
-
-  function emit(nextStates: FileUploadState[]): void {
-    states = nextStates
-    onStateChange(nextStates)
+  constructor(options: UploadBatchOptions) {
+    this.files = options.files
+    this.taskFolder = options.taskFolder
+    this.onChange = options.onChange
+    this.deletionSignal = options.deletionSignal
+    this.cardSignal = options.cardSignal
+    this.states = options.files.map((file) => ({
+      fileName: file.name,
+      status: 'pending',
+      progress: 0,
+    }))
   }
 
-  // Mark all as uploading
-  emit(states.map((s) => ({ ...s, status: 'uploading' as FileUploadStatus })))
+  /** Uploads every file; resolves once each one is completed or skipped, rejects with Error('cancelled'). */
+  run(): Promise<FileUploadState[]> {
+    if (this.runPromise) return this.runPromise
+    this.runPromise = new Promise<FileUploadState[]>((resolve, reject) => {
+      this.resolveRun = resolve
+      this.rejectRun = reject
+    })
 
-  // Upload all files in parallel — individual failures are caught per-file
-  await Promise.all(
-    files.map(async (file, i) => {
-      try {
-        const result = await uploadFilePresigned(
-          file,
-          taskFolder,
-          (progress) => {
-            emit(states.map((s, idx) => (idx === i ? { ...s, progress: progress.percent } : s)))
-          },
-          signal,
-        )
-        emit(
-          states.map((s, idx) =>
-            idx === i ? { ...s, status: 'completed' as FileUploadStatus, progress: 100, s3Key: result.s3Key } : s,
-          ),
-        )
-      } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : 'Upload failed'
-        emit(
-          states.map((s, idx) =>
-            idx === i ? { ...s, status: 'error' as FileUploadStatus, errorMessage } : s,
-          ),
-        )
+    if (this.deletionSignal) {
+      if (this.deletionSignal.aborted) {
+        this.finishReject()
+        return this.runPromise
       }
-    }),
-  )
+      this.onDeletionAbort = () => this.finishReject()
+      this.deletionSignal.addEventListener('abort', this.onDeletionAbort, { once: true })
+    }
 
-  return states
-}
+    if (this.cardSignal) {
+      this.onCardAbort = () => this.checkCardCancellation()
+      this.cardSignal.addEventListener('abort', this.onCardAbort, { once: true })
+    }
 
-/**
- * Retry a single failed file upload and update the states array.
- *
- * Returns the updated states after the retry attempt.
- */
-export async function retryFileUpload(
-  file: File,
-  fileIndex: number,
-  taskFolder: string,
-  currentStates: FileUploadState[],
-  onStateChange: StateChangeCallback,
-  signal?: AbortSignal,
-): Promise<FileUploadState[]> {
-  let states = currentStates.map((s, i) =>
-    i === fileIndex ? { ...s, status: 'uploading' as FileUploadStatus, progress: 0, errorMessage: undefined } : s,
-  )
-  onStateChange(states)
+    for (let index = 0; index < this.files.length; index += 1) {
+      void this.startUpload(index)
+    }
+    if (this.files.length === 0) this.checkSettlement()
+    else if (this.cardSignal?.aborted) this.checkCardCancellation()
 
-  try {
-    const result = await uploadFilePresigned(
-      file,
-      taskFolder,
-      (progress) => {
-        states = states.map((s, i) => (i === fileIndex ? { ...s, progress: progress.percent } : s))
-        onStateChange(states)
-      },
-      signal,
-    )
-    states = states.map((s, i) =>
-      i === fileIndex ? { ...s, status: 'completed' as FileUploadStatus, progress: 100, s3Key: result.s3Key } : s,
-    )
-  } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : 'Upload failed'
-    states = states.map((s, i) =>
-      i === fileIndex ? { ...s, status: 'error' as FileUploadStatus, errorMessage } : s,
-    )
+    return this.runPromise
   }
 
-  onStateChange(states)
-  return states
-}
+  /** Retries one failed file. Only acts on an 'error' state, so repeated clicks start one transfer. */
+  async retry(index: number): Promise<void> {
+    if (this.finished) return
+    if (this.states[index]?.status !== 'error') return
+    await this.startUpload(index)
+  }
 
-/**
- * Skip a file — cleans up any partial S3 object then marks it skipped.
- *
- * Returns the updated states after marking the file as skipped.
- */
-export async function skipFileUpload(
-  fileIndex: number,
-  currentStates: FileUploadState[],
-  onStateChange: StateChangeCallback,
-): Promise<FileUploadState[]> {
-  const target = currentStates[fileIndex]
+  /** Skips one failed file after best-effort cleanup of its uploaded S3 object. */
+  async skip(index: number): Promise<void> {
+    if (this.finished) return
+    const target = this.states[index]
+    if (!target || target.status !== 'error') return
 
-  // Clean up partial S3 object if the upload was in progress or partially confirmed
-  if (target.s3Key) {
+    if (target.s3Key) {
+      try {
+        await apiService.deletePresignedKey(target.s3Key)
+      } catch {
+        // Best-effort cleanup: skipping continues even if deletion fails.
+      }
+    }
+
+    if (this.finished) return
+    if (this.states[index]?.status !== 'error') return
+    this.update(index, { status: 'skipped', errorMessage: undefined, s3Key: undefined })
+  }
+
+  /** Skips every file currently in 'error' state. */
+  async skipFailed(): Promise<void> {
+    const failedIndexes: number[] = []
+    this.states.forEach((state, index) => {
+      if (state.status === 'error') failedIndexes.push(index)
+    })
+    await Promise.all(failedIndexes.map((index) => this.skip(index)))
+  }
+
+  private async startUpload(index: number): Promise<void> {
+    this.update(index, { status: 'uploading', progress: 0, errorMessage: undefined })
     try {
-      await apiService.deletePresignedKey(target.s3Key)
-    } catch {
-      // Best-effort cleanup — do not block skipping on cleanup failure
+      const result = await uploadFilePresigned(
+        this.files[index],
+        this.taskFolder,
+        (progress) => this.update(index, { progress: progress.percent }),
+        this.deletionSignal,
+        (s3Key) => this.update(index, { s3Key }),
+      )
+      this.update(index, {
+        status: 'completed',
+        progress: 100,
+        s3Key: result.s3Key,
+        errorMessage: undefined,
+      })
+    } catch (err) {
+      this.update(index, {
+        status: 'error',
+        errorMessage: err instanceof Error ? err.message : 'Upload failed',
+      })
     }
   }
 
-  const states = currentStates.map((s, i) =>
-    i === fileIndex
-      ? { ...s, status: 'skipped' as FileUploadStatus, errorMessage: undefined, s3Key: undefined }
-      : s,
-  )
-  onStateChange(states)
-  return states
+  /** The single path for state changes: rebuild from the latest states, notify, then check settlement. */
+  private update(index: number, patch: Partial<FileUploadState>): void {
+    if (this.finished) return
+    this.states = this.states.map((state, i) => (i === index ? { ...state, ...patch } : state))
+    this.onChange(this.states)
+    this.checkSettlement()
+  }
+
+  private checkSettlement(): void {
+    if (this.finished) return
+    const allSettled = this.states.every(
+      (state) => state.status === 'completed' || state.status === 'skipped',
+    )
+    if (allSettled) {
+      this.finishResolve()
+      return
+    }
+    this.checkCardCancellation()
+  }
+
+  private checkCardCancellation(): void {
+    if (this.finished || !this.cardSignal?.aborted) return
+    const uploading = this.states.some((state) => state.status === 'uploading')
+    const hasError = this.states.some((state) => state.status === 'error')
+    if (!uploading && hasError) this.finishReject()
+  }
+
+  private finishResolve(): void {
+    if (this.finished) return
+    this.finished = true
+    this.cleanupSignals()
+    const resolve = this.resolveRun
+    this.resolveRun = undefined
+    this.rejectRun = undefined
+    resolve?.(this.states)
+  }
+
+  private finishReject(): void {
+    if (this.finished) return
+    this.finished = true
+    this.cleanupSignals()
+    const reject = this.rejectRun
+    this.resolveRun = undefined
+    this.rejectRun = undefined
+    reject?.(new Error('cancelled'))
+  }
+
+  private cleanupSignals(): void {
+    if (this.deletionSignal && this.onDeletionAbort) {
+      this.deletionSignal.removeEventListener('abort', this.onDeletionAbort)
+      this.onDeletionAbort = undefined
+    }
+    if (this.cardSignal && this.onCardAbort) {
+      this.cardSignal.removeEventListener('abort', this.onCardAbort)
+      this.onCardAbort = undefined
+    }
+  }
 }
 
-/**
- * Force-skip all files currently in error state.
- *
- * Returns the updated states after skipping all errored files.
- */
-export async function skipAllFailedUploads(
-  currentStates: FileUploadState[],
-  onStateChange: StateChangeCallback,
+const uploadBatches = new Map<string, UploadBatch>()
+
+function uploadBatchKey(generatingId: string, stage: UploadStage): string {
+  return `${generatingId}:${stage}`
+}
+
+/** Starts a batch and registers it so the retry button can find it. */
+export function startUploadBatch(
+  generatingId: string,
+  stage: UploadStage,
+  options: UploadBatchOptions,
 ): Promise<FileUploadState[]> {
-  let states = currentStates
-
-  // Clean up in parallel, then mark all errored as skipped
-  await Promise.all(
-    currentStates.map(async (s, i) => {
-      if (s.status !== 'error') return
-      if (s.s3Key) {
-        try {
-          await apiService.deletePresignedKey(s.s3Key)
-        } catch {
-          // Best-effort — ignore cleanup failures
-        }
-      }
-      states = states.map((st, idx) =>
-        idx === i ? { ...st, status: 'skipped' as FileUploadStatus, errorMessage: undefined, s3Key: undefined } : st,
-      )
-    }),
-  )
-
-  onStateChange(states)
-  return states
+  const batch = new UploadBatch(options)
+  const key = uploadBatchKey(generatingId, stage)
+  uploadBatches.set(key, batch)
+  const promise = batch.run()
+  const remove = () => {
+    if (uploadBatches.get(key) === batch) uploadBatches.delete(key)
+  }
+  void promise.then(remove, remove)
+  return promise
 }
 
-/**
- * Build a MultiFileUploadResult from settled states.
- */
+/** Each card has one batch per parse stage, so the retry button attaches to its own state. */
+export function findUploadBatch(generatingId: string, stage: UploadStage): UploadBatch | undefined {
+  return uploadBatches.get(uploadBatchKey(generatingId, stage))
+}
+
+/** Build a MultiFileUploadResult from settled states. */
 export function buildMultiUploadResult(states: FileUploadState[]): MultiFileUploadResult {
-  return _buildResult(states)
-}
-
-function _buildResult(states: FileUploadState[]): MultiFileUploadResult {
   const successKeys: string[] = []
   const successFilenames: string[] = []
-  const skippedFiles: string[] = []
 
-  for (const s of states) {
-    if (s.status === 'completed' && s.s3Key) {
-      successKeys.push(s.s3Key)
-      successFilenames.push(s.fileName)
-    } else if (s.status === 'skipped') {
-      skippedFiles.push(s.fileName)
+  for (const state of states) {
+    if (state.status === 'completed' && state.s3Key) {
+      successKeys.push(state.s3Key)
+      successFilenames.push(state.fileName)
     }
   }
 
-  return { successKeys, successFilenames, skippedFiles }
+  return { successKeys, successFilenames }
 }

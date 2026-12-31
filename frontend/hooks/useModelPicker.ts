@@ -1,268 +1,213 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { explainError, explainFailure } from '@/lib/providerErrors'
-import { useEndpointConfig, type EndpointConfigStatus } from '../contexts/EndpointConfigContext'
+import { useOptionalModelCatalog } from '../contexts/ModelCatalogContext'
 import { useOptionalModelDefaults } from '../contexts/ModelDefaultsContext'
-import { apiService, type ModelPurpose } from '../services/api'
 import { IS_LOCAL_AUTH_MODE } from '../contexts/AuthContext'
-import { useOptionalProfiles } from '../contexts/ProfilesContext'
+import { invalidatedDefaultNotice, retainedInvalidatedDefault } from '../lib/endpointState'
 import {
-  agentProviderId,
-  endpointIssue,
-  hasAvailableModel,
-  invalidatedDefaultNotice,
-  isAgentSource,
-  retainedInvalidatedDefault,
-} from '../lib/endpointState'
-import { captureError } from '../lib/errors'
+  explainBlock,
+  findModel,
+  findSource,
+  hasUsableModel,
+  modelBlock,
+  searchSources,
+  selectableSources,
+} from '../lib/modelCatalog'
+import { explainError } from '../lib/providerErrors'
+import type { ModelPurpose } from '../services/api'
 import { usePurposeSnapshot } from '../platform/purposeContext'
 
-type AvailableModelsResponse = Awaited<ReturnType<typeof apiService.getAvailableModels>>
-
 export type SelectorPurpose = ModelPurpose | 'slide_parsing' | 'lecture_parsing'
-
-function modelsForPurpose(
-  response: AvailableModelsResponse,
-  source: 'chat' | 'note_generation' | 'slide_parsing' | 'lecture_parsing',
-): { id: string; name: string }[] {
-  if (source === 'note_generation') return response.note_generation ?? []
-  if (source === 'slide_parsing') return response.slide_parsing ?? []
-  if (source === 'lecture_parsing') return response.lecture_parsing ?? []
-  return []
-}
-
-const AVAILABLE_MODELS_TTL_MS = 30_000
-const availableModelsCache = new Map<string, { at: number; promise: Promise<AvailableModelsResponse> }>()
-
-/**
- * One shared /config/available-models request per active endpoint and set of enabled models (30 s). Panels can mount dozens of
- * selectors at once (one per failed page); without sharing, their parallel requests exhaust browser sockets.
- */
-function loadAvailableModels(activeEndpointId: string | undefined, modelIds: string): Promise<AvailableModelsResponse> {
-  const key = `${activeEndpointId ?? ''}\n${modelIds}`
-  const cached = availableModelsCache.get(key)
-  if (cached && Date.now() - cached.at < AVAILABLE_MODELS_TTL_MS) return cached.promise
-  const promise = apiService.getAvailableModels()
-  availableModelsCache.set(key, { at: Date.now(), promise })
-  promise.catch(() => {
-    if (availableModelsCache.get(key)?.promise === promise) availableModelsCache.delete(key)
-  })
-  return promise
-}
-
-/** Clear the shared available-models cache (tests). */
-export function __resetAvailableModelsCache(): void {
-  availableModelsCache.clear()
-}
-
-export interface ModelPickerOption {
-  id: string
-  name: string
-  endpointId: string | undefined
-  endpointName: string | undefined
-  isDefault: boolean
-  isSelected: boolean
-}
 
 export interface UseModelPickerOptions {
   purpose: SelectorPurpose
   selectedModel: string
   selectedProvider?: string
-  onModelSelect: (modelId: string, provider: string) => void
-  /** Called for automatic fallback corrections; keeps a saved default untouched. */
-  onModelSelectAuto?: (modelId: string, provider: string) => void
-  /** Keep the parent-restored model and endpoint pair as-is instead of auto-reselecting a fallback. */
-  keepSelection?: boolean
-  /** Render the visual shell for width measurement without loading purpose models or auto-correcting. */
-  measureOnly?: boolean
+  selectedThinking?: string
   /** Hide the "Set as default" action where choosing a model already saves the default. */
   showSetDefault?: boolean
 }
 
-export interface ModelPicker {
-  models: readonly ModelPickerOption[]
-  endpointFor: (modelId: string) => string | undefined
-  configStatus: EndpointConfigStatus
-  loading: boolean
-  loadProblem: string | null
-  purposeModelsLoaded: boolean
-  pending: boolean
-  /** Localized label for the current selection, including loading and failure reasons. */
+export interface ModelPickerOption {
+  key: string
+  id: string
   label: string
-  /** Model name when it is known and usable; marked as user content. */
+  source: string
+  isDefault: boolean
+  isSelected: boolean
+  /** Localized reason this model cannot serve the purpose; null when it can. */
+  reason: string | null
+}
+
+export interface ModelPickerGroup {
+  source: string
+  label: string
+  isDefaultEndpoint: boolean
+  /** Endpoint models bill through the API key; external Agent models use the Provider login. */
+  billing: 'api' | 'login' | null
+  /** Localized reason the whole group is unusable, or every model shares the same reason. */
+  reason: string | null
+  /** The Agent itself is unreachable, so reading the catalog again can bring it back. */
+  retryable: boolean
+  models: ModelPickerOption[]
+}
+
+export interface ModelPicker {
+  groups: ModelPickerGroup[]
+  query: string
+  setQuery: (query: string) => void
+  status: 'loading' | 'ready' | 'failed'
+  loadProblem: string | null
+  retry: () => void
+  /** Button text: the model name, why the selection is unavailable, or "Select Model". */
+  label: string
   modelName: string | undefined
-  /** Endpoint name shown beside or in place of the model. */
-  endpointLabel: string
-  /** Endpoint name before the "No endpoint" fallback. */
-  currentEndpointName: string | undefined
+  /** Source label, empty while the source is unknown. */
+  sourceLabel: string
   panelLabel: string
   purposeLabel: string
-  /** Raw reason key the selected model cannot be used (endpoint issue or missing model); null when usable. */
+  /** Localized phrase why the selected model is unavailable; null when usable. */
   unavailable: string | null
-  /** Localized reason the selected model cannot be used, with "Choose another model." */
+  /** Full sentence naming the source, model and "Choose another model". */
   unavailableNotice: string | null
-  /** Localized notice for a saved default that no longer resolves. */
   defaultInvalidatedNotice: string | null
-  /** Localized reason the list is empty: loading, failure or no models. */
   emptyLabel: () => string
-  isSavedDefault: boolean
   canSetDefault: boolean
   saving: boolean
   saveError: string | null
   setDefault: () => Promise<boolean>
-  canRetry: boolean
-  retry: () => void
 }
 
 /**
- * Model list, default bookkeeping and automatic fallback for every model picker. Reading the selected model and
- * replacing it when it leaves the available list both live here, so callers keep one selection policy even when
- * their picker UI is closed.
+ * Model choices from the server model catalog: every source is listed, equal model ids on different
+ * sources stay separate, and an unusable selection keeps its value with a localized reason.
  */
 export function useModelPicker({
   purpose,
   selectedModel,
-  selectedProvider,
-  onModelSelect,
-  onModelSelectAuto,
-  keepSelection = false,
-  measureOnly = false,
+  selectedProvider = '',
+  selectedThinking = '',
   showSetDefault = true,
 }: UseModelPickerOptions): ModelPicker {
   const { t } = useTranslation()
+  const catalog = useOptionalModelCatalog()
   const modelDefaults = useOptionalModelDefaults()
-  const providerCatalog = useOptionalProfiles()?.providers ?? []
-  const config = useEndpointConfig()
-  const {
-    activeEndpoint,
-    endpoints,
-    chatModels,
-    configStatus,
-    isLoading: loading,
-    modelsError: error,
-    refreshEndpoints,
-  } = config
-  const endpointList = endpoints ?? []
-  const issue = endpointIssue(config, selectedProvider)
-  const chatModelList = chatModels ?? []
-  const activeEndpointId = activeEndpoint?.endpoint_id
   const purposeContribution = usePurposeSnapshot().items.find((entry) => entry.id === purpose)
-  const modelSource = purposeContribution?.modelSource ?? 'chat'
   const defaultable = purposeContribution?.defaultable ?? false
-  const usesDefaultModel = defaultable && modelSource !== 'slide_parsing' && modelSource !== 'lecture_parsing'
-  const usesChatModels = modelSource === 'chat'
-  const [purposeModels, setPurposeModels] = useState<{ id: string; name: string }[] | null>(null)
-  const [purposeError, setPurposeError] = useState<{ cause: unknown } | null>(null)
-  const [saveFailed, setSaveFailed] = useState(false)
+  const [query, setQuery] = useState('')
   const [savingLocal, setSavingLocal] = useState(false)
-  const enabledModelIds = chatModelList.map((model) => model.id).join('\n')
-  const purposeModelsLoaded = usesChatModels || purposeModels !== null
-  const defaultsUnavailable = usesDefaultModel && modelDefaults?.defaults === null
-  const defaultEntry = usesDefaultModel ? modelDefaults?.defaults?.[purpose] : undefined
-  const invalidDefault = retainedInvalidatedDefault(defaultEntry)
-  const resolvedDefault = invalidDefault ?? defaultEntry
-  const defaultSource = resolvedDefault?.endpoint_id
-  const defaultSelected = Boolean(
-    resolvedDefault?.model &&
-      selectedModel === resolvedDefault.model &&
-      (!selectedProvider || selectedProvider === defaultSource),
-  )
-  let rawModels = usesChatModels ? chatModelList : (purposeModels ?? [])
-  if (!usesChatModels && defaultEntry?.model && !rawModels.some((model) => model.id === defaultEntry.model)) {
-    const defaultModel = chatModelList.find((model) => model.id === defaultEntry.model)
-    if (defaultModel) rawModels = [...rawModels, defaultModel]
+  const [saveFailed, setSaveFailed] = useState(false)
+
+  const sources = catalog?.sources ?? []
+  const status: ModelPicker['status'] = catalog?.status ?? 'loading'
+  const loadProblem = status === 'failed'
+    ? explainError(catalog?.error || t('Failed to load models'), t)
+    : null
+  const retry = (): void => {
+    if (catalog) void catalog.refresh()
   }
-  const endpointFor = (modelId: string): string | undefined =>
-    chatModelList.find((model) => model.id === modelId)?.endpoint_id ?? activeEndpointId
-  const currentEndpoint = selectedProvider || (defaultSelected ? defaultSource : endpointFor(selectedModel))
-  const selectedAgent = isAgentSource(currentEndpoint)
-  const selectedModelData = selectedAgent ? undefined : rawModels.find((model) => model.id === selectedModel)
-  const sourceName = (source: string | undefined): string | undefined => {
-    if (!source) return undefined
-    if (!isAgentSource(source)) return endpointList.find((item) => item.endpoint_id === source)?.display_name ?? source
-    const providerId = agentProviderId(source)
-    const profileName = source === defaultSource ? resolvedDefault?.profile_name : undefined
-    return providerCatalog.find((provider) => provider.provider_id === providerId)?.label ?? profileName ?? providerId
-  }
-  const fallbackModelId = defaultEntry?.model || rawModels[0]?.id
-  const fallbackEndpointId = defaultEntry?.model
-    ? defaultEntry.endpoint_id
-    : fallbackModelId && endpointFor(fallbackModelId)
-  const onModelSelectAutoRef = useRef(onModelSelectAuto ?? onModelSelect)
-  onModelSelectAutoRef.current = onModelSelectAuto ?? onModelSelect
 
-  useEffect(() => {
-    if (measureOnly) return
-    if (usesChatModels || configStatus === 'loading' || configStatus === 'failed') {
-      setPurposeModels(null)
-      setPurposeError(null)
-      return
-    }
+  const defaultEntry = defaultable ? modelDefaults?.defaults?.[purpose] : undefined
+  const invalidatedRetained = defaultEntry ? retainedInvalidatedDefault(defaultEntry) : null
+  const invalidatedSource = defaultEntry?.invalidated?.endpoint_id
+  const invalidatedSourceLabel = invalidatedSource
+    ? findSource(sources, invalidatedSource)?.label ?? invalidatedSource
+    : undefined
+  const defaultInvalidatedNotice = invalidatedDefaultNotice(defaultEntry, t, invalidatedSourceLabel)
 
-    let cancelled = false
-    setPurposeModels(null)
-    setPurposeError(null)
-
-    void loadAvailableModels(activeEndpointId, enabledModelIds)
-      .then((response) => {
-        if (!cancelled) {
-          const list = modelsForPurpose(response, modelSource)
-          const allowedIds = new Set(enabledModelIds.split('\n'))
-          const matched = list.filter((model) => allowedIds.has(model.id))
-          setPurposeModels(matched)
-        }
-      })
-      .catch((requestError: unknown) => {
-        captureError(requestError, 'user-model-selector-purpose-load')
-        if (!cancelled) {
-          setPurposeModels([])
-          setPurposeError({ cause: requestError })
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [activeEndpointId, configStatus, enabledModelIds, measureOnly, purpose, usesChatModels, modelSource])
-
-  useEffect(() => {
-    if (keepSelection || issue || invalidDefault || selectedAgent || isAgentSource(defaultSource)) return
-    if (measureOnly || configStatus !== 'ready') return
-    if (!purposeModelsLoaded || defaultsUnavailable || defaultSelected || selectedModelData) return
-    if (fallbackModelId && fallbackEndpointId) {
-      onModelSelectAutoRef.current(fallbackModelId, fallbackEndpointId)
-    }
-  }, [
-    configStatus, defaultSelected, defaultSource, defaultsUnavailable, fallbackEndpointId, fallbackModelId,
-    invalidDefault, issue, keepSelection, measureOnly, purposeModelsLoaded, selectedAgent, selectedModel, selectedModelData,
-  ])
-
-  const isSavedDefault = Boolean(
-    defaultEntry &&
-      defaultEntry.source === 'saved' &&
-      defaultEntry.endpoint_id === currentEndpoint &&
-      defaultEntry.model === selectedModel,
+  const savedDefaultMatches = Boolean(
+    defaultEntry?.source === 'saved' &&
+      defaultEntry.endpoint_id === selectedProvider &&
+      defaultEntry.model === selectedModel &&
+      (defaultEntry.thinking ?? '') === selectedThinking,
   )
+
+  const groups = searchSources(selectableSources(sources), query).map((entry): ModelPickerGroup => {
+    const sourceReason = entry.usable
+      ? null
+      : explainBlock({ code: entry.code, reason: entry.reason }, t)
+    const models = entry.models.map((model): ModelPickerOption => {
+      const block = modelBlock(sources, purpose, entry.source, model.id)
+      return {
+        key: `${entry.source}\n${model.id}`,
+        id: model.id,
+        label: model.label,
+        source: entry.source,
+        isDefault:
+          defaultEntry?.source === 'saved' &&
+          defaultEntry.endpoint_id === entry.source &&
+          defaultEntry.model === model.id,
+        isSelected: Boolean(selectedModel && selectedProvider === entry.source && selectedModel === model.id),
+        reason: block ? explainBlock(block, t) : null,
+      }
+    })
+    const firstReason = models.length > 0 ? models[0].reason : t('No models chosen from this source yet.')
+    const sharedReason =
+      firstReason !== null && models.every((model) => model.reason === firstReason) ? firstReason : null
+    const billing: ModelPickerGroup['billing'] = IS_LOCAL_AUTH_MODE
+      ? entry.kind === 'endpoint'
+        ? 'api'
+        : 'login'
+      : null
+    return {
+      source: entry.source,
+      label: entry.label,
+      isDefaultEndpoint: entry.is_default,
+      billing,
+      reason: sourceReason ?? sharedReason,
+      retryable: entry.kind === 'agent' && !entry.usable,
+      models,
+    }
+  })
+
+  const selectionBlock =
+    status === 'ready' && selectedModel ? modelBlock(sources, purpose, selectedProvider, selectedModel) : null
+  const unavailable = selectionBlock ? explainBlock(selectionBlock, t) : null
+  const sourceLabel = selectedProvider ? findSource(sources, selectedProvider)?.label ?? '' : ''
+  const modelName =
+    unavailable || !selectedModel
+      ? undefined
+      : status === 'ready'
+        ? findModel(sources, selectedProvider, selectedModel)?.label ?? selectedModel
+        : selectedModel
+  const label = unavailable ?? modelName ?? t('Select Model')
+  const panelLabel = sourceLabel ? `${label} · ${sourceLabel}` : label
+  const noticeSource = sourceLabel || selectedProvider
+  const unavailableNotice =
+    unavailable && !invalidatedRetained
+      ? `${unavailable} · ${noticeSource ? `${noticeSource} / ` : ''}${selectedModel}. ${t('Choose another model.')}`
+      : null
+  const purposeLabel = t(purposeContribution?.labelKey ?? purpose)
+
+  const emptyLabel = (): string => {
+    if (status === 'loading') return t('Loading...')
+    if (loadProblem) return loadProblem
+    if (IS_LOCAL_AUTH_MODE && !hasUsableModel(sources)) {
+      return t('No model is set up yet. Add an API key and choose models in Settings → Models.')
+    }
+    return t('No models available')
+  }
+
   const canSetDefault = Boolean(
-    !issue &&
-      showSetDefault &&
+    showSetDefault &&
+      defaultable &&
       modelDefaults &&
-      usesDefaultModel &&
+      status === 'ready' &&
       selectedModel &&
-      selectedModelData &&
-      currentEndpoint &&
-      !isSavedDefault,
+      selectedProvider &&
+      !selectionBlock &&
+      !savedDefaultMatches,
   )
   const saving = savingLocal || modelDefaults?.savingPurpose === purpose
-  const saveError = saveFailed ? explainError(modelDefaults?.error || t('Save failed'), t) : null
+  const saveError = saveFailed ? modelDefaults?.error || t('Save failed') : null
 
   async function setDefault(): Promise<boolean> {
-    if (!modelDefaults || !usesDefaultModel || !selectedModel || !currentEndpoint) return false
+    if (!modelDefaults || !defaultable || !selectedModel || !selectedProvider) return false
     setSaveFailed(false)
     setSavingLocal(true)
     let saved = false
     try {
-      saved = await modelDefaults.saveDefault(purpose, currentEndpoint, selectedModel)
+      saved = await modelDefaults.saveDefault(purpose, selectedProvider, selectedModel, selectedThinking)
     } catch {
       saved = false
     } finally {
@@ -272,88 +217,25 @@ export function useModelPicker({
     return saved
   }
 
-  const loadProblem = error
-    ? explainError(error, t)
-    : purposeError && explainFailure('Failed to load models for this task.', purposeError.cause, t)
-  const missingChatModel = Boolean(
-    purpose === 'chat' && keepSelection && selectedModel && !selectedProvider && !selectedAgent && !selectedModelData,
-  )
-  const unavailable = issue || (missingChatModel ? 'Model unavailable' : null)
-  const modelName = unavailable
-    ? undefined
-    : selectedModelData?.name || (keepSelection || defaultSelected || selectedAgent ? selectedModel : undefined)
-  const label =
-    (unavailable && t(unavailable)) ||
-    modelName ||
-    (!selectedModel && defaultsUnavailable
-      ? (modelDefaults.loading ? t('Loading...') : t('Select Model'))
-      : loadProblem || (loading || !purposeModelsLoaded ? t('Loading...') : t('Select Model')))
-  const currentEndpointName = missingChatModel ? selectedModel : sourceName(currentEndpoint)
-  const endpointLabel = currentEndpointName ?? t('No endpoint')
-  const panelLabel = `${label} · ${endpointLabel}`
-  const purposeLabel = t(purposeContribution?.labelKey ?? purpose)
-  const unavailableNotice =
-    unavailable && !invalidDefault
-      ? `${t(unavailable)} · ${selectedProvider ? `${endpointLabel} / ` : ''}${selectedModel}. ${t('Choose another model.')}`
-      : null
-  const defaultInvalidatedNotice = invalidatedDefaultNotice(
-    defaultEntry,
-    t,
-    sourceName(defaultEntry?.invalidated?.endpoint_id),
-  )
-  const emptyLabel = (): string =>
-    loading || !purposeModelsLoaded
-      ? t('Loading...')
-      : loadProblem ||
-        t(
-          IS_LOCAL_AUTH_MODE && !hasAvailableModel(endpointList, modelDefaults?.defaults)
-            ? 'No model is set up yet. Add an API key and choose models in Settings → Models.'
-            : 'No models available',
-        )
-  const pending = Boolean(loading) || !purposeModelsLoaded
-  const canRetry = Boolean(error && !loading && refreshEndpoints)
-  const retry = (): void => {
-    if (refreshEndpoints) void refreshEndpoints()
-  }
-  const models: ModelPickerOption[] = rawModels.map((model) => {
-    const modelEndpoint = endpointFor(model.id)
-    return {
-      id: model.id,
-      name: model.name,
-      endpointId: modelEndpoint,
-      endpointName: sourceName(modelEndpoint),
-      isSelected: !unavailable && selectedModel === model.id && currentEndpoint === modelEndpoint,
-      isDefault:
-        defaultEntry?.source === 'saved' &&
-        defaultEntry.model === model.id &&
-        defaultEntry.endpoint_id === modelEndpoint,
-    }
-  })
-
   return {
-    models,
-    endpointFor,
-    configStatus,
-    loading: Boolean(loading),
+    groups,
+    query,
+    setQuery,
+    status,
     loadProblem,
-    purposeModelsLoaded,
-    pending,
+    retry,
     label,
     modelName,
-    endpointLabel,
-    currentEndpointName,
+    sourceLabel,
     panelLabel,
     purposeLabel,
     unavailable,
     unavailableNotice,
     defaultInvalidatedNotice,
     emptyLabel,
-    isSavedDefault,
     canSetDefault,
     saving,
     saveError,
     setDefault,
-    canRetry,
-    retry,
   }
 }

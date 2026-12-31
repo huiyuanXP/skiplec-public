@@ -253,27 +253,34 @@ export function ChatScopeSelector({ scope, onChange, disabled = false }: ChatSco
 
   return (
     <div ref={containerRef} className="relative min-w-0">
-      <button
-        ref={triggerRef}
-        type="button"
-        className={cn(composerToolButton, 'max-w-full')}
-        aria-label={triggerAccessibleName}
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
-        disabled={disabled}
-        onClick={() => {
-          if (isOpen) {
-            close()
-            return
-          }
-          setIsOpen(true)
-          if (!catalog && !loadingCatalog && !catalogError) void loadCatalog()
-        }}
-      >
-        <Layers aria-hidden="true" />
-        <span className="whitespace-nowrap">{triggerText}</span>
-        <ChevronDown className="text-muted-foreground" aria-hidden="true" />
-      </button>
+      <Tooltip>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={cn(composerToolButton, 'max-w-full')}
+          aria-label={triggerAccessibleName}
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
+          disabled={disabled}
+          onClick={() => {
+            if (isOpen) {
+              close()
+              return
+            }
+            setIsOpen(true)
+            if (!catalog && !loadingCatalog && !catalogError) void loadCatalog()
+          }}
+        >
+          <Layers aria-hidden="true" />
+          <span data-composer-wide="" className="whitespace-nowrap">{triggerText}</span>
+          {selected.length > 0 && (
+            <span data-composer-narrow="" className="tabular-nums">
+              {selected.length}
+            </span>
+          )}
+          <ChevronDown data-composer-wide="" className="text-muted-foreground" aria-hidden="true" />
+        </button>
+      </Tooltip>
 
       {isOpen &&
         typeof document !== 'undefined' &&

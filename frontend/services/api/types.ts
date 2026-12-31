@@ -1,6 +1,7 @@
 import type { AgentStep, AgentToolStep } from '../../../agents/core/steps.ts'
 import type { TurnItem } from '../agentTurns'
 import type { HighlightColor } from '../../lib/highlightColors'
+import type { NoteGenerationShape } from '../../types'
 
 // Chat types
 
@@ -50,6 +51,8 @@ export interface ConversationSummary {
   updated_at: string
   note_id: string | null
   model: string | null
+  provider?: string | null
+  thinking?: string | null
   message_count: number
   resource_scope?: ChatSourceScope | null
   custom_instruction?: string | null
@@ -66,6 +69,7 @@ export type StartTurnRequest = {
   turn_id: string
   model: string
   provider?: string | null
+  thinking?: string | null
   rewrite_of?: string | null
   document_scope?: ChatResourceScope | null
   resource_scope?: ChatSourceScope | null
@@ -317,6 +321,8 @@ export interface RegenerateStep {
   /** The saved output was produced from source materials that have since been replaced. */
   stale: boolean
   model: string | null
+  /** Source that parsed this step: an Endpoint id or ``agent:<provider_id>``; null when unrecorded. */
+  provider: string | null
   model_purpose: string | null
   chapter_id: number | null
 }
@@ -339,6 +345,9 @@ export interface RegenerateCatalog {
   steps: RegenerateStep[]
   unfinished: UnfinishedRegeneration | null
 }
+
+/** Generation shape of `generateNoteStream`: one model writes everything, or an outline then chapters. */
+export type NoteGenerationMode = 'single' | 'chaptered'
 
 export interface GenerationModelSelection {
   model: string
@@ -433,11 +442,8 @@ export interface FailedImage {
   page_key: string
 }
 
-/** The model and Endpoint the user selected for a note generation or regeneration task. */
-export interface TaskNoteSelection {
-  model: string
-  provider: string
-}
+/** The model, source and external Agent writing shape of a note generation or regeneration task. */
+export interface TaskNoteSelection extends GenerationModelSelection, Pick<NoteGenerationShape, 'mode'> {}
 
 export interface ScreenshotFailure {
   reason: 'incomplete' | 'unreadable' | 'failed'
@@ -464,6 +470,8 @@ export interface TaskResult {
   screenshot_failure?: ScreenshotFailure | null
   /** The selection a note stream started with, kept for unfinished-folder recovery. */
   note_selection?: TaskNoteSelection
+  /** The Endpoint model that writes the chapters when an external Agent writes the outline. */
+  chapter_selection?: GenerationModelSelection
   /** The selection and plan a stepwise regeneration started with. */
   regenerate?: TaskNoteSelection & { language?: string; plan?: unknown }
   file_path?: string
@@ -1053,6 +1061,7 @@ export interface ModelDefaultEntry {
   profile_name: string | null
   endpoint_id: string
   model: string
+  thinking: string
   source: 'saved' | 'fallback'
   invalidated: InvalidatedModelDefault | null
 }
@@ -1061,7 +1070,9 @@ export interface ModelDefaultsResponse {
   defaults: Record<string, ModelDefaultEntry>
 }
 
-export type ModelDefaultUpdateRequest = { profile_id: string | null } | { endpoint_id: string; model: string }
+export type ModelDefaultUpdateRequest =
+  | { profile_id: string | null }
+  | { endpoint_id: string; model: string; thinking?: string }
 
 export interface AgentProviderOption {
   id: string
@@ -1231,13 +1242,38 @@ export interface TaskCall {
   tokens: number | null
 }
 
-export interface AvailableModelsResponse {
-  active_endpoint_id?: string
-  endpoint_models?: { id: string; name: string; description?: string }[]
-  note_generation: { id: string; name: string }[]
-  parsing: { id: string; name: string }[]
-  slide_parsing: { id: string; name: string }[]
-  lecture_parsing: { id: string; name: string }[]
+/** Why a model cannot serve a purpose, as `GET /settings/model-catalog` reports it. */
+export interface ModelCatalogBlock {
+  code: string
+  reason: string
+}
+
+export interface ModelCatalogModel {
+  id: string
+  label: string
+  thinking_options: AgentProviderOption[]
+  /** purposes the model cannot serve; purposes it supports have no entry */
+  blocked: Record<string, ModelCatalogBlock>
+}
+
+/** One selectable origin: an Endpoint behind `pi`, or an external Agent Provider. */
+export interface ModelCatalogSource {
+  source: string
+  provider_id: string
+  endpoint_id: string
+  label: string
+  kind: 'endpoint' | 'agent'
+  /** Wire protocol of an Endpoint; empty for external Agents. */
+  driver: EndpointConfig['driver'] | ''
+  is_default: boolean
+  usable: boolean
+  code: string
+  reason: string
+  models: ModelCatalogModel[]
+}
+
+export interface ModelCatalogResponse {
+  sources: ModelCatalogSource[]
 }
 
 export interface EndpointConfig {
@@ -1311,4 +1347,9 @@ export interface UnfinishedTaskFolder {
   note_model: string
   /** Empty when the note's Endpoint was never recorded. */
   note_provider: string
+  /** Writing shape of an external Agent note: `single` or `chaptered`; empty when never recorded. */
+  note_mode: string
+  /** Endpoint model that writes the chapters of a chaptered external Agent note; empty otherwise. */
+  chapter_model: string
+  chapter_provider: string
 }

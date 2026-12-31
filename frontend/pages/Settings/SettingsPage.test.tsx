@@ -21,7 +21,6 @@ const mockSavePaperReaderTranslationSettings = vi.fn()
 const mockGetMinerUSettings = vi.fn()
 const mockSaveMinerUSettings = vi.fn()
 const mockGetTranscriptionSettings = vi.fn()
-const mockGetAvailableModels = vi.fn()
 const mockGetAgentProviders = vi.fn()
 const mockGetProfiles = vi.fn()
 const mockSetEndpointEnabled = vi.fn()
@@ -105,7 +104,6 @@ vi.mock('../../components/NotificationSystem', () => ({
 
 vi.mock('../../services/api', () => ({
   apiService: {
-    getAvailableModels: (...args: unknown[]) => mockGetAvailableModels(...args),
     getPaperReaderTranslationOptions: (...args: unknown[]) => mockGetPaperReaderTranslationSettings(...args),
     savePaperReaderTranslationOptions: (...args: unknown[]) => mockSavePaperReaderTranslationSettings(...args),
     getMinerUSettings: (...args: unknown[]) => mockGetMinerUSettings(...args),
@@ -128,12 +126,16 @@ vi.mock('../../services/api', () => ({
   },
 }))
 
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => ({ sources: [], status: 'ready', error: null, refresh: vi.fn() }),
+  useOptionalModelCatalog: () => ({ sources: [], status: 'ready', error: null, refresh: vi.fn() }),
+}))
+
 vi.mock('../../contexts/EndpointConfigContext', () => ({
   useEndpointConfig: () => ({
     endpointId: endpointConfig.endpoint_id,
     endpoints: [endpointConfig, ...extraEndpointConfigs],
     activeEndpoint: endpointConfig,
-    availableModels: liveModels,
     modelsError: null,
     setEndpoint: mockSetEndpoint,
     saveEndpoint: mockSaveEndpoint,
@@ -218,16 +220,6 @@ describe('SettingsPage', () => {
     mockLocalAuthMode = true
     mockIsAdmin = false
     mockEndpointStatus = {}
-    mockGetAvailableModels.mockResolvedValue({
-      note_generation: [],
-      parsing: [],
-      slide_parsing: [
-        { id: 'gemini-3.1-flash-lite', name: 'light Gemini' },
-        { id: 'gpt-5.3-codex-spark', name: 'light GPT' },
-        { id: 'gemini-3.8-flash-high', name: 'Pro Gemini' },
-      ],
-      lecture_parsing: [],
-    })
     endpointConfig = {
       endpoint_id: 'codexProxy',
       display_name: 'Local codexProxy',

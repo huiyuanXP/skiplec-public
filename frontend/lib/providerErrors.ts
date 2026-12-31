@@ -120,6 +120,9 @@ export const errorRules = [
   rule('Package {{packageId}} is not available for purchase'),
   rule('Redirect URL host not allowed: {{host}}', undefined, { host: identifier }),
   rule('Unsupported file type for this material; allowed: {{extensions}}', undefined, { extensions: identifier }),
+  rule('PowerPoint and Keynote files need to be exported to PDF first. Choose the exported PDF.'),
+  rule('Two slide files have the same name. Rename one of them, then upload again.'),
+  rule('The text encoding of this subtitle file could not be recognized. Save it as UTF-8, then choose it again.'),
   rule('Failed to read {{format}} file', undefined, { format: /PDF|JSON/ }),
   rule('{{format}} file exceeds the 200 MB limit', undefined, { format: /PDF|JSON/ }),
   rule('File size exceeds maximum allowed ({{limit}} GB)', undefined, { limit: /\d+/ }),
@@ -207,6 +210,9 @@ export const errorRules = [
   rule("Endpoint '{{endpoint}}' no longer exists. Choose another endpoint."),
   rule("Endpoint '{{endpoint}}' is disabled. Enable it or choose another endpoint."),
   rule("Model '{{model}}' is unavailable on endpoint '{{endpoint}}'. Choose another model."),
+  rule("Model '{{model}}' is not available on '{{label}}'. Choose another model."),
+  rule("Model '{{model}}' does not accept images. Choose a model that accepts images for this step."),
+  rule("Model '{{model}}' is not in the note-generation model list for your account. Choose a listed model for this step."),
   rule('Unsupported endpoint driver: {{driver}}', undefined, { driver: identifier }),
   rule('Model {{model}} responded', undefined, { model: /[^;\n]+?/ }),
   rule("Cannot access PDF file '{{file}}': {{reason}}", RETRY_SERVER),
@@ -464,6 +470,26 @@ export const errorRules = [
     'Model {{model}} failed: Insufficient token balance for this request',
     'Top up, then try again.',
     { model: /[^;\n]+?/ },
+  ),
+  rule(
+    'The model service has no remaining credit (HTTP {{status}}). Top up with the provider, then try again.',
+    undefined,
+    { status: /\d{3}/ },
+  ),
+  rule(
+    'The model service rejected the API key (HTTP {{status}}). Update the key in Settings → Models, then try again.',
+    undefined,
+    { status: /\d{3}/ },
+  ),
+  rule(
+    'The model service refused access (HTTP {{status}}). Check that this API key may use the selected model, then try again.',
+    undefined,
+    { status: /\d{3}/ },
+  ),
+  rule(
+    'The model service is limiting requests (HTTP {{status}}). Wait a while, then try again.',
+    undefined,
+    { status: /\d{3}/ },
   ),
   rule("Agent Provider '{{provider}}' is unavailable: Skiplec daemon does not report Agent Provider '{{missing}}'."),
   modelFailureDetail,
@@ -743,6 +769,7 @@ export const errorRules = [
   ...withStep(
     'Check your network connection, then try again.',
     'Failed to fetch', 'Load failed', 'NetworkError', 'NetworkError when attempting to fetch resource.', 'Network error',
+    'Network error during S3 upload',
   ),
   rule('Upstream returned HTTP {{status}}', RETRY_MODEL, { status: /\d+/ }),
   ...withStep(
@@ -769,6 +796,7 @@ export const errorRules = [
     'Unknown or unavailable model provider',
   ),
   rule('HTTP {{status}}', RETRY_SERVER, { status: /5\d\d/ }),
+  rule('S3 upload failed: {{status}}', RETRY_SERVER),
   ...withStep(
     RETRY_SERVER,
     'Gateway Time-out', 'Backend unreachable (504 Gateway Time-out)',
@@ -850,7 +878,7 @@ export const errorRules = [
   rule("Agent Provider '{{provider}}' had actions denied: {{reason}}", 'Choose another model or retry.'),
   rule("Agent Provider '{{provider}}' does not support this request: {{reason}}", CHANGE_MODEL),
   rule("Agent Provider '{{provider}}' run was cancelled."),
-  rule("{{provider}} runs one-shot tasks in Skiplec, and this step needs Skiplec's tool loop. Choose a Pi model for this step."),
+  rule("{{provider}} is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step."),
   rule("{{provider}} runs one-shot tasks in Skiplec, and writing a note by chapters needs Skiplec's tool loop. Start the new note again and choose a Pi model as the note generation model."),
   rule("{{provider}} does not accept images. Choose a model that accepts images or a Pi model for this step."),
   rule("{{provider}} does not support {{capability}}. Choose a Pi model or the matching Endpoint for this step.", undefined, {

@@ -5,11 +5,11 @@ import userEvent from '@testing-library/user-event'
 import { ReconnectSharedMediaDialog } from './ReconnectSharedMediaDialog'
 import type { HtmlNoteView } from './types'
 
-const { mockAttachSharedPdf, mockParseSlidesPresigned, mockParseRecordingPresigned, mockRebuildSharedMedia } =
+const { mockAttachSharedPdf, mockParseSlidesFromPresignedKeys, mockParseRecordingFromPresignedKey, mockRebuildSharedMedia } =
   vi.hoisted(() => ({
     mockAttachSharedPdf: vi.fn(),
-    mockParseSlidesPresigned: vi.fn(),
-    mockParseRecordingPresigned: vi.fn(),
+    mockParseSlidesFromPresignedKeys: vi.fn(),
+    mockParseRecordingFromPresignedKey: vi.fn(),
     mockRebuildSharedMedia: vi.fn(),
   }))
 
@@ -18,8 +18,8 @@ vi.mock('react-i18next', () => import('@/test/localeI18n'))
 vi.mock('../../services/api', () => ({
   apiService: {
     attachSharedPdf: mockAttachSharedPdf,
-    parseSlidesPresigned: mockParseSlidesPresigned,
-    parseRecordingPresigned: mockParseRecordingPresigned,
+    parseSlidesFromPresignedKeys: mockParseSlidesFromPresignedKeys,
+    parseRecordingFromPresignedKey: mockParseRecordingFromPresignedKey,
     rebuildSharedMedia: mockRebuildSharedMedia,
     getTaskStatus: vi.fn(),
   },
@@ -80,8 +80,8 @@ describe('ReconnectSharedMediaDialog', () => {
       expect(onCompleted).toHaveBeenCalledWith('pdf-hash-42')
       expect(onClose).toHaveBeenCalledTimes(1)
     })
-    expect(mockParseSlidesPresigned).not.toHaveBeenCalled()
-    expect(mockParseRecordingPresigned).not.toHaveBeenCalled()
+    expect(mockParseSlidesFromPresignedKeys).not.toHaveBeenCalled()
+    expect(mockParseRecordingFromPresignedKey).not.toHaveBeenCalled()
     expect(mockRebuildSharedMedia).not.toHaveBeenCalled()
   })
 

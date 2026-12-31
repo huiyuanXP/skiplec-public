@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { useTranslation } from 'react-i18next'
 import { ContentText } from '@/components/ContentText'
 import { documentSections } from '@/lib/documentSections'
-import { useMissingDefaults } from '../../hooks/usePurposeModelSelection'
+import { useMissingDefaults, type PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { explainError, explainFailure } from '@/lib/providerErrors'
 import { Loader2, MessageSquareQuote, RefreshCw, Square, Trash2 } from 'lucide-react'
 import {
@@ -39,8 +39,14 @@ interface ExplainViewProps {
   /** Null until a model is chosen. */
   context: VibeRunContext | null
   readAttempt?: number
+  /** The chosen model identity, for retelling. */
+  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
   /** The Vibe Study model selector, shown at the composer or beside Explain. */
   modelSlot?: ReactNode
+  /** The thinking effort selector that belongs with the model selector. */
+  effortSlot?: ReactNode
+  /** Why the selected model cannot serve Vibe Study; null when it can. */
+  unavailableReason?: string | null
 }
 
 /** Explains the whole open note: the stored explanation, or a new one generated on request. */
@@ -65,6 +71,7 @@ export function ExplainView(props: ExplainViewProps): JSX.Element {
           placeholder={t('Ask anything about this note…')}
           disabled={!props.context}
           model={explanationState.explanation !== null ? props.modelSlot : undefined}
+          effort={explanationState.explanation !== null ? props.effortSlot : undefined}
           onSend={(question) => props.onOpen({ text: question, source: 'question' }, true, question)}
         />
       </div>
@@ -115,7 +122,10 @@ function Lesson({
   noteMarkdown,
   context,
   onOpen,
+  selection,
   modelSlot,
+  effortSlot,
+  unavailableReason,
   retelling,
   explanationState,
 }: ExplainViewProps & { retelling: boolean; explanationState: NoteExplanationState }) {
@@ -251,13 +261,20 @@ function Lesson({
               </button>
             </Tooltip>
             {modelSlot}
+            {effortSlot}
           </div>
-          {(context || !missingDefaults) && (
-            <p className="text-xs text-muted-foreground">
-              {context
-                ? t('The selected model will read your lecture materials and generate one explanation. This counts toward usage.')
-                : t('Choose a model for Vibe Study first.')}
+          {unavailableReason ? (
+            <p role="status" className="text-xs text-destructive">
+              {unavailableReason}
             </p>
+          ) : (
+            (context || !missingDefaults) && (
+              <p className="text-xs text-muted-foreground">
+                {context
+                  ? t('The selected model will read your lecture materials and generate one explanation. This counts toward usage.')
+                  : t('Choose a model for Vibe Study first.')}
+              </p>
+            )
           )}
         </div>
       </div>
@@ -383,8 +400,7 @@ function Lesson({
           original={original}
           target={{ kind: 'explanation', created_at: shown.created_at }}
           stem={t('Retell in your own words the idea of the note "{{title}}".', { title: noteTitle })}
-          model={context.model}
-          provider={context.provider}
+          selection={selection}
           unsaved={unsaved}
           onExplore={explore}
 

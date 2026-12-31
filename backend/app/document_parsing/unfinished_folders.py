@@ -4,9 +4,10 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from app.document_parsing.helpers import format_task_response
+from app.document_parsing.helpers import format_task_response, saved_note_chapter, saved_note_mode
 from app.document_parsing.task_service import ACTIVE_STATUSES, Task, TaskStatus, TaskType
 from app.kernel.artifacts import ARTIFACTS_DIR
+from app.llm.model_source import agent_provider_id
 from app.notes.note_helpers import _is_auxiliary_note_file, _is_note_file, _use_object_storage
 from app.shared.document_ownership import PAPER_READER_METADATA_FILE, paper_document_ids
 from app.shared.path_helper import UniversalFileHandler, get_app_path
@@ -117,14 +118,28 @@ def _note_provider(recorded: Any, note_model: str, parsing_model: str, parsing_p
     return parsing_provider if note_model and note_model == parsing_model else ""
 
 
+def _chapter_selection(
+    note_mode: str, note_provider: str, record: dict[str, Any] | None
+) -> tuple[str, str]:
+    """The chapter Endpoint of an external Agent chaptered note, or empty strings when none applies."""
+    if note_mode != "chaptered" or agent_provider_id(note_provider) is None:
+        return "", ""
+    model, provider = saved_note_chapter(record)
+    return (model, provider) if model and provider else ("", "")
+
+
 def _note_selection(
     related: list[Task], note_task: Task | None, parsing_model: str, parsing_provider: str
-) -> tuple[str, str]:
-    """The model/provider pair the user last selected for this note, or the legacy fallback."""
-    selection = (note_task.result or {}).get("note_selection") if note_task else None
+) -> tuple[str, str, str, str, str]:
+    """The note selection with its writing mode and chapter source, or the legacy fallback."""
+    result = note_task.result if note_task and isinstance(note_task.result, dict) else {}
+    selection = result.get("note_selection")
     if isinstance(selection, dict) and selection.get("model"):
         note_model = str(selection["model"])
-        return note_model, _note_provider(selection.get("provider"), note_model, parsing_model, parsing_provider)
+        note_provider = _note_provider(selection.get("provider"), note_model, parsing_model, parsing_provider)
+        note_mode = saved_note_mode(result) or ""
+        chapter_model, chapter_provider = _chapter_selection(note_mode, note_provider, result)
+        return note_model, note_provider, note_mode, chapter_model, chapter_provider
     note_workflow = next(
         (
             task.result["workflow"]
@@ -137,10 +152,39 @@ def _note_selection(
     )
     if note_workflow is not None:
         note_model = str(note_workflow["note_model"])
-        recorded = note_workflow.get("note_provider")
-        return note_model, _note_provider(recorded, note_model, parsing_model, parsing_provider)
+        note_provider = _note_provider(
+            note_workflow.get("note_provider"), note_model, parsing_model, parsing_provider
+        )
+        workflow_mode = note_workflow.get("mode") if isinstance(note_workflow.get("mode"), str) else ""
+        note_mode = saved_note_mode(result) or workflow_mode.strip()
+        chapter_model, chapter_provider = _chapter_selection(note_mode, note_provider, result)
+        if not chapter_model:
+            chapter_model, chapter_provider = _chapter_selection(
+                note_mode, note_provider, {"workflow": note_workflow}
+            )
+        return note_model, note_provider, note_mode, chapter_model, chapter_provider
     note_model = note_task.model if note_task else parsing_model
-    return note_model, _note_provider(None, note_model, parsing_model, parsing_provider)
+    note_provider = _note_provider(None, note_model, parsing_model, parsing_provider)
+    note_mode = saved_note_mode(result) or ""
+    chapter_model, chapter_provider = _chapter_selection(note_mode, note_provider, result)
+    return note_model, note_provider, note_mode, chapter_model, chapter_provider
+
+
+def _latest_note_work_is_failed_enrichment(related: list[Task]) -> bool:
+    """Keep a failed enrichment recoverable after it wrote no note, even when the folder has one.
+
+    The card retries the enrichment from the transcript it already paid for; only a newer
+    generation or enrichment ends that recovery offer.
+    """
+    latest = next(
+        (task for task in related if task.type in (TaskType.NOTE_GENERATION, TaskType.NOTE_ENRICHMENT)),
+        None,
+    )
+    return (
+        latest is not None
+        and latest.type is TaskType.NOTE_ENRICHMENT
+        and latest.status in (TaskStatus.FAILED, TaskStatus.TIMED_OUT)
+    )
 
 
 def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: Iterable[str]) -> list[dict]:
@@ -158,9 +202,10 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
     for folder, files in task_folder_inventory(username).items():
         if folder.startswith(".") or folder in trashed or PAPER_READER_METADATA_FILE in files:
             continue
-        if _has_note_content(files):
-            continue
         related = sorted(grouped.get(folder, []), key=lambda task: task.created_at, reverse=True)
+        failed_enrichment = _latest_note_work_is_failed_enrichment(related)
+        if _has_note_content(files) and not failed_enrichment:
+            continue
         if not _is_note_work(username, folder, files, related, library_paper_ids):
             continue
         latest: dict[TaskType, Task] = {}
@@ -174,7 +219,9 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
         model = parsing[0].model if parsing else (newest.model if newest else "")
         provider = latest_parsing_workflow.get("provider") or workflow.get("provider") or ""
         note_task = latest.get(TaskType.NOTE_GENERATION)
-        note_model, note_provider = _note_selection(related, note_task, model, provider)
+        note_model, note_provider, note_mode, chapter_model, chapter_provider = _note_selection(
+            related, note_task, model, provider
+        )
         folders.append({
             "task_folder": folder,
             "title": next((task.display_name for task in related if task.display_name), None)
@@ -182,11 +229,15 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
             "created_at": newest.created_at.isoformat() if newest else None,
             "tasks": [format_task_response(task) for task in related],
             "can_generate": bool(parsing) and all(task.status == TaskStatus.COMPLETED for task in parsing)
-                            and not (note_task and note_task.status in active),
+                            and not (note_task and note_task.status in active)
+                            and not failed_enrichment,
             "model": model,
             "provider": provider,
             "note_model": note_model,
             "note_provider": note_provider,
+            "note_mode": note_mode,
+            "chapter_model": chapter_model,
+            "chapter_provider": chapter_provider,
         })
     folders.sort(key=lambda folder: folder["created_at"] or "", reverse=True)
     return folders

@@ -120,6 +120,33 @@ describe('outline review', () => {
     expect((fetchMock.mock.calls[1][1].body as FormData).get('review_outline')).toBe('true')
   })
 
+  it('sends mode and the chapter source only when provided', async () => {
+    const fetchMock = vi.fn(async () => sseResponse([{ type: 'done', final_content: '# n' }]))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = registerNoteGenerationApi({} as never)
+
+    await api.generateNoteStream('task 1', 'gpt-5-codex', 'English', 'agent:codex', () => undefined, undefined, {
+      reviewOutline: false,
+      mode: 'single',
+    })
+    await api.generateNoteStream('task 1', 'gpt-5-codex', 'English', 'agent:codex', () => undefined, undefined, {
+      reviewOutline: true,
+      mode: 'chaptered',
+      chapterModel: 'gpt-4',
+      chapterProvider: 'studio',
+    })
+
+    const single = fetchMock.mock.calls[0][1].body as FormData
+    expect(single.get('provider')).toBe('agent:codex')
+    expect(single.get('mode')).toBe('single')
+    expect(single.has('chapter_model')).toBe(false)
+    expect(single.has('chapter_provider')).toBe(false)
+    const chaptered = fetchMock.mock.calls[1][1].body as FormData
+    expect(chaptered.get('mode')).toBe('chaptered')
+    expect(chaptered.get('chapter_model')).toBe('gpt-4')
+    expect(chaptered.get('chapter_provider')).toBe('studio')
+  })
+
   it('relays the outline_review message that ends a paused stream', async () => {
     const outline = { lecture_title: 'L', summary: '', glossary: [], chapters: [], skipped_keys: [] }
     vi.stubGlobal(

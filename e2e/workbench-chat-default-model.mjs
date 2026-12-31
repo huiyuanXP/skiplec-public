@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { chatTurns } from './workbench-chat-turns.mjs'
-import { workbenchResponse } from './workbench-fixture.mjs'
+import { modelCatalogFor, workbenchResponse } from './workbench-fixture.mjs'
 import { expect } from './workbench-wait.mjs'
 
 const saved = { model: 'saved-model', provider: 'secondary' }
 const defaultsPath = '/api/settings/model-defaults'
-const catalogPath = '/api/config/endpoints/smoke/models'
+const catalogPath = '/api/settings/model-catalog'
 const failure = 'Model settings are unavailable.'
 const answer = (question) => 'Reply to ' + question
 
@@ -18,29 +18,33 @@ export default async function chatDefaultModel({ page, open, reload, api, note, 
     profile_name: 'Saved profile',
     endpoint_id: saved.provider,
     model: saved.model,
+    thinking: '',
     source: 'saved',
     invalidated: null,
   }
   let defaultsResponse = defaults
   let instruction = 'Use short sentences.'
+  const endpointsResponse = () => {
+    const { active_endpoint_id, endpoints } = workbenchResponse(note, { method: 'GET', path: '/api/config/endpoints' }).json
+    const secondary = {
+      ...endpoints[0],
+      endpoint_id: saved.provider,
+      display_name: 'Secondary endpoint',
+      is_active: false,
+      api_key_configured: true,
+      default_model: saved.model,
+      model_ids: [saved.model],
+    }
+    return { active_endpoint_id, endpoints: [...endpoints, secondary] }
+  }
+  const catalogResponse = () => ({ json: modelCatalogFor(endpointsResponse().endpoints) })
   api((input) => {
     if (input.method !== 'GET') return
     switch (input.path) {
       case '/api/html_notes/courses/':
         return { json: [{ id: 'empty', name: 'Empty', sort_order: 0, prerequisite_ids: [], created_at: '', updated_at: '' }] }
-      case '/api/config/endpoints': {
-        const { active_endpoint_id, endpoints } = workbenchResponse(note, input).json
-        const secondary = {
-          ...endpoints[0],
-          endpoint_id: saved.provider,
-          display_name: 'Secondary endpoint',
-          is_active: false,
-          api_key_configured: true,
-          default_model: saved.model,
-          model_ids: [saved.model],
-        }
-        return { json: { active_endpoint_id, endpoints: [...endpoints, secondary] } }
-      }
+      case '/api/config/endpoints':
+        return { json: endpointsResponse() }
       case catalogPath:
         return catalog.promise
       case defaultsPath:
@@ -80,21 +84,27 @@ export default async function chatDefaultModel({ page, open, reload, api, note, 
     await dialog.waitFor({ state: 'hidden' })
   }
 
+  const loading = chat.getByRole('status').filter({ hasText: 'default model is still loading' })
+  const catalogQuestion = 'While the catalog loads'
   try {
     await Promise.all([requested(catalogPath), open(page, 'chat')])
-    const question = 'While the catalog loads'
-    await input.fill(question)
-    await submit(question)
+    await input.fill(catalogQuestion)
+    await input.press('Enter')
+    await expect(loading).toBeVisible()
+    await expect(send).toBeDisabled()
+    await expect(input).toHaveValue(catalogQuestion)
+    assert.equal(submissions.length, 0)
   } finally {
-    catalog.resolve(workbenchResponse(note, { method: 'GET', path: catalogPath }))
+    catalog.resolve(catalogResponse())
   }
+  await expect(loading).toBeHidden()
+  await submit(catalogQuestion)
 
   // Reload with an empty history so a restored conversation cannot supply the model.
   const pending = Promise.withResolvers()
   conversations.clear()
   defaultsResponse = pending.promise
   const waiting = 'While defaults load'
-  const loading = chat.getByRole('status').filter({ hasText: 'default model is still loading' })
   try {
     await Promise.all([requested(defaultsPath), reload(page)])
     await input.fill(waiting)
@@ -134,6 +144,8 @@ export default async function chatDefaultModel({ page, open, reload, api, note, 
 
   const [old] = conversations.values()
   old.model = 'smoke-model'
+  old.provider = 'smoke'
+  old.thinking = ''
   old.title = 'Earlier chat'
   await reload(page)
   await chat.getByText(answer(retry), { exact: true }).waitFor()

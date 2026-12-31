@@ -17,12 +17,17 @@ from app.cheatsheet.sources import UserNoteSource
 from app.core.config import settings
 from app.core.errors import capture_error
 from app.document_parsing.execution import dispatch_term_extraction
-from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS, validate_user_model_access
+from app.document_parsing.helpers import (
+    USER_NOTE_GENERATION_MODELS,
+    saved_writer_selections,
+    validate_user_model_access,
+)
 from app.document_parsing.run_liveness import settle_lost_run
 from app.document_parsing.task_service import Task, TaskStatus, TaskType, task_manager
 from app.learning import knowledge_backend
 from app.learning.suggestions import MAX_WAITING_SUGGESTIONS, NoteScan, SuggestionState
 from app.learning.term_extraction import new_chunks, split_blocks
+from app.llm import profile_store
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
 from app.llm.model_defaults_service import resolve_model_default
 from app.notes.routes import list_user_notes
@@ -132,12 +137,18 @@ def _waiting_limit_reached(user: CurrentUser) -> bool:
     return len(waiting) >= MAX_WAITING_SUGGESTIONS
 
 
-def _scan_model(user: CurrentUser) -> tuple[str, str]:
-    saved = resolve_model_default(
-        user.clerk_user_id, user.username, "knowledge_suggestion", role=user.effective_role
-    )
-    model = saved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
-    provider = resolve_endpoint_for_dispatch(user.clerk_user_id, saved.endpoint_id, model)
+def _scan_model(user: CurrentUser, task_id: str) -> tuple[str, str]:
+    saved_profile = profile_store.list_purpose_defaults(user.clerk_user_id).get("knowledge_suggestion")
+    selections = [] if saved_profile else saved_writer_selections(task_id, user.clerk_user_id)
+    if selections:
+        model, source = selections[0]
+    else:
+        resolved = resolve_model_default(
+            user.clerk_user_id, user.username, "knowledge_suggestion", role=user.effective_role
+        )
+        model = resolved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
+        source = resolved.endpoint_id
+    provider = resolve_endpoint_for_dispatch(user.clerk_user_id, source, model)
     validate_user_model_access(user.effective_role, model, "note_generation", provider)
     return model, provider
 
@@ -179,7 +190,7 @@ def request_scan(user: CurrentUser, task_id: str, *, changed: bool) -> ScanStatu
         return ScanStatus("idle")
     if _negative_balance(user) or _waiting_limit_reached(user):
         return ScanStatus("idle")
-    model, provider = _scan_model(user)
+    model, provider = _scan_model(user, task_id)
     try:
         with named_lock(
             f"note-scan:{user.clerk_user_id}:{task_id}", timeout=START_LOCK_SECONDS

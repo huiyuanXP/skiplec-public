@@ -1729,7 +1729,7 @@ export const sourcePageText: OperationDefinition<'source.page_text'> = {
 export const sourceRead: OperationDefinition<'source.read'> = {
   name: 'source.read',
   description:
-    'Get source metadata, a download path and inline text for UTF-8 subtitles up to 2 MiB. Use the returned workspace with artifact.list and artifact.get to read parsed slides (slides.page_analysis) and recordings (recording.transcript).',
+    'Get source metadata, a download path and inline text for subtitles up to 2 MiB. Use the returned workspace with artifact.list and artifact.get to read parsed slides (slides.page_analysis) and recordings (recording.transcript).',
   inputSchema: {
     additionalProperties: false,
     properties: {

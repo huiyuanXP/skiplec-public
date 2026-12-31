@@ -7,33 +7,24 @@ import { watchTaskWithStage } from './noteGenerationTaskPoller'
 import { runNoteStreamingForGeneratingNote } from './noteGenerationStreaming'
 
 const presigned = vi.hoisted(() => ({
-  uploadFilePresigned: vi.fn().mockResolvedValue({ s3Key: 's3-key', filename: 'slides.pdf' }),
+  uploadFilePresigned: vi.fn(),
+  uploadMaterialAdditionPresigned: vi.fn(),
 }))
 const captureError = vi.hoisted(() =>
   vi.fn((error: unknown) => (error instanceof Error ? error.message : String(error))),
 )
-const multiUpload = vi.hoisted(() => ({
-  uploadSlidesFiles: vi.fn(),
-  waitForFileSettlement: vi.fn(),
-}))
 
 vi.mock('../../services/api/presignedUpload', () => ({
   uploadFilePresigned: presigned.uploadFilePresigned,
-  shouldUsePresignedUpload: () => false,
+  uploadMaterialAdditionPresigned: presigned.uploadMaterialAdditionPresigned,
 }))
 vi.mock('../../lib/errors', () => ({ captureError }))
 vi.mock('../../lib/analytics', () => ({ trackNoteCreationStarted: vi.fn() }))
-vi.mock('./multiFileUpload', () => ({
-  uploadSlidesFiles: multiUpload.uploadSlidesFiles,
-  waitForFileSettlement: multiUpload.waitForFileSettlement,
-  resolveFileSettlement: vi.fn(),
-  buildMultiUploadResult: (states: { fileName: string; status: string }[]) => ({
-    successKeys: states.filter((state) => state.status === 'completed').map((state) => state.fileName),
-    successFilenames: states.filter((state) => state.status === 'completed').map((state) => state.fileName),
-  }),
-}))
 vi.mock('./noteGenerationTaskPoller', () => ({ watchTaskWithStage: vi.fn() }))
-vi.mock('./noteGenerationStreaming', () => ({ runNoteStreamingForGeneratingNote: vi.fn() }))
+vi.mock('./noteGenerationStreaming', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./noteGenerationStreaming')>()),
+  runNoteStreamingForGeneratingNote: vi.fn(),
+}))
 
 const slides: NoteFile = {
   type: 'slides',
@@ -72,7 +63,6 @@ function setup() {
     generationTasks,
     streamingAccumulatorsRef: { current: new Map() },
     flushStreamingContent: vi.fn(),
-    provider: 'apiproxy',
     notifySuccess: vi.fn(),
     notifyError: vi.fn(),
     t: (key) => key,
@@ -86,11 +76,14 @@ function startCreate(deps: CreationFlowDeps, files: NoteFile[] = [slides]) {
     files,
     language: 'en',
     noteModel: 'note-model',
+    noteProvider: 'note-endpoint',
+    slidesModel: 'slide-model',
+    slidesProvider: 'slide-endpoint',
+    recordingModel: 'recording-model',
+    recordingProvider: 'recording-endpoint',
   }
   return handleCreateNoteFlow(
     options,
-    'chat-model',
-    'default-model',
     vi.fn(),
     vi.fn(),
     vi.fn().mockResolvedValue(undefined),
@@ -169,7 +162,7 @@ describe('deleting a generating card during note creation', () => {
     'removes the slides task beside a failed recording only when the card was deleted ($deleted)',
     async ({ deleted, deletes }) => {
       let rejectRecording!: (error: Error) => void
-      vi.spyOn(apiService, 'parseRecordingPresigned').mockReturnValue(
+      vi.spyOn(apiService, 'parseRecordingFromPresignedKey').mockReturnValue(
         new Promise((_resolve, reject) => {
           rejectRecording = reject
         }),
@@ -184,23 +177,26 @@ describe('deleting a generating card during note creation', () => {
       const { deps, generationTasks, notes } = setup()
       const pending = startCreate(deps, [slides, recording])
       await vi.advanceTimersByTimeAsync(1)
+      const generatingId = notes()[0].id
 
-      if (deleted) generationTasks.cancel(notes()[0].id)
+      if (deleted) generationTasks.cancel(generatingId)
       rejectRecording(new Error('recording failed'))
-      await pending
+      await vi.advanceTimersByTimeAsync(0)
+
+      if (deleted) {
+        await pending
+        expect(captureError).not.toHaveBeenCalled()
+        expect(notes()[0]).toMatchObject({ status: 'error', errorMessage: 'cancelled' })
+      } else {
+        expect(notes()[0]).toMatchObject({ status: 'error', errorMessage: 'recording failed' })
+        expect(captureError).toHaveBeenCalledTimes(1)
+        generationTasks.stopAll()
+        await pending
+      }
 
       expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(deletes)
       expect(watchTaskWithStage).toHaveBeenCalledTimes(1)
-      expect(watchTaskWithStage).toHaveBeenCalledWith('slides-task', 'slides', notes()[0].id, expect.anything())
-      expect(notes()[0]).toMatchObject({
-        status: 'error',
-        errorMessage: deleted ? 'cancelled' : 'recording failed',
-      })
-      if (deleted) {
-        expect(captureError).not.toHaveBeenCalled()
-      } else {
-        expect(captureError).toHaveBeenCalledTimes(1)
-      }
+      expect(watchTaskWithStage).toHaveBeenCalledWith('slides-task', 'slides', generatingId, expect.anything())
     },
   )
 
@@ -217,7 +213,7 @@ describe('deleting a generating card during note creation', () => {
       if (init?.method === 'DELETE') return jsonResponse({ success: true, restorable: false })
       return slidesResponse
     })
-    vi.spyOn(apiService, 'parseRecordingPresigned').mockReturnValue(recordingResponse)
+    vi.spyOn(apiService, 'parseRecordingFromPresignedKey').mockReturnValue(recordingResponse)
     const { deps, generationTasks, notes } = setup()
     const pending = startCreate(deps, [slides, recording])
 
@@ -238,11 +234,11 @@ describe('deleting a generating card during note creation', () => {
   })
 
   it('stops waiting for slide file settlement when the card is deleted and removes the recording task', async () => {
-    multiUpload.uploadSlidesFiles.mockResolvedValue([
-      { fileName: 'slides.pdf', status: 'error', progress: 0, errorMessage: 'upload failed' },
-    ])
-    multiUpload.waitForFileSettlement.mockReturnValue(new Promise(() => undefined))
-    vi.spyOn(apiService, 'parseRecordingPresigned').mockResolvedValue({
+    presigned.uploadFilePresigned.mockImplementation(async (file: File) => {
+      if (file.name === 'lecture.mp3') return { s3Key: 'rec-key', filename: file.name }
+      throw new Error('upload failed')
+    })
+    vi.spyOn(apiService, 'parseRecordingFromPresignedKey').mockResolvedValue({
       task_id: 'recording-task',
       status: 'pending',
       message: 'queued',
@@ -256,7 +252,8 @@ describe('deleting a generating card during note creation', () => {
     await vi.advanceTimersByTimeAsync(1)
     const generatingId = notes()[0].id
     const taskFolder = notes()[0].taskFolder
-    expect(multiUpload.waitForFileSettlement).toHaveBeenCalled()
+    expect(notes()[0].stages?.find((stage) => stage.name === 'slides')?.fileUploads
+      ?.some((file) => file.status === 'error')).toBe(true)
 
     generationTasks.cancel(generatingId)
     await pending
@@ -362,21 +359,22 @@ describe('deleting a generating card during note creation', () => {
     const deletion = generationTasks.runDeletion(generatingId, () => deletionResponse)
     rejectCreate(new TypeError('Failed to fetch'))
     await vi.advanceTimersByTimeAsync(0)
-    expect(notes()[0].status).toBe('generating')
-
-    rejectDeletion(new Error('Storage unavailable'))
-    await expect(deletion).rejects.toThrow('Storage unavailable')
-    await pending
-
-    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0)
-    expect(watchTaskWithStage).not.toHaveBeenCalled()
     expect(notes()[0]).toMatchObject({ status: 'error', errorMessage: 'Failed to fetch' })
     expect(notes()[0].stages?.find((s) => s.name === 'slides')).toMatchObject({
       status: 'error',
       errorMessage: 'Failed to fetch',
     })
     expect(notes()[0].retryParams).toBeDefined()
+
+    rejectDeletion(new Error('Storage unavailable'))
+    await expect(deletion).rejects.toThrow('Storage unavailable')
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0)
+    expect(watchTaskWithStage).not.toHaveBeenCalled()
     expect(deps.notifyError).not.toHaveBeenCalled()
+
+    generationTasks.cancel(generatingId)
+    await pending
+    expect(captureError).toHaveBeenCalledTimes(1)
   })
 
   it('keeps retrying a create POST after the page unmounts and starts the created task', async () => {

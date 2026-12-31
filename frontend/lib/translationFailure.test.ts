@@ -24,6 +24,8 @@ const FIXED_REJECTIONS: Array<[string, string]> = [
 ]
 const rejectedReply = (message: string) =>
   new ApiError(message, 502, 'Bad Gateway', { code: 'translation_rejected', message })
+const upstreamRejected = (kind: string, message: string) =>
+  new ApiError(message, 502, 'Bad Gateway', { code: 'upstream_rejected', kind, message })
 
 let i18nZh: I18n
 let i18nEn: I18n
@@ -440,5 +442,27 @@ describe('translationFailure', () => {
 
   it.each(FIXED_REJECTIONS)('handles rejected reply %s through isRejectedReply', (message) => {
     expect(isRejectedReply(rejectedReply(message))).toBe(true)
+  })
+
+  it('stops queuing and shows the reason when the API key is rejected', () => {
+    const message =
+      'The model service rejected the API key (HTTP 401). Update the key in Settings → Models, then try again.'
+    const error = upstreamRejected('invalid_key', message)
+    const failure = translationFailure(error, RUN_RETRY)
+
+    expect(failure).toEqual({ agent: message, retry: RUN_RETRY })
+    expect(failsEveryBlock(error)).toBe(true)
+    expect(localize(failure, 'zh')).toBe(
+      '模型服务拒绝了 API Key（HTTP 401），请到“设置 → 模型”更新 Key 后再试。 请用标题行的“全文翻译 / 继续翻译”重试。',
+    )
+    expect(localize(failure, 'en')).toBe(`${message} ${RUN_RETRY}`)
+  })
+
+  it.each(['quota_exhausted', 'forbidden'])('stops queuing on %s', (kind) => {
+    expect(failsEveryBlock(upstreamRejected(kind, 'rejected'))).toBe(true)
+  })
+
+  it('keeps the consecutive failure rule for rate limiting', () => {
+    expect(failsEveryBlock(upstreamRejected('rate_limited', 'limited'))).toBe(false)
   })
 })

@@ -33,6 +33,9 @@ JS_WHITESPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u20
 LDOTS = re.compile(r"\\ldots")
 FORMULA_CLASSES = {"katex", "katex-mathml", "katex-html"}
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+# The reader renders these lowercase tags; it shows every other tag in paper text as written.
+# Keep equal to PAPER_TYPESET_HTML_TAGS in frontend/lib/mineruSourceBlocks.ts.
+TYPESET_TAGS = {"sup", "sub", "br", "b", "i", "em", "strong", "u", "s", "del", "ins", "mark", "small"}
 _ENTITY = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]{0,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});")
 
 
@@ -93,9 +96,12 @@ def _tag_end(text: str, start: int) -> int | None:
         index += 1
     if index >= length or not (text[index].isascii() and text[index].isalpha()):
         return None
+    name_start = index
     index += 1
     while index < length and text[index].isascii() and (text[index].isalnum() or text[index] in "-:_"):
         index += 1
+    if text[name_start:index] not in TYPESET_TAGS:
+        return None
     if index < length and text[index] not in " \t\n\r/>":
         return None
     quote: str | None = None
@@ -134,7 +140,7 @@ def _mark_ignored(units: Sequence[_Unit], raw: str) -> list[_Unit]:
 
 
 def _decode_source(raw: str) -> list[_Unit]:
-    """Inline tags vanish and entities decode; ordinary less-than signs stay text."""
+    """Typesetting tags vanish and entities decode; every other tag and less-than sign stays text."""
     units: list[_Unit] = []
     index = 0
     length = len(raw)

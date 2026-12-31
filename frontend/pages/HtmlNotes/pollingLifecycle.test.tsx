@@ -19,16 +19,10 @@ const stable = vi.hoisted(() => ({
   },
   notifications: { notifySuccess: vi.fn(), notifyError: vi.fn() },
   token: { refreshBalance: vi.fn() },
-  openAI: {
-    endpointId: 'lab',
-    config: { selectedModels: ['m'] },
-    availableModels: [{ id: 'm', name: 'm' }],
-  },
 }))
 vi.mock('react-i18next', () => ({ useTranslation: () => stable.i18n }))
 vi.mock('../../contexts/CacheContext', () => ({ useCache: () => stable.cache }))
 vi.mock('../../components/NotificationSystem', () => ({ useTaskNotifications: () => stable.notifications }))
-vi.mock('../../contexts/EndpointConfigContext', () => ({ useEndpointConfig: () => stable.openAI }))
 vi.mock('../../contexts/TokenContext', () => ({ useToken: () => stable.token }))
 vi.mock('../../lib/errors', () => ({
   captureError: vi.fn((error: unknown) => (error instanceof Error ? error.message : String(error))),

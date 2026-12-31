@@ -5,11 +5,6 @@ from pydantic import BaseModel, Field
 
 from app.auth.dependencies import CurrentUser, get_current_user, require_admin
 from app.core.config import settings
-from app.document_parsing.helpers import (
-    USER_LECTURE_PARSING_MODELS,
-    USER_NOTE_GENERATION_MODELS,
-    USER_SLIDE_PARSING_MODELS,
-)
 from app.llm.endpoint_config_service import (
     BuiltinEndpointNotConfiguredError,
     EndpointConflictError,
@@ -146,85 +141,6 @@ def _user_visible_models(current_user: CurrentUser, endpoint_id: str | None) -> 
             raise EndpointNotFoundError(f"Unknown endpoint: {requested}")
         return [{"id": model_id, "name": model_id} for model_id in platform_model_ids()]
     return gpt_handler.list_models(current_user.clerk_user_id, endpoint_id)
-
-
-def _local_selectable_models(current_user: CurrentUser) -> tuple[str, list[dict]]:
-    active_endpoint_id = get_active_endpoint_id(current_user.clerk_user_id)
-    endpoints = allowed_endpoints(current_user.clerk_user_id)
-    selectable: dict[str, dict] = {}
-    active_endpoint = next(
-        (endpoint for endpoint in endpoints if endpoint.endpoint_id == active_endpoint_id),
-        None,
-    )
-    if active_endpoint is not None and active_endpoint.enabled:
-        for model in gpt_handler.list_models(current_user.clerk_user_id, active_endpoint_id):
-            model_id = str(model.get("id") or "")
-            if model_id and model_id not in selectable:
-                selectable[model_id] = {"id": model_id, "name": str(model.get("name") or model_id)}
-    for endpoint in endpoints:
-        if (
-            not endpoint.enabled
-            or endpoint.endpoint_id == active_endpoint_id
-            or not endpoint.api_key
-        ):
-            continue
-        for model_id in endpoint.model_ids:
-            if model_id and model_id not in selectable:
-                selectable[model_id] = {"id": model_id, "name": model_id}
-    return active_endpoint_id, list(selectable.values())
-
-
-def _purpose_models(
-    selectable_models: list[dict],
-    configured_models: list[dict],
-    role: str,
-) -> list[dict]:
-    if not selectable_models:
-        return []
-    available = {str(model.get("id")): model for model in selectable_models if model.get("id")}
-    merged: dict[str, dict] = {}
-    for model in configured_models:
-        model_id = str(model.get("id") or "")
-        if model_id and model_id in available and model_id not in merged:
-            merged[model_id] = {"id": model_id, "name": str(model.get("name") or model_id)}
-    if role == "admin":
-        for model in selectable_models:
-            model_id = str(model.get("id") or "")
-            if model_id and model_id not in merged:
-                merged[model_id] = {"id": model_id, "name": str(model.get("name") or model_id)}
-    return list(merged.values())
-
-
-@router.get("/available-models")
-def get_available_models(current_user: CurrentUser = Depends(get_current_user)):
-    """Return the env-var model lists for note generation and parsing.
-
-    Both admin and regular users receive the same lists.
-    Backend enforcement (validate_user_model_access) still applies at parse time.
-    """
-    if settings.is_hosted_mode:
-        active_endpoint_id = get_active_endpoint_id(current_user.clerk_user_id)
-        active_models = _user_visible_models(current_user, active_endpoint_id)
-        # The administrator's built-in model list is the single source for every purpose.
-        return {
-            "active_endpoint_id": active_endpoint_id,
-            "endpoint_models": active_models,
-            "note_generation": list(active_models),
-            "parsing": list(active_models),
-            "slide_parsing": list(active_models),
-            "lecture_parsing": list(active_models),
-        }
-    active_endpoint_id, selectable_models = _local_selectable_models(current_user)
-    combined_parsing_models = USER_SLIDE_PARSING_MODELS + USER_LECTURE_PARSING_MODELS
-    role = current_user.effective_role
-    return {
-        "active_endpoint_id": active_endpoint_id,
-        "endpoint_models": selectable_models,
-        "note_generation": _purpose_models(selectable_models, USER_NOTE_GENERATION_MODELS, role),
-        "parsing": _purpose_models(selectable_models, combined_parsing_models, role),
-        "slide_parsing": _purpose_models(selectable_models, USER_SLIDE_PARSING_MODELS, role),
-        "lecture_parsing": _purpose_models(selectable_models, USER_LECTURE_PARSING_MODELS, role),
-    }
 
 
 @router.get("/task-calls", response_model=TaskCallsResponse)

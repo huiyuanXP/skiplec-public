@@ -24,6 +24,13 @@ import { useTrashUndo } from '../../hooks/useTrashUndo'
 import { chatSlot, moveDetachedDraft, readLastContentSlot, slotHasContent } from './chatDraft'
 import type { ChatMessage, ChatSessionSummary } from '../../types'
 
+/** The model, source and thinking effort a conversation was saved with. */
+export interface RestoredModelSelection {
+  model: string
+  provider: string
+  thinking: string
+}
+
 /** Persisted conversation settings restored when a conversation is opened or a draft starts. */
 export interface SessionExtras {
   resourceScope: ChatSourceScope | null
@@ -82,8 +89,8 @@ interface UseChatSessionsOptions {
   detach: () => void
   follow?: (turn: AgentTurn) => void
   onRemap?: (ids: ReadonlyMap<string, string>) => void
-  /** A saved conversation model, or null to use the user's default. */
-  onRestoreModel: (modelId: string | null) => void
+  /** The saved conversation selection, or null to use the user's default Chat selection. */
+  onRestoreModel: (selection: RestoredModelSelection | null) => void
   /** The source selection and custom instruction of the opened conversation, or nulls for a draft. */
   onRestoreSessionExtras?: (extras: SessionExtras) => void
 }
@@ -205,6 +212,8 @@ export function useChatSessions({
                 noteId: session.noteId,
                 title: session.title,
                 model: session.model,
+                provider: session.provider ?? null,
+                thinking: session.thinking ?? null,
                 messageCount: session.messages.length,
                 createdAt: session.createdAt,
                 updatedAt: session.updatedAt,
@@ -220,7 +229,11 @@ export function useChatSessions({
       } else {
         callbacksRef.current.showConversation([...session.messages])
       }
-      callbacksRef.current.onRestoreModel(session.model || null)
+      callbacksRef.current.onRestoreModel(
+        session.model
+          ? { model: session.model, provider: session.provider ?? '', thinking: session.thinking ?? '' }
+          : null,
+      )
       callbacksRef.current.onRestoreSessionExtras?.({
         resourceScope: session.resourceScope ?? null,
         customInstruction: session.customInstruction ?? null,
@@ -456,6 +469,8 @@ export function useChatSessions({
           const created = await createSession(noteId, {
             title,
             model: submission.request.model,
+            provider: submission.request.provider ?? '',
+            thinking: submission.request.thinking ?? '',
             messages,
             rebuild: true,
             ...extras,
@@ -525,11 +540,11 @@ export function useChatSessions({
     void refreshSessions().catch((error) => captureError(error, 'chat-history-load'))
   }
 
-  /** Remembers the model chosen in the conversation on screen. */
-  const saveModel = useCallback((modelId: string) => {
+  /** Remembers the model, source and thinking effort chosen in the conversation on screen. */
+  const saveModel = useCallback((modelId: string, provider: string, thinking: string) => {
     const id = activeChatRef.current.id
     if (!id) return
-    setSessionModel(id, modelId).catch((error) => captureError(error, 'chat-history-model'))
+    setSessionModel(id, modelId, provider, thinking).catch((error) => captureError(error, 'chat-history-model'))
   }, [])
 
   /** Remembers the source selection and custom instruction of the conversation on screen. */

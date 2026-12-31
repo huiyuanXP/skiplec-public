@@ -22,7 +22,6 @@ export interface PaperTranslation {
   model: string
   provider: string
   onSelectModel: (modelId: string, provider: string) => void
-  onSelectModelAuto: (modelId: string, provider: string) => void
   translateToolActive: boolean
   translateToolAvailable: boolean
   translateToolDisabled: boolean
@@ -55,12 +54,12 @@ export function usePaperTranslateMenu(translation: PaperTranslation): MenuEntry[
     purpose: 'translation',
     selectedModel: translation.model,
     selectedProvider: translation.provider,
-    onModelSelect: translation.onSelectModel,
-    onModelSelectAuto: translation.onSelectModelAuto,
   })
   const progressLabel = `${translation.translatedCount}/${translation.totalCount}`
   const VisibilityIcon = translation.translationsVisible ? EyeOff : Eye
   const modelEntries: MenuEntry[] = []
+  // A source that offers no model and explains nothing adds an empty heading to the menu.
+  const listedGroups = picker.groups.filter((group) => group.models.length > 0 || group.reason !== null)
 
   if (picker.defaultInvalidatedNotice) {
     modelEntries.push({
@@ -81,21 +80,36 @@ export function usePaperTranslateMenu(translation: PaperTranslation): MenuEntry[
       onSelect: () => undefined,
     })
   }
-  if (picker.pending) {
+  if (picker.status === 'loading') {
     modelEntries.push({
       id: 'translation-model-loading',
       label: t('Loading...'),
       disabled: true,
       onSelect: () => undefined,
     })
-  } else if (picker.models.length === 0) {
+  } else if (picker.loadProblem) {
+    modelEntries.push({
+      id: 'translation-model-load-error',
+      label: picker.loadProblem,
+      icon: <AlertCircle aria-hidden="true" />,
+      disabled: true,
+      danger: true,
+      onSelect: () => undefined,
+    })
+    modelEntries.push({
+      id: 'translation-model-retry',
+      label: t('Retry'),
+      icon: <RefreshCw aria-hidden="true" />,
+      onSelect: picker.retry,
+    })
+  } else if (listedGroups.length === 0) {
     modelEntries.push({
       id: 'translation-model-empty',
       label: picker.emptyLabel(),
       disabled: true,
       onSelect: () => undefined,
     })
-    if (IS_LOCAL_AUTH_MODE && !picker.loadProblem) {
+    if (IS_LOCAL_AUTH_MODE) {
       modelEntries.push({
         id: 'translation-model-settings',
         label: t('Open model settings'),
@@ -104,30 +118,62 @@ export function usePaperTranslateMenu(translation: PaperTranslation): MenuEntry[
       })
     }
   } else {
-    for (const model of picker.models) {
-      const hint = [model.endpointName, model.isDefault ? t('Default') : undefined]
+    for (const group of listedGroups) {
+      const groupTitle = [
+        group.label,
+        group.isDefaultEndpoint ? t('Default') : undefined,
+        group.billing === 'api'
+          ? t('Billed by API usage')
+          : group.billing === 'login'
+            ? t('Uses login quota')
+            : undefined,
+      ]
         .filter(Boolean)
         .join(' · ')
       modelEntries.push({
-        id: `translation-model:${model.id}`,
-        label: model.name || model.id,
-        userContent: true,
-        icon: <Cpu aria-hidden="true" />,
-        hint: hint || undefined,
-        checked: model.isSelected,
-        onSelect: () => {
-          if (model.endpointId) translation.onSelectModel(model.id, model.endpointId)
-        },
+        kind: 'heading',
+        id: `translation-source:${group.source}`,
+        label: groupTitle,
       })
+      if (group.reason) {
+        // A heading wraps, so a long reason keeps its start command readable.
+        modelEntries.push({
+          kind: 'heading',
+          id: `translation-source-reason:${group.source}`,
+          label: group.reason,
+        })
+      }
+      if (group.retryable) {
+        modelEntries.push({
+          id: `translation-source-retry:${group.source}`,
+          label: t('Check again'),
+          icon: <RefreshCw aria-hidden="true" />,
+          onSelect: picker.retry,
+        })
+      }
+      for (const option of group.models) {
+        const disabled = Boolean(group.reason || option.reason)
+        const hint =
+          option.reason && option.reason !== group.reason
+            ? option.reason
+            : option.isDefault
+              ? t('Default')
+              : undefined
+        modelEntries.push({
+          id: `translation-model:${option.source}:${option.id}`,
+          label: option.label || option.id,
+          ariaLabel: `${option.label || option.id} · ${group.label}`,
+          userContent: true,
+          icon: <Cpu aria-hidden="true" />,
+          hint,
+          checked: option.isSelected,
+          disabled,
+          onSelect: () => {
+            if (!disabled) translation.onSelectModel(option.id, option.source)
+          },
+        })
+      }
     }
-  }
-  if (picker.canRetry) {
-    modelEntries.push({
-      id: 'translation-model-retry',
-      label: t('Retry'),
-      icon: <RefreshCw aria-hidden="true" />,
-      onSelect: picker.retry,
-    })
   }
   if (picker.saving) {
     if (modelEntries.length > 0) modelEntries.push({ kind: 'separator', id: 'translation-model-save-separator' })

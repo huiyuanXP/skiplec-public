@@ -214,6 +214,8 @@ def test_agent_provider_generates_the_outline_for_review(authenticated_client_wi
     assert task.result["outline_review"]["provider"] == "agent:codex"
     assert task.result["outline_review"]["chapter_model"] == CHAPTER_MODEL
     assert task.result["outline_review"]["chapter_provider"] == "chapters"
+    # The knowledge scan reads this when the outline is written without a review.
+    assert task.result["chapter_selection"] == {"model": CHAPTER_MODEL, "provider": "chapters"}
     assert (folder / "note_parts" / "outline.json").exists()
     saved = json.loads((folder / "note_parts" / "outline.json").read_text(encoding="utf-8"))
     assert saved["lecture_title"] == "CS1-L1-Search"
@@ -286,8 +288,8 @@ def test_chapter_provider_external_agent_is_rejected_with_the_reason(
         )
     assert response.status_code == 422
     detail = response.json()["detail"]
-    assert "runs one-shot tasks in Skiplec" in detail
-    assert "Choose a Pi model for this step." in detail
+    assert "not supported for this step yet" in detail
+    assert "Choose an API model for this step." in detail
     get_service.assert_not_called()
 
 
@@ -320,9 +322,8 @@ def test_external_provider_runs_stream_v2_and_manual_chaptered_explains_streamin
         "/api/file_parser/generate-note",
         data={"task_folder": "daemon-task", "model": MODEL, "provider": "agent:codex", "mode": "chaptered"},
     )
-    assert manual.status_code == 422
-    assert "runs one-shot tasks in Skiplec" in manual.json()["detail"]
-    assert "Choose a Pi model for this step." in manual.json()["detail"]
+    assert manual.status_code == 400
+    assert "chapter_model" in manual.json()["detail"]
 
 
 def test_single_note_stream_with_external_agent_succeeds(authenticated_client_with_user, folder, created):
@@ -463,6 +464,7 @@ def test_reviewed_agent_outline_writes_chapters_with_the_builtin_pi_chapter_mode
     assert task_manager.get_task(task.id).result["note_selection"] == {
         "model": CHAPTER_MODEL,
         "provider": "chapters",
+        "mode": "chaptered",
     }
 
 

@@ -189,17 +189,18 @@ def test_stored_default_on_the_legacy_alias_stays_effective(monkeypatch):
     )
     monkeypatch.setattr(pcs, "_read_platform_row", lambda: row)
     monkeypatch.setattr(settings, "APP_MODE", "clerk")
+    from app.llm.model_catalog import load_model_catalog
     from app.llm.model_defaults_service import _resolve
     from app.llm.profile_store import Profile
     from app.llm.purpose_registry import PurposeDefinition
 
     stored = Profile(profile_id="p1", name="Legacy", provider_id="pi", endpoint_id="dmxapi", model="second")
+    catalog = load_model_catalog(_clerk(), role="user")
     resolved = _resolve(
         PurposeDefinition("chat"),
         "p1",
         {"p1": stored},
-        pcs.allowed_endpoints(_clerk()),
-        "user",
+        catalog,
     )
     assert (resolved.endpoint_id, resolved.model, resolved.source) == ("builtin", "second", "saved")
     assert resolved.profile == stored

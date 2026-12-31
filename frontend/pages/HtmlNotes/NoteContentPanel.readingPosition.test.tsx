@@ -30,8 +30,6 @@ const props = {
   isNoteEditEnabled: false,
   imageDescriptions: { slides: null, frames: null },
   retrySelection: null,
-  defaultModel: '',
-  provider: 'openai',
   tiptapEditorRef: { current: null },
   onRetryModelSelect: vi.fn(),
   onRetryStage: vi.fn(),

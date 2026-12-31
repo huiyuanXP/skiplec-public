@@ -1,8 +1,16 @@
 import { ApiError, type ApiClient } from './client'
 import type { TaskResponse, CombinedTaskResponse } from './types'
-import { uploadFilePresigned, shouldUsePresignedUpload } from './presignedUpload'
+import { uploadMaterialAdditionPresigned } from './presignedUpload'
 
-type Fields = Record<string, string>
+type Fields = Record<string, string | undefined>
+
+/** Skip fields whose getter cleared them, such as Agent-only fields after switching to an Endpoint. */
+function appendFields(body: FormData, fields: Fields): void {
+  for (const [name, value] of Object.entries(fields)) {
+    if (value !== undefined) body.append(name, value)
+  }
+}
+
 export type ResolveModelRejection = (
   rejection: NonNullable<ApiError['modelRejection']>,
   message: string,
@@ -22,7 +30,7 @@ export function registerDocumentParsingApi(api: ApiClient) {
       const submitted = { ...fields }
       const body = new FormData()
       upload.forEach((value, name) => body.append(name, value))
-      for (const [name, value] of Object.entries(submitted)) body.append(name, value)
+      appendFields(body, submitted)
       try {
         return await api.postForm<TaskResponse>(path, body, { waitSignal: signal })
       } catch (error) {
@@ -32,26 +40,19 @@ export function registerDocumentParsingApi(api: ApiClient) {
     }
   }
 
-  async function parseFile(
-    path: string,
-    file: File,
-    fields: Fields,
-    taskFolder: string,
-    onProgress?: (percent: number) => void,
+  function parseRecordingFromPresignedKey(
+    s3Key: string,
+    filename: string,
+    formFields: Fields,
+    subtitleFile?: File,
     signal?: AbortSignal,
     resolveRejection?: ResolveModelRejection,
-    subtitleFile?: File,
   ): Promise<TaskResponse> {
-    const { s3Key } = await uploadFilePresigned(
-      file, taskFolder, ({ percent }) => onProgress?.(Math.round(percent * 0.95)), signal,
-    )
     const upload = new FormData()
     upload.append('uploaded_s3_key', s3Key)
-    upload.append('uploaded_filename', file.name)
+    upload.append('uploaded_filename', filename)
     if (subtitleFile) upload.append('subtitle_file', subtitleFile)
-    const result = await createFromUpload(path, upload, fields, signal, resolveRejection)
-    onProgress?.(100)
-    return result
+    return createFromUpload('/file_parser/recording', upload, formFields, signal, resolveRejection)
   }
 
   return {
@@ -81,38 +82,25 @@ export function registerDocumentParsingApi(api: ApiClient) {
       return api.postFormWithProgress('/file_parser/recording', formData, onProgress)
     },
 
-    parseSlidesPresigned(
+    async addRecording(
       file: File,
       formFields: Fields,
       taskFolder: string,
       onProgress?: (percent: number) => void,
       signal?: AbortSignal,
-      resolveRejection?: ResolveModelRejection,
     ): Promise<TaskResponse> {
-      return parseFile('/file_parser/slides', file, formFields, taskFolder, onProgress, signal, resolveRejection)
+      const { s3Key } = await uploadMaterialAdditionPresigned(
+        file,
+        taskFolder,
+        ({ percent }) => onProgress?.(Math.round(percent * 0.95)),
+        signal,
+      )
+      const result = await parseRecordingFromPresignedKey(s3Key, file.name, formFields, undefined, signal)
+      onProgress?.(100)
+      return result
     },
 
-    parseRecordingPresigned(
-      file: File,
-      formFields: Fields,
-      taskFolder: string,
-      onProgress?: (percent: number) => void,
-      subtitleFile?: File,
-      signal?: AbortSignal,
-      resolveRejection?: ResolveModelRejection,
-    ): Promise<TaskResponse> {
-      // New notes need a reusable key even for small recordings. Enrichment can send them inline.
-      if (!resolveRejection && !shouldUsePresignedUpload(file)) {
-        const body = new FormData()
-        body.append('file', file)
-        for (const [name, value] of Object.entries(formFields)) body.append(name, value)
-        if (subtitleFile) body.append('subtitle_file', subtitleFile)
-        return api.postFormWithProgress('/file_parser/recording', body, onProgress, { waitSignal: signal })
-      }
-      return parseFile(
-        '/file_parser/recording', file, formFields, taskFolder, onProgress, signal, resolveRejection, subtitleFile,
-      )
-    },
+    parseRecordingFromPresignedKey,
 
     parseSlidesFromPresignedKeys(
       s3Keys: string[],

@@ -9,15 +9,21 @@ import json
 import os
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app.core.db import engine
 from app.core.db_models import AuthUser
+from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+from app.gateway.capabilities import Capability
+from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
+from app.llm.model_source import agent_provider_id
 
 
 def get_user_id_by_username(username: str) -> str | None:
@@ -49,6 +55,7 @@ def get_username_by_clerk_id(clerk_user_id: str) -> str | None:
 
 from app.billing.token_service import TokenService
 from app.core.config import settings
+from app.document_parsing.source_files import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, decode_subtitle  # noqa: F401
 from app.media_processing.frame_names import FRAME_PATTERN
 from app.media_processing.image_comparator import DEFAULT_SIMILARITY_THRESHOLD
 from app.shared.logger import get_logger
@@ -60,7 +67,7 @@ from app.shared.user_paths import resolve_user_task_folder
 logger = get_logger(__name__)
 
 # ── Curated model whitelists for regular (non-admin) users ──────────────
-# These are the canonical definitions served by /api/config/available-models.
+# These lists feed the model catalog purpose restrictions and validate_user_model_access.
 
 
 def _load_models_from_env(env_var: str, default_models: list[dict]) -> list[dict]:
@@ -153,9 +160,173 @@ def validate_user_model_access(role: str, model: str, purpose: str, provider: st
         )
 
 
-# File extension constants
-VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv", ".ts"}
-AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
+@dataclass(frozen=True)
+class NoteGenerationSelection:
+    """The validated source, writing mode and chapter source of one note generation request."""
+
+    provider: str
+    mode: str
+    chapter_model: str = ""
+    chapter_provider: str = ""
+
+
+def resolve_generation_mode(requested: str | None = None) -> str:
+    """Resolve the note writing mode through the chaptered pipeline."""
+    from app.note_generation.chaptered.pipeline import resolve_generation_mode as resolve
+
+    return resolve(requested)
+
+
+def note_generation_mode(provider: str, mode: str | None = None) -> str:
+    """The writing mode of ``provider``: an external Agent defaults to single, an Endpoint to the setting."""
+    requested = (mode or "").strip()
+    if agent_provider_id(provider) is not None:
+        return resolve_generation_mode(requested) if requested else "single"
+    return resolve_generation_mode(requested or None)
+
+
+def _requested_note_mode(provider: str, mode: str | None) -> str:
+    try:
+        return note_generation_mode(provider, mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def resolve_chapter_target(user: Any, chapter_model: str, chapter_provider: str) -> tuple[str, str]:
+    """Validate the tool-capable Endpoint that writes chapters after an external outline Agent."""
+    model = (chapter_model or "").strip()
+    if not model:
+        raise HTTPException(
+            status_code=400,
+            detail="External Agent Providers generate the outline only; pass chapter_model with a Pi model for the chapter stage.",
+        )
+    provider = (chapter_provider or "").strip()
+    resolved_provider = resolve_endpoint_for_dispatch(
+        user.clerk_user_id,
+        provider,
+        model,
+        needs=Capability.TOOLS,
+    )
+    validate_user_model_access(user.effective_role, model, "note_generation", resolved_provider)
+    return model, resolved_provider
+
+
+def resolve_note_generation_selection(
+    user: Any,
+    provider: str,
+    model: str,
+    mode: str | None = None,
+    chapter_model: str | None = None,
+    chapter_provider: str | None = None,
+) -> NoteGenerationSelection:
+    """Validate a note request's source, writing mode and chapter source against the user's models.
+
+    An external Agent source defaults to whole-note mode so it uses its own login quota; chaptered
+    Agent generation writes the outline on the Agent and the chapters on a tool-capable Endpoint.
+    An Endpoint source takes ``mode`` or ``NOTE_GENERATION_MODE`` and needs ``CHAT`` for a whole
+    note and ``TOOLS`` for chapters. Chapter fields apply to external Agent chaptered generation only.
+    """
+    source = (provider or "").strip()
+    if agent_provider_id(source) is not None:
+        generation_mode = _requested_note_mode(source, mode)
+        resolved_provider = resolve_endpoint_for_dispatch(
+            user.clerk_user_id, source, model, needs=Capability.CHAT
+        )
+        validate_user_model_access(user.effective_role, model, "note_generation", resolved_provider)
+        chapter_model_name, chapter_provider_name = (
+            resolve_chapter_target(user, chapter_model or "", chapter_provider or "")
+            if generation_mode == "chaptered"
+            else ("", "")
+        )
+        return NoteGenerationSelection(
+            resolved_provider, generation_mode, chapter_model_name, chapter_provider_name
+        )
+    generation_mode = _requested_note_mode(source, mode)
+    needs = Capability.TOOLS if generation_mode == "chaptered" else Capability.CHAT
+    resolved_provider = resolve_endpoint_for_dispatch(
+        user.clerk_user_id, source, model, needs=needs
+    )
+    validate_user_model_access(user.effective_role, model, "note_generation", resolved_provider)
+    return NoteGenerationSelection(resolved_provider, generation_mode)
+
+
+def saved_note_mode(task_result: Any) -> str | None:
+    """The writing mode recorded on a note task result, or None for a record written before modes were saved."""
+    if not isinstance(task_result, dict):
+        return None
+    for record in (task_result.get("note_selection"), task_result.get("outline_review"), task_result.get("workflow")):
+        if not isinstance(record, dict):
+            continue
+        mode = record.get("mode")
+        if isinstance(mode, str) and mode.strip():
+            return mode.strip()
+    return None
+
+
+def _selection_pair(
+    record: Any, model_key: str = "model", provider_key: str = "provider"
+) -> tuple[str, str] | None:
+    if not isinstance(record, Mapping):
+        return None
+    model = record.get(model_key)
+    provider = record.get(provider_key)
+    if not isinstance(model, str) or not isinstance(provider, str):
+        return None
+    model, provider = model.strip(), provider.strip()
+    if not model or not provider:
+        return None
+    return model, provider
+
+
+def saved_writer_selections(task_folder: str, clerk_user_id: str) -> list[tuple[str, str]]:
+    """Every (model, source) that wrote this note, from the newest writer task to the oldest.
+
+    Writer tasks are note generation (including stepwise regeneration that reran a note step)
+    and enrichment; failed and cancelled tasks are skipped. When an external Agent writes only
+    the outline, the chapter Endpoint is the source: it is recorded in
+    ``outline_review.chapter_model`` / ``chapter_provider`` or ``chapter_selection``.
+    """
+    tasks = [
+        task
+        for task_type in (TaskType.NOTE_GENERATION, TaskType.NOTE_ENRICHMENT)
+        for task in task_manager.get_tasks_by_folder(task_folder, clerk_user_id, task_type)
+    ]
+    tasks.sort(key=lambda task: task.created_at, reverse=True)
+    selections: list[tuple[str, str]] = []
+    for task in tasks:
+        if task.status in (TaskStatus.FAILED, TaskStatus.CANCELLED):
+            continue
+        result = task.result or {}
+        if task.type is TaskType.NOTE_ENRICHMENT:
+            selection = _selection_pair(result.get("workflow"))
+        else:
+            selection = (
+                _selection_pair(result.get("outline_review"), "chapter_model", "chapter_provider")
+                or _selection_pair(result.get("chapter_selection"))
+                or _selection_pair(result.get("note_selection"))
+            )
+        if selection is not None:
+            selections.append(selection)
+    return selections
+
+
+def saved_note_chapter(task_result: Any) -> tuple[str, str]:
+    """The chapter Endpoint recorded for an external Agent outline, from the task's saved selections."""
+    if not isinstance(task_result, dict):
+        return "", ""
+    for record, model_key, provider_key in (
+        (task_result.get("outline_review"), "chapter_model", "chapter_provider"),
+        (task_result.get("chapter_selection"), "model", "provider"),
+        (task_result.get("workflow"), "chapter_model", "chapter_provider"),
+    ):
+        if not isinstance(record, dict):
+            continue
+        model = (record.get(model_key) or "").strip()
+        provider = (record.get(provider_key) or "").strip()
+        if model and provider:
+            return model, provider
+    return "", ""
+
 
 # Pre-compiled regex patterns for splitters
 SLIDE_PATTERN = re.compile(r"page_(\d+)\.png", re.IGNORECASE)
@@ -242,18 +413,13 @@ def pdf_to_images(
 
 
 def read_subtitle_file(subtitle_file_path: str) -> str:
-    """Read subtitle file with multiple encoding attempts."""
+    """Read a subtitle file through the shared encoding rules with uniform newlines."""
     if not os.path.exists(subtitle_file_path):  # local-ok: subtitle file is uploaded to local disk before processing
         raise FileNotFoundError(f"Subtitle file not found: {subtitle_file_path}")
 
-    for encoding in ["utf-8", "utf-8-sig", "latin-1", "gbk", "cp1252"]:
-        try:
-            with open(subtitle_file_path, encoding=encoding) as f:
-                return f.read()
-        except UnicodeDecodeError:
-            continue
-
-    raise ValueError("Failed to read subtitle file with any supported encoding")
+    with open(subtitle_file_path, "rb") as handle:
+        data = handle.read()
+    return decode_subtitle(data).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def upload_to_s3_or_raise(file_path: str, key: str, error_context: str) -> None:

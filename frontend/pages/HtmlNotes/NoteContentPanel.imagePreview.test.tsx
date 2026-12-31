@@ -141,8 +141,6 @@ function makeProps(overrides: Record<string, unknown> = {}) {
       frames: null,
     },
     retrySelection: null,
-    defaultModel: '',
-    provider: 'openai',
     iframeRef: createRef<HTMLIFrameElement>(),
     tiptapEditorRef: createRef<TiptapEditorRef>(),
     onRetryModelSelect: vi.fn(),

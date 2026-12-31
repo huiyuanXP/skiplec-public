@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { endpointSignature } from '../lib/endpointState'
 import { captureError } from '../lib/errors'
+import { announceModelConfigChange } from '../lib/modelConfigSync'
 import { apiService } from '../services/api'
 import { ApiError } from '../services/api/client'
 import { useEndpointConfig } from './EndpointConfigContext'
@@ -101,6 +102,7 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
         }
         throw saveError
       }
+      announceModelConfigChange()
       restartPendingRefresh()
       setProfiles((current) =>
         sortProfiles([...current.filter((profile) => profile.profile_id !== saved.profile_id), saved]),
@@ -121,6 +123,7 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
         }
         throw deleteError
       }
+      announceModelConfigChange()
       restartPendingRefresh()
       setProfiles((current) => current.filter((profile) => profile.profile_id !== profileId))
     },
@@ -130,6 +133,7 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
   const updateProvider = useCallback(
     async (providerId: string, update: AgentProviderUpdateRequest): Promise<AgentProvider> => {
       const saved = await apiService.updateAgentProvider(providerId, update)
+      announceModelConfigChange()
       restartPendingRefresh()
       setProviders((current) =>
         current.map((provider) => (provider.provider_id === saved.provider_id ? saved : provider)),

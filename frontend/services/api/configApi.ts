@@ -1,20 +1,16 @@
 import type { ApiClient } from './client'
 import type {
-  AvailableModelsResponse,
   Model,
   EndpointConfig,
   EndpointConfigListResponse,
   EndpointConfigUpsertRequest,
   EndpointConnectionResponse,
+  ModelCatalogResponse,
   TaskCall,
 } from './types'
 
 export function registerConfigApi(api: ApiClient) {
   return {
-    getAvailableModels(): Promise<AvailableModelsResponse> {
-      return api.get('/config/available-models')
-    },
-
     getTaskCalls(taskIds: string[]): Promise<{ calls: TaskCall[] }> {
       const params = new URLSearchParams()
       for (const id of taskIds) params.append('task_id', id)
@@ -52,6 +48,10 @@ export function registerConfigApi(api: ApiClient) {
 
     getEndpointModels(endpointId: string): Promise<{ models: Model[] }> {
       return api.get(`/config/endpoints/${encodeURIComponent(endpointId)}/models`)
+    },
+
+    getModelCatalog(): Promise<ModelCatalogResponse> {
+      return api.get('/settings/model-catalog')
     },
   }
 }

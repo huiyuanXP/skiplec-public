@@ -19,6 +19,7 @@ from app.core.db_models import (
     PurposeDefaultRow,
 )
 from app.llm import agent_provider_registry, endpoint_config_service, profile_store, url_security
+from app.llm.endpoint_config_service import DispatchSelectionError
 from app.llm.model_defaults_service import (
     resolve_model_default,
     resolve_model_defaults,
@@ -57,6 +58,11 @@ def clean_defaults(unified_authenticated_client):
 @pytest.fixture(autouse=True)
 def local_url_policy(monkeypatch):
     monkeypatch.setattr(url_security, "settings", SimpleNamespace(is_local_mode=True))
+
+
+@pytest.fixture(autouse=True)
+def no_daemon_catalog(monkeypatch):
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: [])
 
 
 def _create_endpoint(
@@ -142,38 +148,40 @@ def test_response_has_every_purpose_and_falls_back_when_nothing_is_saved(
             "model",
             "source",
             "invalidated",
+            "thinking",
         }
         assert entry["profile_id"] is None and entry["profile_name"] is None
         assert entry["source"] == "fallback"
         assert entry["invalidated"] is None
         assert entry["endpoint_id"] == ""
         assert entry["model"] == ""
+        assert entry["thinking"] == ""
 
 
-def test_resolution_reads_profiles_and_endpoints_once_per_request(
+def test_resolution_reads_profiles_and_catalog_once_per_request(
     unified_authenticated_client, monkeypatch
 ):
     from app.llm import model_defaults_service as service
 
-    calls = {"profiles": 0, "endpoints": 0}
+    calls = {"profiles": 0, "catalog": 0}
     original_profiles = profile_store.list_profiles
-    original_endpoints = service.allowed_endpoints
+    original_catalog = service.load_model_catalog
 
     def count_profiles(clerk_user_id):
         calls["profiles"] += 1
         return original_profiles(clerk_user_id)
 
-    def count_endpoints(clerk_user_id):
-        calls["endpoints"] += 1
-        return original_endpoints(clerk_user_id)
+    def count_catalog(clerk_user_id, *, role="user"):
+        calls["catalog"] += 1
+        return original_catalog(clerk_user_id, role=role)
 
     monkeypatch.setattr(profile_store, "list_profiles", count_profiles)
-    monkeypatch.setattr(service, "allowed_endpoints", count_endpoints)
+    monkeypatch.setattr(service, "load_model_catalog", count_catalog)
     monkeypatch.setattr("app.paper_reader.settings_service.read_legacy_translation_model", lambda _u: None)
 
     _defaults(unified_authenticated_client)
 
-    assert calls == {"profiles": 1, "endpoints": 1}
+    assert calls == {"profiles": 1, "catalog": 1}
 
 
 def test_save_read_and_echo_one_purpose(unified_authenticated_client):
@@ -270,6 +278,9 @@ def test_removing_a_model_invalidates_the_saved_profile_and_falls_back(
         "model": "m2",
         "reason": "model_unavailable",
     }
+    with pytest.raises(DispatchSelectionError) as refused:
+        resolve_model_default(USER, "testuser", "vibe_study")
+    assert (refused.value.code, refused.value.model) == ("model_unavailable", "m2")
 
 
 def test_knowledge_suggestion_follows_note_generation_default(unified_authenticated_client):
@@ -303,6 +314,7 @@ def test_saving_a_profile_reference_uses_that_profile(unified_authenticated_clie
         "model": "m2",
         "source": "saved",
         "invalidated": None,
+        "thinking": "",
     }
 
 
@@ -384,7 +396,7 @@ def test_external_provider_profile_is_rejected_for_chat_defaults_with_reason(
 
     assert response.status_code == 422
     assert "tool loop" in response.json()["detail"]
-    assert "Pi" in response.json()["detail"]
+    assert "API model" in response.json()["detail"]
     assert _defaults(unified_authenticated_client)["chat"]["source"] == "fallback"
 
 
@@ -410,6 +422,7 @@ def test_external_provider_profile_is_saved_and_resolved_for_a_chat_capability_p
         "model": "claude-opus-5-6",
         "source": "saved",
         "invalidated": None,
+        "thinking": "",
     }
     resolved = resolve_model_default(USER, "testuser", "note_generation")
     assert (resolved.endpoint_id, resolved.model, resolved.source) == (
@@ -501,11 +514,9 @@ def test_regular_user_can_save_an_external_profile_with_a_visible_model(
     assert entry["endpoint_id"] == "agent:claude"
 
 
-def test_external_catalog_is_read_once_per_request_and_only_when_referenced(
+def test_catalog_is_loaded_once_per_request(
     unified_authenticated_client, monkeypatch
 ):
-    from app.llm import model_defaults_service as service
-
     calls = {"daemon": 0}
     catalog = _claude_catalog()
 
@@ -519,8 +530,7 @@ def test_external_catalog_is_read_once_per_request_and_only_when_referenced(
     )
 
     _defaults(unified_authenticated_client)
-    assert calls["daemon"] == 0
-    assert service is not None
+    assert calls["daemon"] == 1
 
     _insert_profile(
         "p_claude",
@@ -529,9 +539,11 @@ def test_external_catalog_is_read_once_per_request_and_only_when_referenced(
         endpoint_id="",
         model="claude-opus-5-6",
     )
-    _save(unified_authenticated_client, "translation", {"profile_id": "p_claude"})
     calls["daemon"] = 0
+    _save(unified_authenticated_client, "translation", {"profile_id": "p_claude"})
+    assert calls["daemon"] == 1
 
+    calls["daemon"] = 0
     _defaults(unified_authenticated_client)
     assert calls["daemon"] == 1
 
@@ -718,8 +730,9 @@ def test_data_api_runtime_reads_writes_and_falls_back_through_the_repository(mon
     monkeypatch.setattr(repository, "save_purpose_default", save_purpose_default)
     monkeypatch.setattr(repository, "seed_purpose_default", seed_purpose_default)
     monkeypatch.setattr(
-        "app.llm.model_defaults_service.allowed_endpoints", lambda _uid: [endpoint]
+        "app.llm.model_catalog.allowed_endpoints", lambda _uid: [endpoint]
     )
+    monkeypatch.setattr("app.llm.model_catalog.list_agent_providers", lambda _uid: [])
     monkeypatch.setattr(
         "app.paper_reader.settings_service.read_legacy_translation_model", lambda _username: None
     )
@@ -768,8 +781,9 @@ def test_data_api_runtime_resolves_null_default_to_fallback(monkeypatch):
         lambda *_args: None,
     )
     monkeypatch.setattr(
-        "app.llm.model_defaults_service.allowed_endpoints", lambda _uid: [endpoint]
+        "app.llm.model_catalog.allowed_endpoints", lambda _uid: [endpoint]
     )
+    monkeypatch.setattr("app.llm.model_catalog.list_agent_providers", lambda _uid: [])
     monkeypatch.setattr(
         "app.paper_reader.settings_service.read_legacy_translation_model", lambda _username: None
     )
@@ -870,3 +884,74 @@ def test_absent_legacy_file_is_read_only_once(monkeypatch):
         result = resolve_model_defaults(USER, "testuser")["translation"]
         assert result.source == "fallback" and result.invalidated is None
     read.assert_called_once_with("testuser")
+
+
+def test_direct_save_keeps_external_thinking_and_reuses_one_profile(
+    unified_authenticated_client, monkeypatch
+):
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog())
+    body = {"endpoint_id": "agent:claude", "model": "claude-opus-5-6", "thinking": "high"}
+
+    first = _save(unified_authenticated_client, "note_generation", body)
+
+    assert (first["endpoint_id"], first["model"], first["thinking"], first["source"]) == (
+        "agent:claude",
+        "claude-opus-5-6",
+        "high",
+        "saved",
+    )
+    assert first["profile_name"] == "Claude Code · claude-opus-5-6 · high"
+    second = _save(unified_authenticated_client, "note_generation", body)
+    assert second == first
+    assert _defaults(unified_authenticated_client)["note_generation"] == first
+    assert [profile.profile_id for profile in profile_store.list_profiles(USER)] == [
+        first["profile_id"]
+    ]
+
+
+def test_direct_save_rejects_an_external_source_for_a_tool_purpose_with_its_reason(
+    unified_authenticated_client, monkeypatch
+):
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog())
+
+    response = unified_authenticated_client.put(
+        "/api/settings/model-defaults/chat",
+        json={"endpoint_id": "agent:claude", "model": "claude-opus-5-6"},
+    )
+
+    assert response.status_code == 422
+    assert "tool loop" in response.json()["detail"]
+    assert "API model" in response.json()["detail"]
+    assert profile_store.list_profiles(USER) == []
+
+
+def test_saving_the_same_model_on_each_endpoint_resolves_to_that_endpoint(
+    unified_authenticated_client,
+):
+    _create_endpoint(unified_authenticated_client, "first", models=("shared",))
+    _create_endpoint(unified_authenticated_client, "second", models=("shared",))
+
+    second = _save(
+        unified_authenticated_client, "chat", {"endpoint_id": "second", "model": "shared"}
+    )
+    assert (second["endpoint_id"], second["model"], second["source"]) == (
+        "second",
+        "shared",
+        "saved",
+    )
+    assert resolve_model_default(USER, "testuser", "chat").endpoint_id == "second"
+
+    first = _save(
+        unified_authenticated_client, "chat", {"endpoint_id": "first", "model": "shared"}
+    )
+    assert (first["endpoint_id"], first["model"], first["source"]) == (
+        "first",
+        "shared",
+        "saved",
+    )
+    resolved = resolve_model_default(USER, "testuser", "chat")
+    assert (resolved.endpoint_id, resolved.model, resolved.source) == (
+        "first",
+        "shared",
+        "saved",
+    )

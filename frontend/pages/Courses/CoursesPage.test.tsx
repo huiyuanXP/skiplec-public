@@ -8,7 +8,6 @@ import { controlPrimaryButton } from '@/components/ui/controls'
 import { CoursesPage } from './CoursesPage'
 import { renderSlotTree, settleLazyContent } from '../../test/slotHarness'
 import { CURRENT_COURSE_STORAGE_KEY } from './currentCourse'
-import { __resetAvailableModelsCache } from '../../components/UserModelSelector'
 import { setTestLanguage, testChineseErrors } from '@/test/localeI18n'
 
 vi.mock('react-i18next', async () => (await import('@/test/localeI18n')).keyLabelMock)
@@ -24,7 +23,6 @@ const { api, captureError } = vi.hoisted(() => ({
     setCoursePrerequisites: vi.fn(),
     listCheatSheets: vi.fn(),
     listCourseProgress: vi.fn(),
-    getAvailableModels: vi.fn(),
   },
   captureError: vi.fn((error: unknown) => (error instanceof Error ? error.message : String(error))),
 }))
@@ -36,14 +34,9 @@ vi.mock('../../services/api', async (importOriginal) => ({
 
 vi.mock('../../lib/errors', () => ({ captureError }))
 
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => ({
-    activeEndpoint: { endpoint_id: 'p1', display_name: 'Endpoint One', model_ids: [] },
-    endpoints: [],
-    chatModels: [],
-    isLoading: false,
-    modelsError: null,
-  }),
+vi.mock('../../contexts/ModelCatalogContext', () => ({
+  useModelCatalog: () => ({ sources: [], status: 'ready', error: null, refresh: async () => undefined }),
+  useOptionalModelCatalog: () => ({ sources: [], status: 'ready', error: null, refresh: async () => undefined }),
 }))
 
 vi.mock('../../contexts/ModelDefaultsContext', () => ({
@@ -128,15 +121,8 @@ describe('CoursesPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    __resetAvailableModelsCache()
     api.listCourses.mockResolvedValue([calculus, algebra, ml])
     api.listCourseProgress.mockResolvedValue([])
-    api.getAvailableModels.mockResolvedValue({
-      note_generation: [],
-      slide_parsing: [],
-      lecture_parsing: [],
-      parsing: [],
-    })
   })
 
   it('shows a loading state before the list arrives', () => {

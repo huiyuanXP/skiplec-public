@@ -15,7 +15,7 @@ import {
 } from './noteEnrichmentFlow'
 
 vi.mock('../../services/api', () => ({
-  apiService: { parseRecordingPresigned: vi.fn(), enrichNote: vi.fn(), cancelTask: vi.fn() },
+  apiService: { addRecording: vi.fn(), enrichNote: vi.fn(), cancelTask: vi.fn() },
 }))
 vi.mock('./noteGenerationTaskPoller', () => ({ watchTaskWithStage: vi.fn() }))
 vi.mock('../../lib/errors', () => ({ captureError: (error: Error) => error.message }))
@@ -52,7 +52,7 @@ describe('runNoteEnrichmentFlow', () => {
       fetchNotes: vi.fn().mockResolvedValue(undefined),
       onNoteEnriched: vi.fn(),
     }
-    vi.mocked(apiService.parseRecordingPresigned).mockResolvedValue({
+    vi.mocked(apiService.addRecording).mockResolvedValue({
       task_id: 'rec-1',
       status: 'pending',
       message: '',
@@ -77,7 +77,7 @@ describe('runNoteEnrichmentFlow', () => {
 
     await runNoteEnrichmentFlow(request, callbacks, deps)
 
-    expect(apiService.parseRecordingPresigned).toHaveBeenCalledWith(
+    expect(apiService.addRecording).toHaveBeenCalledWith(
       recording,
       {
         model: 'gpt-5',
@@ -88,7 +88,6 @@ describe('runNoteEnrichmentFlow', () => {
       },
       'folder-1',
       expect.any(Function),
-      undefined,
       expect.any(AbortSignal),
     )
     const generatingId = vi.mocked(watchTaskWithStage).mock.calls[0][2]
@@ -164,7 +163,7 @@ describe('runNoteEnrichmentFlow', () => {
 
   it('cancels the parse task created during a successful deletion without polling', async () => {
     let resolveUpload!: (response: { task_id: string; status: string; message: string }) => void
-    vi.mocked(apiService.parseRecordingPresigned).mockReturnValueOnce(
+    vi.mocked(apiService.addRecording).mockReturnValueOnce(
       new Promise((resolve) => {
         resolveUpload = resolve
       }),
@@ -193,7 +192,7 @@ describe('runNoteEnrichmentFlow', () => {
 
   it('continues enrichment when the deletion in flight fails while the upload returns', async () => {
     let resolveUpload!: (response: { task_id: string; status: string; message: string }) => void
-    vi.mocked(apiService.parseRecordingPresigned).mockReturnValueOnce(
+    vi.mocked(apiService.addRecording).mockReturnValueOnce(
       new Promise((resolve) => {
         resolveUpload = resolve
       }),
@@ -314,7 +313,7 @@ describe('runNoteEnrichmentFlow', () => {
     })
     await retry
 
-    expect(apiService.parseRecordingPresigned).toHaveBeenCalledTimes(1)
+    expect(apiService.addRecording).toHaveBeenCalledTimes(1)
     expect(apiService.enrichNote).toHaveBeenCalledTimes(2)
     expect(vi.mocked(apiService.enrichNote).mock.calls[1]).toEqual([
       'folder-1',
@@ -354,7 +353,7 @@ describe('runNoteEnrichmentFlow', () => {
     vi.mocked(watchTaskWithStage).mockResolvedValueOnce({ success: true, taskId: 'enrich-3', result: {} })
     await retryNoteEnrichmentFlow(state[0], { model: 'gpt-5', provider: 'owned' }, callbacks, deps)
 
-    expect(apiService.parseRecordingPresigned).toHaveBeenCalledTimes(1)
+    expect(apiService.addRecording).toHaveBeenCalledTimes(1)
     expect(vi.mocked(apiService.enrichNote).mock.calls[2]).toEqual([
       'folder-1',
       { model: 'gpt-5', provider: 'owned', recordingTaskId: 'rec-1' },

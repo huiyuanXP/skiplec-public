@@ -34,6 +34,7 @@ from app.document_parsing.task_service import (
 )
 from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
 from app.note_generation.chaptered.writer import GenerationCancelled
+from app.notes.note_helpers import NOTE_EXTENSIONS, _is_auxiliary_note_file
 from app.persistence.locking import held_lock
 from app.persistence.outage import is_database_outage
 from app.shared.logger import get_logger
@@ -265,6 +266,8 @@ def _upload_dir_to_s3(s3: S3Service, local_dir: str, s3_prefix: str) -> list[str
     cached on this machine can be older than the stored one. ``transcript_chunks``
     stays out too: transcription stores and clears those chunk results itself, so
     uploading the shared work directory would race its cleanup or restore cleared files.
+    The note itself stays out: every save already stored it, and this machine can still
+    hold the copy from before a rename, which would come back as a second, older note.
 
     Raises UploadFailed when the directory is missing or any file is not stored,
     so callers never treat a partial upload as complete.
@@ -282,6 +285,8 @@ def _upload_dir_to_s3(s3: S3Service, local_dir: str, s3_prefix: str) -> list[str
         if not path.is_file() or relative.parts[0] == "note_parts":
             continue
         if relative.parts[: len(chunk_parts)] == chunk_parts:
+            continue
+        if len(relative.parts) == 1 and path.suffix.lower() in NOTE_EXTENSIONS and not _is_auxiliary_note_file(path.name):
             continue
         if any(part.startswith(MEDIA_STAGING_PREFIX) for part in relative.parts):
             continue
@@ -671,9 +676,13 @@ def dispatch_slides_and_recording_subtasks(
     language: str,
     task_folder: str,
     provider: str = "",
+    note_provider: str = "",
     slides_model: str | None = None,
     recording_model: str | None = None,
     note_model: str | None = None,
+    mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
     slides_spec: dict | None = None,
     recording_spec: dict | None = None,
 ):
@@ -693,6 +702,7 @@ def dispatch_slides_and_recording_subtasks(
     effective_slides_model = slides_model or model
     effective_recording_model = recording_model or model
     effective_note_model = note_model or model
+    effective_note_provider = note_provider or provider
 
     slides_run_id = start_run("celery", slides_task_id)
     recording_run_id = start_run("celery", recording_task_id)
@@ -729,7 +739,10 @@ def dispatch_slides_and_recording_subtasks(
         username,
         language,
         note_task_id,
-        provider,
+        provider=effective_note_provider,
+        mode=mode,
+        chapter_model=chapter_model,
+        chapter_provider=chapter_provider,
     ).set(queue=notes_queue, task_id=notes_run_id)
 
     try:
@@ -764,10 +777,14 @@ def celery_process_slides_and_recording_task(
     language: str,
     task_folder: str,
     provider: str = "",
+    note_provider: str = "",
     use_subtask_dispatch: bool = False,
     slides_model: str | None = None,
     recording_model: str | None = None,
     note_model: str | None = None,
+    mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
     slides_spec: dict | None = None,
     recording_spec: dict | None = None,
 ):
@@ -799,9 +816,13 @@ def celery_process_slides_and_recording_task(
                 language=language,
                 task_folder=task_folder,
                 provider=provider,
+                note_provider=note_provider,
                 slides_model=effective_slides_model,
                 recording_model=effective_recording_model,
                 note_model=effective_note_model,
+                mode=mode,
+                chapter_model=chapter_model,
+                chapter_provider=chapter_provider,
                 slides_spec=slides_spec,
                 recording_spec=recording_spec,
             )
@@ -871,7 +892,10 @@ def celery_process_slides_and_recording_task(
                 username=username,
                 language=language,
                 note_task_id=note_task_id,
-                provider=provider,
+                provider=note_provider or provider,
+                mode=mode,
+                chapter_model=chapter_model,
+                chapter_provider=chapter_provider,
             )
         )
 
@@ -915,6 +939,8 @@ def celery_generate_notes_task(
     note_task_id: str = None,
     provider: str = "",
     mode: str | None = None,
+    chapter_model: str = "",
+    chapter_provider: str = "",
 ):
     """
     Generate notes from completed slides and recording tasks.
@@ -990,6 +1016,8 @@ def celery_generate_notes_task(
                 note_task_id,
                 provider=effective_provider,
                 mode=mode,
+                chapter_model=chapter_model,
+                chapter_provider=chapter_provider,
             )
         )
         return f"Note generation task {note_task_id} completed"

@@ -30,7 +30,14 @@ export interface SessionInput {
     content: string
     images?: { data: string; mime_type: string }[]
   }[]
-  model: { id: string; accepts_images: boolean; max_tokens: number; temperature?: number; context_window?: number }
+  model: {
+    id: string
+    accepts_images: boolean
+    max_tokens: number
+    temperature?: number
+    context_window?: number
+    effort?: string
+  }
   gateway: Endpoint
   mcp?: Endpoint
   tools: SessionTool[]
@@ -139,6 +146,7 @@ export async function runSession(
     signal?.throwIfAborted()
     if (input.messages.at(-1)?.role !== 'user') throw new Error('The last message must be a user message')
     const model = sessionModel(input)
+    const effort = input.model.effort
     const agent = createAgent({
       model,
       systemPrompt: input.system,
@@ -157,6 +165,15 @@ export async function runSession(
           maxRetries: 0,
           maxTokens: model.maxTokens,
           temperature: input.model.temperature ?? 0.7,
+          ...(effort
+            ? {
+                // pi's ThinkingLevel has no "none" or "max", so write the gateway's field directly.
+                onPayload: (payload: unknown) => ({
+                  ...(payload as Record<string, unknown>),
+                  reasoning_effort: effort,
+                }),
+              }
+            : {}),
         })
       },
     })

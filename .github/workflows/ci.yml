@@ -112,6 +112,12 @@ jobs:
         if: matrix.install == 'frontend' || matrix.install == 'frontend-browser' || matrix.install == 'frontend-container' || matrix.install == 'build'
         run: npm ci
 
+      - name: Install system fonts for browser checks
+        if: matrix.install == 'frontend-browser'
+        # The fonts scenario checks that Japanese, Korean and Traditional Chinese use the system faces.
+        # Without the DejaVu fallback, Chromium leaves some bundled Chinese slices unrequested.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core
+
       - name: Install browser for smoke tests
         if: matrix.install == 'frontend-browser' || matrix.install == 'frontend-container'
         run: npx playwright install --only-shell chromium

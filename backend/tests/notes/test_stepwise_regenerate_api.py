@@ -235,6 +235,7 @@ class TestCatalog:
         assert list(steps) == ["slides", "outline", "chapter:1", "chapter:2", "repair"]
         assert steps["slides"]["reads"] == ["slides"]
         assert steps["slides"]["can_keep"] is True and steps["slides"]["can_regenerate"] is False
+        assert steps["slides"]["provider"] is None
         assert steps["outline"]["reads"] == ["slides"]
         assert steps["outline"]["depends_on"] == ["slides"]
         assert steps["chapter:2"]["depends_on"] == ["outline", "slides"]
@@ -1025,6 +1026,7 @@ class TestChapterRegeneration:
         task = task_manager.get_task(response.headers["X-Task-Id"])
         assert task.status == TaskStatus.COMPLETED
         assert task.result["note_base_version"] == 0
+        assert task.result["note_selection"] == {"model": MODEL, "provider": "", "mode": "chaptered"}
         content = (folder / "note.md").read_text(encoding="utf-8")
         assert "old intro" in content and "new graphs" in content
         assert "Previous note" not in content
@@ -1462,7 +1464,7 @@ class TestSourceRegeneration:
             ) as dispatch,
             patch.object(streaming_mod.note_store, "save_note") as save,
         ):
-            response = _post(client, plan)
+            response = _post(client, plan, model="")
         created.append(response.headers["X-Task-Id"])
 
         assert response.status_code == 200
@@ -1483,7 +1485,9 @@ class TestSourceRegeneration:
         assert seen["task"].short_id == "test-task" and seen["task"].model == SLIDES_MODEL
         assert seen["task"].status == TaskStatus.COMPLETED
         save.assert_not_called()
-        assert task_manager.get_task(response.headers["X-Task-Id"]).status == TaskStatus.COMPLETED
+        task = task_manager.get_task(response.headers["X-Task-Id"])
+        assert task.status == TaskStatus.COMPLETED
+        assert "note_selection" not in task.result
         assert (folder / "note.md").read_text(encoding="utf-8") == "# Previous note\n\nold content"
         committed = json.loads((folder / "slides_img" / "all_pages.json").read_text(encoding="utf-8"))
         assert committed == {"page_001": {"detailed_markdown": "new slide"}}
@@ -1761,7 +1765,10 @@ class TestSourceRegeneration:
                 "inputs": {"keys": [f"users/{username}/tasks/test-task/later.pdf"]},
             },
         )
-        plan = _plan(client.get(CATALOG_URL).json(), {"slides"})
+        catalog = client.get(CATALOG_URL).json()
+        slides = next(step for step in catalog["steps"] if step["id"] == "slides")
+        assert slides["provider"] == "saved-slides-provider"
+        plan = _plan(catalog, {"slides"})
         seen: dict = {}
 
         with (
@@ -1812,6 +1819,7 @@ class TestSourceRegeneration:
         catalog = client.get(CATALOG_URL).json()
         screenshots = next(step for step in catalog["steps"] if step["id"] == "screenshots")
         assert screenshots["can_regenerate"] is True and screenshots["model"] == SLIDES_MODEL
+        assert screenshots["provider"] == "saved-recording-provider"
         plan = _plan(catalog, {"screenshots"})
         seen: dict = {}
 

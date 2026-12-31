@@ -71,8 +71,7 @@ function box(props: Partial<Parameters<typeof RetellBox>[0]> = {}) {
       target={{ ...NOTE_REPLY }}
       original={<p>Reference</p>}
       stem="How does it work?"
-      model="test-model"
-      provider="test-provider"
+      selection={{ model: 'test-model', provider: 'test-provider' }}
       {...props}
     />
   )

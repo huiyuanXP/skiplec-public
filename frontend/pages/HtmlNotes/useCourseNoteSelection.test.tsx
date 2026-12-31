@@ -12,13 +12,6 @@ import { useCourseNoteSelection } from './useCourseNoteSelection'
 import { useNoteManagement } from './useNoteManagement'
 
 const h = vi.hoisted(() => ({
-  openAI: {
-    config: { apiKey: '', baseUrl: '', selectedModels: ['alpha-model'] },
-    availableModels: [
-      { id: 'alpha-model', name: 'Alpha' },
-      { id: 'beta-model', name: 'Beta' },
-    ],
-  },
   cache: {
     fetchNotesList: vi.fn(),
     addNoteToCache: vi.fn(),
@@ -44,10 +37,6 @@ vi.mock('react-i18next', () => ({
     t: (key: string, params?: Record<string, unknown>) =>
       params ? key.replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name] ?? '')) : key,
   }),
-}))
-
-vi.mock('../../contexts/EndpointConfigContext', () => ({
-  useEndpointConfig: () => h.openAI,
 }))
 
 vi.mock('../../contexts/ModelDefaultsContext', () => ({
