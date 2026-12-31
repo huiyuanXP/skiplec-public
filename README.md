@@ -21,7 +21,13 @@ Skiplec turns slides, audio and video into editable study notes with links back 
 
 ## Install
 
-Install Git and either Docker Desktop or Docker Engine with Docker Compose v2.24 or later. Allow 6 GB of disk space and 4 GB of memory for Docker. The first build downloads about 1.4 GB. Linux x86_64 has been tested. On an Apple silicon Mac with macOS 26, installation and the main workflows have been tested. Windows (WSL2), Intel Macs and ARM Linux have not been tested on real machines.
+**Let an AI assistant install it.** Copy this line into Claude Code, Codex or Cursor on your computer, then answer its questions.
+
+```text
+Read https://raw.githubusercontent.com/huiyuanXP/skiplec-public/main/README.md and install Skiplec on this computer by following its Install section. Check my environment first, ask me before installing software or using administrator rights, and open the home page at the end to confirm it works.
+```
+
+**Or install it yourself.** Install Git and either Docker Desktop or Docker Engine with Docker Compose v2.24 or later. Allow 6 GB of disk space and 4 GB of memory for Docker. The first build downloads about 1.4 GB. Linux x86_64 has been tested. On an Apple silicon Mac with macOS 26, installation and the main workflows have been tested. Windows (WSL2), Intel Macs and ARM Linux have not been tested on real machines.
 
 Run these commands in Bash (WSL2 on Windows). Check the Compose version first.
 
@@ -33,6 +39,16 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 ```
 
 Open [http://localhost:8088](http://localhost:8088). Run the remaining commands from the repository root.
+
+### Installation rules
+
+You and your AI assistant follow the same rules.
+
+- **Docker is missing or not running.** Install [Docker Desktop](https://docs.docker.com/get-started/get-docker/) or [Docker Engine](https://docs.docker.com/engine/install/), or start the one you have. This needs administrator rights, so an assistant explains the options and waits for your answer.
+- **Skiplec is already installed.** If `docker volume ls` lists `skiplec_local_postgres_data`, your data is on this computer. Find the existing copy with `docker compose ls -a`, then follow [Upgrade, back up and restore](#upgrade-back-up-and-restore) there. Your notes stay.
+- **Port 8088 is busy.** Leave the other program running. Add `SKIPLEC_PORT=18088` to `deploy/.env`, run the startup command and use [http://localhost:18088](http://localhost:18088).
+- **Check that it works.** `curl --fail http://localhost:8088/api/health` returns `{"status":"healthy"}`, and the home page opens in the browser.
+- **Model API keys.** Enter them yourself under **Settings → Models** once Skiplec is open, and keep them out of the chat with your assistant.
 
 ### Using another address
 
@@ -111,8 +127,6 @@ If a restore is interrupted while replacing data, Skiplec refuses to start or ba
 ## FAQ
 
 **The page shows 403 and mentions `SKIPLEC_ALLOWED_ORIGINS`.** Check the browser address and the `Host` header your proxy forwards. Follow [Using another address](#using-another-address) and rerun the startup command.
-
-**Port 8088 is busy.** Set `SKIPLEC_PORT=18088` in `deploy/.env`, run the startup command again and open [http://localhost:18088](http://localhost:18088).
 
 **The migrate service failed.** Run `docker compose -f deploy/docker-compose.local.yml logs migrate`. Fix the reported problem and run the startup command again. The backend waits for migrations to succeed.
 

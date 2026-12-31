@@ -21,7 +21,13 @@ Skiplec 是用 Docker 自部署的单人学习工具，能把课件、录音和�
 
 ## 安装
 
-安装 Git 和 Docker Desktop 或 Docker Engine，确保 Docker Compose 版本为 v2.24 或更高。给 Docker 预留 6 GB 磁盘和 4 GB 内存。首次构建约下载 1.4 GB。Linux x86_64 已实测。Apple 芯片的 Mac（macOS 26）已在实机安装并走完主要流程。Windows（WSL2）、Intel Mac 和 ARM Linux 尚未在实机验证。
+**让 AI 助手帮你装。** 复制下面这行，粘贴给电脑上的 Claude Code、Codex 或 Cursor，然后回答它的问题。
+
+```text
+请按 https://raw.githubusercontent.com/huiyuanXP/skiplec-public/main/README.zh-CN.md 的“安装”一节，在这台电脑上装好 Skiplec。先检查环境，要安装软件或使用管理员权限时先问我，装好后打开首页确认能用。
+```
+
+**自己动手装。** 安装 Git 和 Docker Desktop 或 Docker Engine，确保 Docker Compose 版本为 v2.24 或更高。给 Docker 预留 6 GB 磁盘和 4 GB 内存。首次构建约下载 1.4 GB。Linux x86_64 已实测。Apple 芯片的 Mac（macOS 26）已在实机安装并走完主要流程。Windows（WSL2）、Intel Mac 和 ARM Linux 尚未在实机验证。
 
 在 Bash 中运行以下命令，先确认 Compose 版本。Windows 用户可用 WSL2。
 
@@ -33,6 +39,16 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 ```
 
 打开 [http://localhost:8088](http://localhost:8088)。后续命令都在仓库根目录运行。
+
+### 安装规则
+
+你和 AI 助手按同一份规则操作。
+
+- **没有 Docker，或 Docker 没启动。** 安装 [Docker Desktop](https://docs.docker.com/get-started/get-docker/) 或 [Docker Engine](https://docs.docker.com/engine/install/)，已安装的就启动它。这一步需要管理员权限，助手先说明可选做法，等你答复后再动手。
+- **已经装过 Skiplec。** `docker volume ls` 里有 `skiplec_local_postgres_data`，说明数据就在这台电脑上。用 `docker compose ls -a` 找到原来的仓库目录，在那里按[升级、备份与恢复](#升级备份与恢复)操作，笔记会保留。
+- **8088 端口被占用。** 让占用端口的程序继续运行。在 `deploy/.env` 写入 `SKIPLEC_PORT=18088`，执行启动命令，改用 [http://localhost:18088](http://localhost:18088)。
+- **确认启动成功。** `curl --fail http://localhost:8088/api/health` 返回 `{"status":"healthy"}`，并且浏览器能打开首页。
+- **模型 API Key。** 打开 Skiplec 后，由你自己在「设置 → 模型」里填写，不要发给助手。
 
 ### 从其他地址访问
 
@@ -111,8 +127,6 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 ## 常见问题
 
 **页面显示 403 并提示 `SKIPLEC_ALLOWED_ORIGINS` 怎么办？** 核对浏览器地址和代理转发的 `Host`，按[从其他地址访问](#从其他地址访问)修改配置后重新执行启动命令。
-
-**8088 端口被占用怎么办？** 在 `deploy/.env` 写入 `SKIPLEC_PORT=18088`，重新执行启动命令，打开 [http://localhost:18088](http://localhost:18088)。
 
 **migrate 失败怎么办？** 运行 `docker compose -f deploy/docker-compose.local.yml logs migrate`，按日志处理后重新执行启动命令。后端会等迁移成功后启动。
 
