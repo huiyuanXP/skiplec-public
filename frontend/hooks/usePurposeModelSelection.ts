@@ -6,6 +6,8 @@ import type { ModelPurpose } from '../services/api'
 interface UsePurposeModelSelectionOptions {
   /** Every key change starts a fresh selection, including an empty document or a closed dialog. */
   resetKey?: string | number | boolean | null
+  /** The model and source this item used last; an untouched selection starts here before the purpose default. */
+  remembered?: { model: string; provider: string } | null
 }
 
 export interface PurposeModelSelection {
@@ -23,15 +25,16 @@ export function useMissingDefaults(): 'loading' | 'failed' | null {
 }
 
 /**
- * The local selection for one feature purpose. An untouched selection follows the server default,
- * including a saved default retained after its source became unavailable; model picker changes are
- * temporary until the user chooses "Set as default".
+ * The local selection for one feature purpose. It resolves in order: the user's current choice,
+ * then the item's remembered model and source, then the server default, including a saved default
+ * retained after its source became unavailable; model picker changes are temporary until the user
+ * chooses "Set as default".
  */
 export function usePurposeModelSelection(
   purpose: ModelPurpose,
   options: UsePurposeModelSelectionOptions = {},
 ): PurposeModelSelection {
-  const { resetKey } = options
+  const { resetKey, remembered } = options
   const defaults = useOptionalModelDefaults()?.defaults
   const resolved = defaults === null || defaults === undefined ? null : defaults[purpose]
   const entry = resolved ? (retainedInvalidatedDefault(resolved) ?? resolved) : null
@@ -54,6 +57,7 @@ export function usePurposeModelSelection(
   }, [resetKey, select])
 
   if (choice) return { ...choice, select }
+  if (remembered?.model) return { model: remembered.model, provider: remembered.provider, thinking: '', select }
   if (!entry?.model) return { model: '', provider: '', thinking: '', select }
   return {
     model: entry.model,

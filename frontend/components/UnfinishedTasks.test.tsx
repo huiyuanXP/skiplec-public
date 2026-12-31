@@ -31,4 +31,27 @@ describe('UnfinishedTasks', () => {
 
     expect(screen.getByRole('button', { name: /Linear algebra.*File size exceeds maximum allowed/ })).toBeInTheDocument()
   })
+
+  it('shows a pending enrichment card as ready to continue enriching', () => {
+    const task: GeneratingNote = {
+      id: 'card',
+      taskId: '',
+      taskFolder: 'folder',
+      title: 'Linear algebra',
+      content: '',
+      status: 'pending',
+      createdAt: new Date(),
+      enrichment: true,
+      canGenerateNote: false,
+      stages: [
+        { name: 'recording', label: 'Recording', status: 'completed', progress: 100, taskId: 'recording-1' },
+        { name: 'note', label: 'Enrich note', status: 'pending', progress: 0 },
+      ],
+    }
+
+    render(<UnfinishedTasks tasks={[task]} />)
+
+    expect(screen.getByText('Recording transcribed. Ready to enrich the note.')).toBeInTheDocument()
+    expect(screen.queryByText('Awaiting note')).not.toBeInTheDocument()
+  })
 })

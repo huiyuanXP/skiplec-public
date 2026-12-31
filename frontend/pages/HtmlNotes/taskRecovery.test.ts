@@ -1,6 +1,6 @@
 import { GenerationRegistry } from './generationRegistry'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { recoverActiveTasks, type TaskRecoveryDeps } from './taskRecovery'
+import { enrichmentDismissalKey, recoverActiveTasks, type TaskRecoveryDeps } from './taskRecovery'
 import { explainError } from '../../lib/providerErrors'
 import { createLocaleI18n } from '../../test/localeI18n'
 import { apiService } from '../../services/api'
@@ -20,6 +20,8 @@ vi.mock('../../services/api', () => ({
     getMarkdownContent: vi.fn(),
     renameNote: vi.fn(),
     generateNoteStream: vi.fn(),
+    addRecording: vi.fn(),
+    enrichNote: vi.fn(),
   },
 }))
 vi.mock('../../services/cacheService', () => ({ clearCacheByPattern: vi.fn().mockResolvedValue(undefined) }))
@@ -702,6 +704,98 @@ describe('folder-based task recovery', () => {
 
     rememberDismissal('skiplec.enrichment.dismissed:enrich-1')
     state = []
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    expect(state).toEqual([])
+  })
+
+  const pendingEnrichment = {
+    recording_task_id: 'recording-2',
+    model: 'enrich-model',
+    provider: 'agent:codex',
+  }
+  const pendingRecording = (status: string) => ({
+    ...slides,
+    task_id: pendingEnrichment.recording_task_id,
+    type: 'recording',
+    status,
+    original_filename: 'lecture-2.mp3',
+  })
+  const pendingFolder = (recordingStatus: string, extraTasks = []) => ({
+    ...folder,
+    tasks: [slides, ...extraTasks, pendingRecording(recordingStatus)],
+    can_generate: false,
+    pending_enrichment: pendingEnrichment,
+  })
+
+  it('continues enrichment automatically after the pending recording finishes transcribing', async () => {
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [pendingFolder('processing')],
+    } as never)
+    vi.mocked(apiService.enrichNote).mockResolvedValue({
+      task_id: 'enrich-1',
+      task_folder: 'folder-1',
+      status: 'pending',
+      message: '',
+    })
+    vi.mocked(watchTaskWithStage).mockResolvedValue({ success: true })
+    deps.onNoteEnriched = vi.fn()
+
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    await vi.waitFor(() => expect(deps.onNoteEnriched).toHaveBeenCalledWith('folder-1'))
+    expect(apiService.enrichNote).toHaveBeenCalledTimes(1)
+    expect(apiService.enrichNote).toHaveBeenCalledWith('folder-1', {
+      model: pendingEnrichment.model,
+      provider: pendingEnrichment.provider,
+      recordingTaskId: pendingEnrichment.recording_task_id,
+    })
+    expect(apiService.addRecording).not.toHaveBeenCalled()
+    expect(runNoteStreamingForGeneratingNote).not.toHaveBeenCalled()
+    expect(state).toEqual([])
+  })
+
+  it('restores a transcribed recording as a pending enrichment card the reader can continue', async () => {
+    const failedEnrichment = {
+      ...slides,
+      task_id: 'enrich-old',
+      type: 'note_enrichment',
+      status: 'failed',
+      model: 'old-model',
+      error_message: 'Task timed out',
+      result: { workflow: { provider: 'old-api' } },
+    }
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [pendingFolder('completed', [failedEnrichment])],
+    } as never)
+
+    await recoverActiveTasks(selectNote, fetchNotes, deps)
+
+    expect(state).toHaveLength(1)
+    expect(state[0]).toMatchObject({
+      taskFolder: 'folder-1',
+      status: 'pending',
+      recovery: 'session',
+      enrichment: true,
+      canGenerateNote: false,
+      retryParams: { noteModel: pendingEnrichment.model, provider: pendingEnrichment.provider },
+    })
+    expect(state[0].stages).toEqual([
+      expect.objectContaining({ name: 'recording', status: 'completed', taskId: pendingEnrichment.recording_task_id }),
+      expect.objectContaining({ name: 'note', label: 'Enrich note', status: 'pending' }),
+    ])
+    expect(state[0].stages?.[1].taskId).toBeUndefined()
+    expect(apiService.enrichNote).not.toHaveBeenCalled()
+    expect(watchTaskWithStage).not.toHaveBeenCalled()
+    expect(runNoteStreamingForGeneratingNote).not.toHaveBeenCalled()
+  })
+
+  it('stays removed after the reader removes a pending enrichment card', async () => {
+    vi.mocked(apiService.getUnfinishedTaskFolders).mockResolvedValue({
+      folders: [pendingFolder('completed')],
+    } as never)
+    rememberDismissal(enrichmentDismissalKey(pendingEnrichment.recording_task_id))
+
     await recoverActiveTasks(selectNote, fetchNotes, deps)
 
     expect(state).toEqual([])

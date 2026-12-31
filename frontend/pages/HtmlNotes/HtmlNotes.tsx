@@ -1171,12 +1171,20 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
     [mineruBlockById, scrollNoteBlockIntoView, isMobile, getLayout, dispatchLayout],
   )
 
+  const handleNoteEnriched = useCallback(
+    (taskFolder: string) => {
+      clearMarkdownCache(taskFolder).catch(ignoreCacheClearError)
+      void refreshOpenNote(taskFolder)
+    },
+    [clearMarkdownCache, ignoreCacheClearError, refreshOpenNote],
+  )
+
   // Recover active backend tasks on mount (restores progress bars after page refresh)
   const recoveryCalledRef = useRef(false)
   useEffect(() => {
     if (recoveryCalledRef.current) return
     recoveryCalledRef.current = true
-    recoverActiveTasks(setSelectedNoteId, fetchNotes)
+    recoverActiveTasks(setSelectedNoteId, fetchNotes, handleNoteEnriched)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const { isDownloading, handleDownloadNote, handleDownloadBatch } = useNoteDownload(
@@ -1192,14 +1200,6 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
   }, [selectedNote, leaveWorkspace, navigate])
 
   const [isEnrichDialogOpen, setIsEnrichDialogOpen] = useState(false)
-
-  const handleNoteEnriched = useCallback(
-    (taskFolder: string) => {
-      clearMarkdownCache(taskFolder).catch(ignoreCacheClearError)
-      void refreshOpenNote(taskFolder)
-    },
-    [clearMarkdownCache, ignoreCacheClearError, refreshOpenNote],
-  )
 
   const handleEnrichSelectedNote = useCallback(
     async (recording: File, model: string, provider: string) => {
@@ -1559,7 +1559,7 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
     onDeleteGeneratingNote: handleDeleteGeneratingNote,
     onRefresh: () => {
       void fetchNotes()
-      void recoverActiveTasks(setSelectedNoteId, fetchNotes)
+      void recoverActiveTasks(setSelectedNoteId, fetchNotes, handleNoteEnriched)
     },
     loadingNotes,
     notesError,

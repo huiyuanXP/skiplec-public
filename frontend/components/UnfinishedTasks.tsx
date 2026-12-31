@@ -74,7 +74,11 @@ export function UnfinishedTasks({ tasks, selectedId, onSelect, onDelete }: Unfin
             <span {...contentLabel(task.title)} className="truncate">
               {task.title}
             </span>
-            {task.status === 'pending' && <span className="text-xs">{t('Awaiting note')}</span>}
+            {task.status === 'pending' && (
+              <span className="text-xs">
+                {task.enrichment ? t('Recording transcribed. Ready to enrich the note.') : t('Awaiting note')}
+              </span>
+            )}
             {task.status === 'awaiting_review' && <span className="text-xs">{t('Waiting for your outline review')}</span>}
             {task.status === 'completed' && <span className="text-xs">{t('Completed')}</span>}
             {(failed || failedUpload(task)) && <FailureMessage task={task} />}

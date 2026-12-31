@@ -10,7 +10,7 @@ from app.kernel.artifacts import ARTIFACTS_DIR
 from app.llm.model_source import agent_provider_id
 from app.notes.note_helpers import _is_auxiliary_note_file, _is_note_file, _use_object_storage
 from app.shared.document_ownership import PAPER_READER_METADATA_FILE, paper_document_ids
-from app.shared.path_helper import UniversalFileHandler, get_app_path
+from app.shared.path_helper import StorageReadError, UniversalFileHandler, get_app_path
 from app.shared.user_paths import get_user_app_path, is_task_folder_name, task_storage_prefixes
 
 # Files PaperReader keeps next to a paper in the tasks namespace.
@@ -187,6 +187,61 @@ def _latest_note_work_is_failed_enrichment(related: list[Task]) -> bool:
     )
 
 
+def _is_enrichment_recording(task: Task) -> bool:
+    """A recording uploaded onto a finished note; it waits for the enrichment step to follow it."""
+    workflow = task.result.get("workflow") if isinstance(task.result, dict) else None
+    return task.type is TaskType.RECORDING and isinstance(workflow, dict) and bool(workflow.get("enriches_note"))
+
+
+def _pending_enrichment_recording(related: list[Task]) -> Task | None:
+    """The newest added recording whose enrichment has not started.
+
+    One enrichment covers only the recording present when it started, so a later recording
+    waits for its own enrichment. A cancelled recording has no transcript left to enrich from.
+    """
+    enrichment_recordings: list[str | None] = []
+    for task in related:
+        if task.type is TaskType.NOTE_GENERATION:
+            return None
+        if task.type is TaskType.NOTE_ENRICHMENT:
+            workflow = task.result.get("workflow") if isinstance(task.result, dict) else None
+            recorded = workflow.get("recording_task_id") if isinstance(workflow, dict) else None
+            enrichment_recordings.append(recorded if isinstance(recorded, str) else None)
+            continue
+        if _is_enrichment_recording(task):
+            if task.status is TaskStatus.CANCELLED:
+                return None
+            if any(not recorded or recorded == task.id for recorded in enrichment_recordings):
+                return None
+            return task
+    return None
+
+
+def _already_enriched(username: str, folder: str) -> bool:
+    """Whether the enrichment step would refuse this folder's transcript as already used."""
+    from app.document_parsing.enrichment_job import already_enriched
+    from app.note_generation.enrichment.pipeline import TranscriptMissing, load_enrich_sources
+
+    path = str(Path(get_user_app_path(username, "tasks")) / folder)
+    try:
+        return already_enriched(path, load_enrich_sources(path, register=False).transcript_sha256)
+    except (TranscriptMissing, StorageReadError):
+        # The recording stays listed; continuing the enrichment reports why the transcript cannot be read.
+        return False
+
+
+def _pending_enrichment_payload(recording: Task | None) -> dict[str, Any] | None:
+    if recording is None:
+        return None
+    workflow = recording.result.get("workflow") if isinstance(recording.result, dict) else None
+    provider = workflow.get("provider") if isinstance(workflow, dict) else ""
+    return {
+        "recording_task_id": recording.id,
+        "model": recording.model,
+        "provider": provider or "",
+    }
+
+
 def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: Iterable[str]) -> list[dict]:
     grouped: dict[str, list[Task]] = {}
     for task in tasks.values():
@@ -194,7 +249,7 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
         folder = workflow.get("task_folder") or task.short_id
         if folder:
             grouped.setdefault(folder, []).append(task)
-    folders = []
+    folders: list[dict[str, Any]] = []
     active = ACTIVE_STATUSES
     trashed = set(trashed_ids)
     # Queried only when a folder needs it, then shared by the rest of this listing.
@@ -204,7 +259,15 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
             continue
         related = sorted(grouped.get(folder, []), key=lambda task: task.created_at, reverse=True)
         failed_enrichment = _latest_note_work_is_failed_enrichment(related)
-        if _has_note_content(files) and not failed_enrichment:
+        has_content = _has_note_content(files)
+        pending_recording = _pending_enrichment_recording(related) if has_content else None
+        if (
+            pending_recording is not None
+            and pending_recording.status is TaskStatus.COMPLETED
+            and _already_enriched(username, folder)
+        ):
+            pending_recording = None
+        if has_content and not failed_enrichment and pending_recording is None:
             continue
         if not _is_note_work(username, folder, files, related, library_paper_ids):
             continue
@@ -230,7 +293,8 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
             "tasks": [format_task_response(task) for task in related],
             "can_generate": bool(parsing) and all(task.status == TaskStatus.COMPLETED for task in parsing)
                             and not (note_task and note_task.status in active)
-                            and not failed_enrichment,
+                            and not failed_enrichment
+                            and pending_recording is None,
             "model": model,
             "provider": provider,
             "note_model": note_model,
@@ -238,6 +302,7 @@ def unfinished_folders(username: str, tasks: dict[str, Task], *, trashed_ids: It
             "note_mode": note_mode,
             "chapter_model": chapter_model,
             "chapter_provider": chapter_provider,
+            "pending_enrichment": _pending_enrichment_payload(pending_recording),
         })
     folders.sort(key=lambda folder: folder["created_at"] or "", reverse=True)
     return folders

@@ -14,6 +14,7 @@ from collections.abc import Mapping
 
 from app.note_generation.chaptered.models import Outline
 from app.note_generation.chaptered.source_index import canonical_slide_key
+from app.shared.source_markers import strip_marker_closers
 
 CITATION = re.compile(r"\*slides-\[[0-9a-fA-F]{8}_\d+\]|\*frames-\[\d{2,3}:\d{2}\]")
 _EMPTY_ITEM = re.compile(r"[ \t]*[-*][ \t]*")
@@ -114,7 +115,7 @@ def _merged_bodies(
     report.update(dropped_citations=0, resolved_refs=0, dropped_refs=0)
     bodies: list[tuple[int, str]] = []
     for c in outline.chapters:
-        body = normalize_headings(chapters.get(c.id, ""), c.title)
+        body = normalize_headings(strip_marker_closers(chapters.get(c.id, "")), c.title)
         if bodies:
             previous, deduped = drop_boundary_duplicate(
                 bodies[-1][1], body, set(c.slide_keys), aliases=aliases

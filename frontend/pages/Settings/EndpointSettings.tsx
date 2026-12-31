@@ -131,13 +131,14 @@ export function EndpointSettings({ hostedAdmin = false, active = true }: { hoste
   const blocked = keyDecision || duplicateName || !form.endpoint_id
 
   const refreshLiveModels = useCallback(
-    async (endpointId: string): Promise<Model[]> => {
+    async (endpointId: string, hasKey: boolean): Promise<Model[]> => {
       const requestId = ++modelsRequestIdRef.current
       setModelsLoading(true)
       setModelsLoadError(null)
       try {
         const models = await loadEndpointModels(endpointId)
-        if (models.length === 0) throw new Error('No models returned by the endpoint.')
+        // An endpoint without a saved key returns an empty catalog by design; the panel asks for the key instead.
+        if (models.length === 0 && hasKey) throw new Error('No models returned by the endpoint.')
         if (requestId === modelsRequestIdRef.current) setCatalog({ endpointId, models })
         return models
       } catch (error) {
@@ -170,7 +171,7 @@ export function EndpointSettings({ hostedAdmin = false, active = true }: { hoste
       setModelsLoading(false)
       return
     }
-    void refreshLiveModels(selectedEndpointId)
+    void refreshLiveModels(selectedEndpointId, Boolean(selectedEndpoint?.api_key_configured))
     // Only fields that change what the catalog request returns; toggling `enabled` must not refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshLiveModels, selectedEndpointId, selectedEndpoint?.base_url, selectedEndpoint?.models_url, selectedEndpoint?.api_key_configured, hasSelectedEndpoint])
@@ -234,7 +235,7 @@ export function EndpointSettings({ hostedAdmin = false, active = true }: { hoste
 
   async function handleSaveEndpointAndRetry(): Promise<void> {
     const saved = await persistEndpoint(Boolean(selectedEndpoint?.is_active))
-    if (saved) await refreshLiveModels(saved.endpoint_id)
+    if (saved) await refreshLiveModels(saved.endpoint_id, saved.api_key_configured)
   }
 
   async function handleActivate(endpointId: string): Promise<void> {
@@ -551,10 +552,11 @@ export function EndpointSettings({ hostedAdmin = false, active = true }: { hoste
                 liveModels={liveModels}
                 modelsLoading={modelsLoading}
                 modelsLoadError={modelsLoadError}
+                needsKey={selectedEndpoint !== null && !selectedEndpoint.api_key_configured}
                 canRefresh={Boolean(selectedEndpoint)}
                 isSaving={isSaving}
                 saveBlocked={blocked}
-                onRefresh={() => void refreshLiveModels(form.endpoint_id)}
+                onRefresh={() => void refreshLiveModels(form.endpoint_id, Boolean(selectedEndpoint?.api_key_configured))}
                 onSaveEndpointAndRetry={() => void handleSaveEndpointAndRetry()}
               />
 

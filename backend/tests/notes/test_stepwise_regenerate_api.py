@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -231,6 +232,7 @@ class TestCatalog:
         body = response.json()
         assert body["mode"] == "chaptered"
         assert body["note_model"] == MODEL and body["language"] == "English"
+        assert body["writer"] is None
         steps = {step["id"]: step for step in body["steps"]}
         assert list(steps) == ["slides", "outline", "chapter:1", "chapter:2", "repair"]
         assert steps["slides"]["reads"] == ["slides"]
@@ -241,6 +243,40 @@ class TestCatalog:
         assert steps["chapter:2"]["depends_on"] == ["outline", "slides"]
         assert steps["repair"]["depends_on"] == ["outline", "chapter:1", "chapter:2"]
         assert steps["chapter:1"]["can_keep"] is True
+
+    def test_writer_is_the_newest_successful_writer_task(self, api, created):
+        client, username, _folder = api
+        clerk_user_id = f"clerk_{username}"
+        start = datetime(2026, 1, 1, 10, 0, 0)
+        tasks = [
+            ("older-writer", 0, TaskStatus.COMPLETED, "older-model", "older-source"),
+            ("newer-writer", 5, TaskStatus.COMPLETED, "new-model", "new-source"),
+            ("failed-writer", 10, TaskStatus.FAILED, "failed-model", "failed-source"),
+        ]
+        for task_id, minutes, status, model, provider in tasks:
+            created.append(task_id)
+            with Session(engine) as session:
+                session.add(
+                    TaskJob(
+                        id=task_id,
+                        clerk_user_id=clerk_user_id,
+                        type=TaskType.NOTE_GENERATION.value,
+                        status=status.value,
+                        model=model,
+                        original_filename="note generation",
+                        short_id="test-task",
+                        progress=100,
+                        result={"note_selection": {"model": model, "provider": provider}},
+                        created_at=start + timedelta(minutes=minutes),
+                        updated_at=start + timedelta(minutes=minutes),
+                    )
+                )
+                session.commit()
+
+        response = client.get(CATALOG_URL)
+
+        assert response.status_code == 200
+        assert response.json()["writer"] == {"model": "new-model", "provider": "new-source"}
 
     def test_other_users_note_is_404(self, api):
         client, _username, _folder = api

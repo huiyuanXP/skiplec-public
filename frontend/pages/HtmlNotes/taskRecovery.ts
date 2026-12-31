@@ -10,6 +10,7 @@ import {
   type StreamingDeps,
 } from './noteGenerationStreaming'
 import { followNoteTask, loadOutlineReview } from './followNoteTask'
+import { retryNoteEnrichmentFlow } from './noteEnrichmentFlow'
 import { isAgentSource } from '../../lib/endpointState'
 import { isDismissed } from '../../lib/dismissals'
 import type { NoteStreamSelection } from '../../types'
@@ -18,6 +19,8 @@ export interface TaskRecoveryDeps extends StreamingDeps {
   existingNotes?: GeneratingNote[]
   /** Claims polling synchronously, independently of React's deferred state updates. */
   recoveryPollingRef: React.MutableRefObject<Set<string>>
+  /** Reloads the note an enrichment writes when it finishes. */
+  onNoteEnriched?: (taskFolder: string) => void
 }
 
 const isActive = (task: TaskStatus) => ['pending', 'processing', 'uploading', 'generating_grid'].includes(task.status)
@@ -140,6 +143,13 @@ export async function recoverActiveTasks(
       })
     }
     for (const [folderKey, folder] of inventory) {
+      const pendingEnrichment = folder.pending_enrichment ?? undefined
+      if (pendingEnrichment) {
+        if (isDismissed(enrichmentDismissalKey(pendingEnrichment.recording_task_id))) {
+          inventory.delete(folderKey)
+        }
+        continue
+      }
       const noteTask = latestTasks(folder.tasks).find(isNoteTask)
       if (
         noteTask?.type === 'note_enrichment' &&
@@ -160,9 +170,12 @@ export async function recoverActiveTasks(
       if (deps.existingNotes?.some((note) => note.taskFolder === folder.task_folder && !note.recovery)) continue
       const id = `recovered-${folder.task_folder}`
       if (deps.generationTasks.isDeleted(id)) continue
+      const pendingEnrichment = folder.pending_enrichment ?? undefined
       const tasks = latestTasks(folder.tasks)
-      const parsing = tasks.filter(isParsing)
-      const noteTask = tasks.find(isNoteTask)
+      const parsing = pendingEnrichment
+        ? folder.tasks.filter((task) => task.task_id === pendingEnrichment.recording_task_id)
+        : tasks.filter(isParsing)
+      const noteTask = pendingEnrichment ? undefined : tasks.find(isNoteTask)
       const activeNote = noteTask && isActive(noteTask) ? noteTask : undefined
       const reviewNote = noteTask && isAwaitingReview(noteTask) ? noteTask : undefined
       const running = !!activeNote || parsing.some(isActive)
@@ -186,15 +199,29 @@ export async function recoverActiveTasks(
         if (stage.selection || (task.type === 'recording' && !recordingUsesScreenshots(task))) return stage
         return { ...stage, selection: { model: task.model, provider: folder.provider || deps.provider } }
       })
-      stages.push(
-        noteTask && noteTask.status !== 'completed'
-          ? toStage(noteTask, deps.t)
-          : { name: 'note', label: deps.t('Note Generation'), status: 'pending', progress: 0 },
-      )
+      if (pendingEnrichment) {
+        if (stages.length === 0) {
+          stages.push({
+            name: 'recording',
+            label: deps.t('Recording'),
+            status: 'completed',
+            progress: 100,
+            taskId: pendingEnrichment.recording_task_id,
+          })
+        }
+        stages.push({ name: 'note', label: deps.t('Enrich note'), status: 'pending', progress: 0 })
+      } else {
+        stages.push(
+          noteTask && noteTask.status !== 'completed'
+            ? toStage(noteTask, deps.t)
+            : { name: 'note', label: deps.t('Note Generation'), status: 'pending', progress: 0 },
+        )
+      }
       const failed = stages.find((stage) => stage.status === 'error')
       const savedSelection = folderNoteSelection(folder, deps.provider)
-      const noteSelection: NoteStreamSelection =
-        noteTask?.type === 'note_enrichment'
+      const noteSelection: NoteStreamSelection = pendingEnrichment
+        ? { model: pendingEnrichment.model, provider: pendingEnrichment.provider }
+        : noteTask?.type === 'note_enrichment'
           ? {
               model: noteTask.model,
               provider: noteTask.result?.workflow?.provider || savedSelection.provider,
@@ -202,26 +229,32 @@ export async function recoverActiveTasks(
           : savedSelection
       const note: GeneratingNote = {
         id,
-        taskId: activeNote?.task_id || parsing[0]?.task_id || '',
+        taskId: activeNote?.task_id || parsing[0]?.task_id || pendingEnrichment?.recording_task_id || '',
         taskFolder: folder.task_folder,
         title: folder.title,
         content: '',
         createdAt: new Date(folder.created_at || Date.now()),
-        recovery: running || reviewNote ? 'session' : 'history',
-        canGenerateNote: folder.can_generate,
-        enrichment: noteTask?.type === 'note_enrichment' || undefined,
+        recovery: pendingEnrichment || running || reviewNote ? 'session' : 'history',
+        canGenerateNote: pendingEnrichment ? false : folder.can_generate,
+        enrichment: pendingEnrichment ? true : noteTask?.type === 'note_enrichment' || undefined,
         regenerate: noteTask?.result?.regenerate ? true : undefined,
-        status: running
-          ? 'generating'
-          : review?.error
-            ? 'error'
-            : review
-              ? 'awaiting_review'
-              : failed
-                ? 'error'
-                : partial
-                  ? 'partial_failure'
-                  : 'pending',
+        status: pendingEnrichment
+          ? running
+            ? 'generating'
+            : failed
+              ? 'error'
+              : 'pending'
+          : running
+            ? 'generating'
+            : review?.error
+              ? 'error'
+              : review
+                ? 'awaiting_review'
+                : failed
+                  ? 'error'
+                  : partial
+                    ? 'partial_failure'
+                    : 'pending',
         outlineReview:
           review?.outline && reviewNote
             ? {
@@ -262,7 +295,7 @@ export async function recoverActiveTasks(
         unfinishedFolders.has(folder.task_folder) &&
         activeNote?.type !== 'note_enrichment' &&
         !activeNote?.result?.regenerate
-      void resumePolling(id, folder, parsing, activeNote, autoRenameOnComplete, setSelectedNoteId, fetchNotes, deps)
+      void resumePolling(id, note, folder, parsing, activeNote, autoRenameOnComplete, setSelectedNoteId, fetchNotes, deps)
         .catch((error: unknown) => {
           const message = captureError(error, 'task-recovery-polling')
           deps.setGeneratingNotes((prev) =>
@@ -282,6 +315,7 @@ export async function recoverActiveTasks(
 
 async function resumePolling(
   id: string,
+  card: GeneratingNote,
   folder: UnfinishedTaskFolder,
   parsing: TaskStatus[],
   activeNote: TaskStatus | undefined,
@@ -319,6 +353,20 @@ async function resumePolling(
   if (failed) {
     deps.setGeneratingNotes((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status: 'error', errorMessage: failed.errorMessage } : item)),
+    )
+    return
+  }
+  if (folder.pending_enrichment) {
+    const { model, provider } = folder.pending_enrichment
+    await retryNoteEnrichmentFlow(
+      card,
+      { model, provider },
+      {
+        setSelectedNoteId: selectNote,
+        fetchNotes,
+        onNoteEnriched: deps.onNoteEnriched ?? (() => undefined),
+      },
+      deps,
     )
     return
   }

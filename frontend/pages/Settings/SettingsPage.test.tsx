@@ -725,6 +725,37 @@ describe('SettingsPage', () => {
       ...overrides,
     })
 
+    it('asks for the API key instead of an error when a keyless endpoint returns no models', async () => {
+      endpointConfig = { ...endpointConfig, api_key_configured: false }
+      mockLoadEndpointModels.mockResolvedValue([])
+      await renderSettings()
+
+      expect(
+        await screen.findByText('Paste your API key above and save it. The model list then loads automatically.'),
+      ).toBeInTheDocument()
+      expect(screen.queryByText('No models returned by the endpoint.')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Refresh list' })).toBeEnabled()
+    })
+
+    it('reports an empty model list from an endpoint that has a saved key', async () => {
+      mockLoadEndpointModels.mockResolvedValue([])
+      await renderSettings()
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('No models returned by the endpoint.')
+      expect(
+        screen.queryByText('Paste your API key above and save it. The model list then loads automatically.'),
+      ).not.toBeInTheDocument()
+    })
+
+    it('reports a failed model request even when the endpoint has no key', async () => {
+      endpointConfig = { ...endpointConfig, api_key_configured: false }
+      mockLoadEndpointModels.mockRejectedValue(new Error('offline'))
+      await renderSettings()
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('offline')
+    })
+
     it('adds a model id by hand, rejects duplicates, and lets custom ids be removed', async () => {
       const user = userEvent.setup()
       await renderSettings()
@@ -1035,6 +1066,7 @@ describe('SettingsPage', () => {
       expect(screen.getByRole('button', { name: 'Local codexProxy Default' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Good' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Keyless Missing key' })).toBeInTheDocument()
+      expect(screen.getByText('Missing key')).not.toHaveClass('text-destructive')
       expect(screen.getByRole('button', { name: 'Bad Connection failed' })).toHaveAttribute(
         'aria-description',
         'down · 40 ms',

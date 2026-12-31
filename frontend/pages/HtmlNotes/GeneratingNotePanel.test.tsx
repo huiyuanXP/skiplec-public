@@ -250,6 +250,30 @@ it('labels enrichment steps and retries a failed enrichment note on the card', (
   expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note')
 })
 
+it('offers continuing a transcribed recording on a pending enrichment card', () => {
+  setTestLanguage('en')
+  const pending: GeneratingNote = {
+    ...note,
+    enrichment: true,
+    status: 'pending',
+    canGenerateNote: false,
+    stages: [
+      { name: 'recording', label: 'Recording', status: 'completed', progress: 100, taskId: 'recording-1' },
+      { name: 'note', label: 'Enrich note', status: 'pending', progress: 0 },
+    ],
+  }
+  render(<GeneratingNotePanel {...props} generatingNote={pending} />)
+  expect(screen.getByText('Recording transcribed. Ready to enrich the note.')).toBeInTheDocument()
+  expect(screen.getByText('note-model')).toBeInTheDocument()
+  expect(
+    screen.queryByText(
+      'This folder has no completed parsing result. Delete the folder to remove this task, or upload the files again.',
+    ),
+  ).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Continue enrichment' }))
+  expect(props.onRetryStage).toHaveBeenCalledWith('unfinished', 'note')
+})
+
 it('keeps the retry button and plain timeout reason for normal generation', () => {
   setTestLanguage('en')
   const failed: GeneratingNote = {

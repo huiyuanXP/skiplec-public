@@ -133,6 +133,8 @@ export function GeneratingNotePanel({
   const hasError = generatingNote.status === 'error' || !!failedStage
   // Enrichment retries its failed note step on the card; a stepwise run continues on the regenerate page.
   const canRetry = !generatingNote.regenerate
+  // A recording transcribed before its enrichment started waits here for the user to continue.
+  const pendingEnrichment = !!generatingNote.enrichment && generatingNote.status === 'pending'
   const fallbackStep = enrichmentRetryStep(generatingNote)
 
   const retryParams = generatingNote.retryParams
@@ -435,14 +437,21 @@ export function GeneratingNotePanel({
         </div>
       ) : (
         <>
-          {generatingNote.status === 'pending' && !generatingNote.canGenerateNote && (
+          {generatingNote.status === 'pending' && !generatingNote.canGenerateNote && !generatingNote.enrichment && (
             <p className="mb-row text-sm text-muted-foreground">
               {t('This folder has no completed parsing result. Delete the folder to remove this task, or upload the files again.')}
             </p>
           )}
 
+          {pendingEnrichment && (
+            <p className="mb-row text-sm text-muted-foreground">
+              {t('Recording transcribed. Ready to enrich the note.')}
+            </p>
+          )}
+
           {canRetry &&
             (noteFailed ||
+              pendingEnrichment ||
               (generatingNote.status === 'pending' &&
                 generatingNote.canGenerateNote &&
                 !generatingNote.enrichment)) && (
@@ -463,7 +472,7 @@ export function GeneratingNotePanel({
                 className={controlPrimaryButton}
               >
                 {noteFailed && <RotateCcw aria-hidden="true" />}
-                {noteFailed ? t('Retry') : t('Generate Note')}
+                {noteFailed ? t('Retry') : pendingEnrichment ? t('Continue enrichment') : t('Generate Note')}
               </button>
               {chapterBlock && (
                 <p role="alert" className="basis-full text-xs text-destructive">

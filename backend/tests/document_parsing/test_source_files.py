@@ -26,16 +26,33 @@ from app.document_parsing.source_files import (
             "1\n00:00:00,000 --> 00:00:02,000\n你好，今天学习数学。\n",
             id="gbk",
         ),
+        pytest.param(
+            "1\n00:00:00,000 --> 00:00:02,000\n這是一段繁體中文字幕，用來測試編碼。\n".encode("big5"),
+            "1\n00:00:00,000 --> 00:00:02,000\n這是一段繁體中文字幕，用來測試編碼。\n",
+            id="big5",
+        ),
         pytest.param("été, déjà vu, c'est là".encode("cp1252"), "été, déjà vu, c'est là", id="cp1252"),
+        pytest.param(
+            "¿Qué tal? ¡Muy bien, señor Núñez!".encode("cp1252"),
+            "¿Qué tal? ¡Muy bien, señor Núñez!",
+            id="cp1252-spanish",
+        ),
     ],
 )
 def test_decode_subtitle_recognizes_text(data: bytes, text: str) -> None:
     assert decode_subtitle(data) == text
 
 
-def test_decode_subtitle_rejects_big5_with_a_clear_hint() -> None:
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param("今日は数学を勉強します".encode("euc_jp"), id="euc-jp"),
+        pytest.param("今日は数学を勉強します".encode("shift_jis"), id="shift-jis"),
+    ],
+)
+def test_decode_subtitle_rejects_japanese_with_a_clear_hint(data: bytes) -> None:
     with pytest.raises(SubtitleEncodingError) as error:
-        decode_subtitle("今天學習數學，請翻到第三頁".encode("big5"))
+        decode_subtitle(data)
     assert str(error.value) == SUBTITLE_UNREADABLE
 
 

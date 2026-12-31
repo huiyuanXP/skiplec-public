@@ -75,6 +75,18 @@ def test_repeated_heading_titles_get_github_suffixed_anchors():
     assert "see [Summary](#summary-1)" in note
 
 
+def test_boundary_duplicate_with_closing_star_leaves_no_stray_star():
+    outline = _outline("A", "B")
+    outline.chapters[1].slide_keys = ["aaaa0000_006"]
+    note = merge_chapters(
+        outline,
+        {1: "## A\n\n- end of A *slides-[aaaa0000_006]*", 2: "## B\n\nB starts *slides-[aaaa0000_006]* here"},
+    )
+    assert note.count("aaaa0000_006") == 1
+    assert "B starts *slides-[aaaa0000_006] here" in note
+    assert note.count("*") == 1
+
+
 def test_boundary_duplicate_keeps_the_owner_chapters_copy():
     outline = _outline("A", "B")
     outline.chapters[1].slide_keys = ["aaaa0000_006"]

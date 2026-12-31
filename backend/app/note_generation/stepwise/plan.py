@@ -21,6 +21,7 @@ from app.document_parsing.helpers import (
     USER_LECTURE_PARSING_MODELS,
     USER_SLIDE_PARSING_MODELS,
     VIDEO_EXTENSIONS,
+    saved_writer_selections,
 )
 from app.document_parsing.task_service import Task, TaskType, task_manager
 from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
@@ -105,6 +106,13 @@ class UnfinishedRegeneration(BaseModel):
     finished_chapters: list[int]
 
 
+class NoteWriter(BaseModel):
+    """The model and source of the newest task that wrote this note."""
+
+    model: str
+    provider: str
+
+
 class RegenerateCatalog(BaseModel):
     """The note's regeneration steps plus the defaults the page starts from."""
 
@@ -112,6 +120,7 @@ class RegenerateCatalog(BaseModel):
     mode: GenerationMode
     note_model: str
     language: str
+    writer: NoteWriter | None = None
     steps: list[RegenerateStep]
     unfinished: UnfinishedRegeneration | None = None
 
@@ -600,11 +609,18 @@ def load_regeneration_context(
         )
 
     steps = [*source_steps, *note_steps]
+    writer_selection = next(iter(saved_writer_selections(short_id, clerk_user_id)), None)
+    writer = (
+        NoteWriter(model=writer_selection[0], provider=writer_selection[1])
+        if writer_selection is not None
+        else None
+    )
     catalog = RegenerateCatalog(
         task_folder=short_id,
         mode=mode,
         note_model=note_model,
         language=language,
+        writer=writer,
         steps=steps,
         unfinished=_unfinished_regeneration(task_folder, steps),
     )

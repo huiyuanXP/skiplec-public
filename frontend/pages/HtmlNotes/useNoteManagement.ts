@@ -594,8 +594,11 @@ export function useNoteManagement({
           }
 
           if (enrichment) {
+            // A transcribed recording waiting for its note has only the recording task to key the dismissal.
             const noteTaskId = generatingNote.stages?.find((stage) => stage.name === 'note')?.taskId
-            if (noteTaskId) rememberDismissal(enrichmentDismissalKey(noteTaskId))
+            const recordingTaskId = generatingNote.stages?.find((stage) => stage.name === 'recording')?.taskId
+            const dismissedTaskId = noteTaskId || recordingTaskId
+            if (dismissedTaskId) rememberDismissal(enrichmentDismissalKey(dismissedTaskId))
             return undefined
           }
 

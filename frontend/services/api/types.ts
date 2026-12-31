@@ -342,6 +342,8 @@ export interface RegenerateCatalog {
   mode: 'single' | 'chaptered'
   note_model: string
   language: string
+  /** Model and source of the newest task that wrote this note; null without a writer record. */
+  writer: GenerationModelSelection | null
   steps: RegenerateStep[]
   unfinished: UnfinishedRegeneration | null
 }
@@ -502,7 +504,7 @@ export interface TaskResult {
     stepwise_source?: string
     note_model?: string
     slides_task_id?: string
-    recording_task_id?: string
+    recording_task_id?: string | null
     note_task_id?: string
     document_id?: string
     pdf_file_name?: string
@@ -1352,4 +1354,10 @@ export interface UnfinishedTaskFolder {
   /** Endpoint model that writes the chapters of a chaptered external Agent note; empty otherwise. */
   chapter_model: string
   chapter_provider: string
+  /** A recording added to the finished note whose enrichment has not started yet. */
+  pending_enrichment?: {
+    recording_task_id: string
+    model: string
+    provider: string
+  } | null
 }

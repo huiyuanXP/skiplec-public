@@ -173,8 +173,13 @@ export function useModelPicker({
   const label = unavailable ?? modelName ?? t('Select Model')
   const panelLabel = sourceLabel ? `${label} · ${sourceLabel}` : label
   const noticeSource = sourceLabel || selectedProvider
+  const retainedIsSelected = Boolean(
+    invalidatedRetained &&
+      invalidatedRetained.endpoint_id === selectedProvider &&
+      invalidatedRetained.model === selectedModel,
+  )
   const unavailableNotice =
-    unavailable && !invalidatedRetained
+    unavailable && !retainedIsSelected
       ? `${unavailable} · ${noticeSource ? `${noticeSource} / ` : ''}${selectedModel}. ${t('Choose another model.')}`
       : null
   const purposeLabel = t(purposeContribution?.labelKey ?? purpose)

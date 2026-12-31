@@ -15,6 +15,7 @@ interface EndpointModelsPanelProps {
   liveModels: Model[]
   modelsLoading: boolean
   modelsLoadError: string | null
+  needsKey?: boolean
   canRefresh: boolean
   isSaving: boolean
   saveBlocked?: boolean
@@ -40,6 +41,7 @@ export function EndpointModelsPanel({
   liveModels,
   modelsLoading,
   modelsLoadError,
+  needsKey = false,
   canRefresh,
   isSaving,
   saveBlocked,
@@ -52,7 +54,8 @@ export function EndpointModelsPanel({
   const [addError, setAddError] = useState<AddModelError | null>(null)
 
   const searchable = liveModels.length > SEARCHABLE_MODEL_COUNT
-  const loadFailed = canRefresh && !modelsLoading && liveModels.length === 0
+  const awaitingKey = needsKey && !modelsLoadError
+  const loadFailed = canRefresh && !modelsLoading && liveModels.length === 0 && !awaitingKey
 
   const filteredModels = useMemo(() => {
     const query = searchable ? modelSearch.trim().toLowerCase() : ''
@@ -163,6 +166,10 @@ export function EndpointModelsPanel({
           {loadFailed ? (
             <p role="alert" className="break-words text-sm text-destructive">
               {explainError(modelsLoadError, t) || t('No models returned by the endpoint.')}
+            </p>
+          ) : awaitingKey ? (
+            <p className="text-sm text-muted-foreground">
+              {t('Paste your API key above and save it. The model list then loads automatically.')}
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">

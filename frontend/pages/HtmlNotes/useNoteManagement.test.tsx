@@ -660,6 +660,43 @@ describe('deleting the card that replaced the open note', () => {
     expect(notificationState.notifyError).not.toHaveBeenCalled()
   })
 
+  it('remembers a dismissed pending enrichment card by its recording task', async () => {
+    onTestFinished(() =>
+      window.localStorage.removeItem('skiplec.enrichment.dismissed:recording-1'),
+    )
+    const pendingEnrichment: GeneratingNote = {
+      ...card,
+      taskFolder: 'vectors',
+      status: 'pending',
+      canGenerateNote: false,
+      enrichment: true,
+      stages: [
+        { name: 'recording', label: 'Recording', status: 'completed', progress: 100, taskId: 'recording-1' },
+        { name: 'note', label: 'Enrich note', status: 'pending', progress: 0 },
+      ],
+    }
+    let current = [pendingEnrichment]
+    const setGeneratingNotes = vi.fn((update: React.SetStateAction<GeneratingNote[]>) => {
+      current = typeof update === 'function' ? update(current) : update
+    })
+    const setSelectedGeneratingNoteId = vi.fn()
+    const { result } = await replaceOpenNoteWithCard()
+    await act(() => result.current.handleDeleteGeneratingNote(pendingEnrichment.id, pendingEnrichment.title))
+    await act(async () => {
+      await result.current.handleDeleteGeneratingNoteConfirm(
+        current,
+        pendingEnrichment.id,
+        setGeneratingNotes,
+        setSelectedGeneratingNoteId,
+        new GenerationRegistry(),
+        null,
+      )
+    })
+    expect(window.localStorage.getItem('skiplec.enrichment.dismissed:recording-1')).toBe('1')
+    expect(window.localStorage.getItem('skiplec.enrichment.dismissed:note-enrich-1')).toBeNull()
+    expect(current).toEqual([])
+  })
+
   it('keeps the enrichment card and its note when the cancel request fails', async () => {
     notificationState.notifySuccess.mockClear()
     notificationState.notifyError.mockClear()

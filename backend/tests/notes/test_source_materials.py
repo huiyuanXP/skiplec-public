@@ -958,7 +958,7 @@ def test_replace_registers_recording_and_subtitle_source_kinds(harness):
     assert store.head(workspace, "source.subtitle", "lecture.srt").content_ref["size"] == len(b"new-subtitle")
 
 
-@pytest.mark.parametrize("body", ["今天學習數學，請翻到第三頁".encode("big5"), b""], ids=["big5", "empty"])
+@pytest.mark.parametrize("body", ["今日は数学を勉強します".encode("shift_jis"), b""], ids=["shift-jis", "empty"])
 def test_replace_rejects_an_unreadable_subtitle_and_keeps_the_original(harness, body):
     harness.seed_recording_note(harness.alice, "recording")
     before = harness.materials(harness.alice, "recording")

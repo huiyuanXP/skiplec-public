@@ -376,6 +376,46 @@ describe('useModelPicker', () => {
     expect(result.current.defaultInvalidatedNotice).toBe(
       'Saved default Profile One / m1 is unavailable (Endpoint removed). Choose another model.',
     )
+    expect(result.current.unavailableNotice).toBeNull()
+  })
+
+  it('explains an unavailable selection that is not the invalidated saved default', () => {
+    catalogState.sources = [
+      source({ source: 'openrouter', label: 'OpenRouter', models: [model('gpt-x')] }),
+      source({
+        source: 'off',
+        label: 'Off',
+        usable: false,
+        code: 'endpoint_disabled',
+        reason: "Endpoint 'Off' is disabled. Enable it or choose another endpoint.",
+        models: [model('gpt-y')],
+      }),
+    ]
+    defaultsState.current = {
+      defaults: {
+        chat: defaultEntry({
+          endpoint_id: 'gone',
+          model: 'm1',
+          invalidated: {
+            profile_id: 'p1',
+            profile_name: 'Profile One',
+            endpoint_id: 'gone',
+            model: 'm1',
+            reason: 'endpoint_missing',
+          },
+        }),
+      },
+      savingPurpose: null,
+      error: null,
+      saveDefault: vi.fn(),
+    }
+    const { result } = renderPicker({ selectedModel: 'gpt-y', selectedProvider: 'off' })
+
+    expect(result.current.unavailable).toBe('Source disabled')
+    expect(result.current.unavailableNotice).toBe('Source disabled · Off / gpt-y. Choose another model.')
+    expect(result.current.defaultInvalidatedNotice).toBe(
+      'Saved default Profile One / m1 is unavailable (Endpoint removed). Choose another model.',
+    )
   })
 
   it('reports a failed default save', async () => {

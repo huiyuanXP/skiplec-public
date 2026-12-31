@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import re
 
+from app.shared.source_markers import strip_marker_closers
+
 _SLIDES_MARKER_PATTERN = re.compile(r"\*slides-\[([a-fA-F0-9]{8}_\d+)\]")
 _REF_MARKER_PATTERN = re.compile(r"\*ref-\[([a-fA-F0-9]+):page_(\d+)\]")
 
@@ -21,6 +23,7 @@ def apply_citation_markers(content: str) -> str:
     """Convert model-produced slide refs into frontend citation spans."""
     if not content:
         return content
+    content = strip_marker_closers(content)
 
     def replace_slides_hash(match: re.Match[str]) -> str:
         key = match.group(1).lower()

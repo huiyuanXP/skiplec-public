@@ -218,7 +218,7 @@ def test_pdf_reference_requires_readable_pages(ctx, kind):
             "source.subtitle",
             "lecture.srt",
             b"1\n00:00:00,000 --> 00:00:01,000\nHi",
-            "今天學習數學，請翻到第三頁".encode("big5"),
+            "今日は数学を勉強します".encode("shift_jis"),
             "unreadable_subtitle",
         ),
         ("source.subtitle", "lecture.txt", "你好".encode(), b" \n", "unreadable_subtitle"),

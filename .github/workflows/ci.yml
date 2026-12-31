@@ -68,9 +68,10 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: ${{ matrix.command == 'contracts' && github.event_name == 'workflow_dispatch' && '0' || '1' }}
+          # The contracts checks compare migrations with an earlier commit, which the full history contains.
+          fetch-depth: ${{ matrix.command == 'contracts' && '0' || '1' }}
 
-      - name: Fetch migration base commit for contracts checks
+      - name: Set migration base commit for contracts checks
         if: matrix.command == 'contracts'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -83,8 +84,6 @@ jobs:
           elif [[ "$base" =~ ^0+$ ]]; then
             # The first push establishes the migration history.
             base="$GITHUB_SHA"
-          else
-            git fetch --no-tags --depth=1 origin "$base"
           fi
           echo "MIGRATION_BASE=$base" >>"$GITHUB_ENV"
 

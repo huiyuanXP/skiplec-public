@@ -15,7 +15,7 @@ import {
 } from './noteEnrichmentFlow'
 
 vi.mock('../../services/api', () => ({
-  apiService: { addRecording: vi.fn(), enrichNote: vi.fn(), cancelTask: vi.fn() },
+  apiService: { addRecording: vi.fn(), enrichNote: vi.fn(), cancelTask: vi.fn(), getActiveTasks: vi.fn() },
 }))
 vi.mock('./noteGenerationTaskPoller', () => ({ watchTaskWithStage: vi.fn() }))
 vi.mock('../../lib/errors', () => ({ captureError: (error: Error) => error.message }))
@@ -64,6 +64,7 @@ describe('runNoteEnrichmentFlow', () => {
       message: '',
     })
     vi.mocked(apiService.cancelTask).mockResolvedValue({ message: 'cancelled' })
+    vi.mocked(apiService.getActiveTasks).mockResolvedValue({ tasks: [] })
   })
 
   it('uploads a transcript-only recording into the note folder, enriches with its task id, then reloads the note', async () => {
@@ -147,6 +148,64 @@ describe('runNoteEnrichmentFlow', () => {
     expect(watchTaskWithStage).toHaveBeenCalledTimes(1)
     expect(callbacks.fetchNotes).not.toHaveBeenCalled()
     expect(callbacks.onNoteEnriched).not.toHaveBeenCalled()
+  })
+
+  it('follows the enrichment already running for the note when the server answers 409', async () => {
+    vi.mocked(watchTaskWithStage)
+      .mockResolvedValueOnce({ success: true, taskId: 'rec-1' })
+      .mockResolvedValueOnce({ success: true, taskId: 'enrich-running', result: {} })
+    vi.mocked(apiService.enrichNote).mockRejectedValue(
+      new ApiError('An enrichment of this note is already running', 409, 'Conflict'),
+    )
+    vi.mocked(apiService.getActiveTasks).mockResolvedValue({
+      tasks: [{
+        task_id: 'enrich-running',
+        short_id: 'folder-1',
+        type: 'note_enrichment',
+        status: 'processing',
+        result: { workflow: { recording_task_id: 'rec-1' } },
+      }],
+    } as never)
+
+    await runNoteEnrichmentFlow(request, callbacks, deps)
+
+    expect(watchTaskWithStage).toHaveBeenNthCalledWith(2, 'enrich-running', 'note', expect.any(String), deps)
+    expect(apiService.enrichNote).toHaveBeenCalledTimes(1)
+    expect(deps.notifyError).not.toHaveBeenCalled()
+    expect(callbacks.onNoteEnriched).toHaveBeenCalledWith('folder-1')
+    expect(deps.notifySuccess).toHaveBeenCalledWith(
+      'Note enriched',
+      'The previous version is backed up in the note history.',
+    )
+    expect(state).toHaveLength(0)
+  })
+
+  it('keeps the card retryable when the running enrichment belongs to another recording', async () => {
+    vi.mocked(watchTaskWithStage).mockResolvedValueOnce({ success: true, taskId: 'rec-1' })
+    vi.mocked(apiService.enrichNote).mockRejectedValue(
+      new ApiError('An enrichment of this note is already running', 409, 'Conflict'),
+    )
+    vi.mocked(apiService.getActiveTasks).mockResolvedValue({
+      tasks: [{
+        task_id: 'enrich-other',
+        short_id: 'folder-1',
+        type: 'note_enrichment',
+        status: 'processing',
+        result: { workflow: { recording_task_id: 'rec-other' } },
+      }],
+    } as never)
+
+    await runNoteEnrichmentFlow(request, callbacks, deps)
+
+    expect(state).toHaveLength(1)
+    expect(state[0].stages?.find((s) => s.name === 'note')).toMatchObject({
+      status: 'error',
+      errorMessage: 'An enrichment of this note is already running',
+    })
+    expect(state[0].status).toBe('error')
+    expect(watchTaskWithStage).toHaveBeenCalledTimes(1)
+    expect(callbacks.onNoteEnriched).not.toHaveBeenCalled()
+    expect(deps.notifySuccess).not.toHaveBeenCalled()
   })
 
   it('passes the raw enrichment failure to the notification and the stage', async () => {

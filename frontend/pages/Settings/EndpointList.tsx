@@ -22,6 +22,7 @@ interface EndpointListProps {
 }
 
 const tagClass = 'shrink-0 rounded-sm px-1.5 py-0.5 text-xs'
+const neutralTagClass = cn(tagClass, 'bg-foreground/[0.06] text-muted-foreground')
 const problemTagClass = cn(tagClass, 'bg-destructive/10 text-destructive')
 
 function SortableEndpointRow({
@@ -70,12 +71,12 @@ function SortableEndpointRow({
       >
         {endpoint.display_name}
       </span>{' '}
-      {!endpoint.api_key_configured && <span className={problemTagClass}>{t('Missing key')}</span>}{' '}
+      {!endpoint.api_key_configured && <span className={neutralTagClass}>{t('Missing key')}</span>}{' '}
       {selfHosted && endpoint.api_key_configured && !endpoint.model_ids.length && (
         <span className={problemTagClass}>{t('No models selected')}</span>
       )}
       {failure && <span className={problemTagClass}>{t('Connection failed')}</span>}{' '}
-      {!enabled && <span className={cn(tagClass, 'bg-foreground/[0.06] text-muted-foreground')}>{t('Disabled')}</span>}{' '}
+      {!enabled && <span className={neutralTagClass}>{t('Disabled')}</span>}{' '}
       {endpoint.is_active && <span className="shrink-0 text-xs text-muted-foreground">{t('Default')}</span>}
     </button>
   )

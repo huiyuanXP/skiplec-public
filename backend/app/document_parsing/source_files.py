@@ -140,6 +140,65 @@ def _mostly_common_chinese(text: str) -> bool:
     return common * 5 >= len(non_ascii) * 4
 
 
+def _big5_bytes(character: str) -> bytes:
+    try:
+        return character.encode("big5hkscs")
+    except UnicodeEncodeError:
+        return b""
+
+
+def _mostly_big5(text: str) -> bool:
+    """Whether decoded text carries Big5 Chinese-text evidence.
+
+    Common Big5 characters start at 0xA4-0xC6, punctuation and full-width forms at
+    0xA1-0xA3. A double-byte character whose second byte falls in 0x40-0x7E proves
+    the pairs are Big5: EUC-JP and EUC-KR always keep the second byte at 0xA1 or
+    above. CJK characters must mostly touch another non-ASCII character so Western
+    text that happens to decode into one isolated Chinese character stays out.
+    """
+    indices = [index for index, character in enumerate(text) if ord(character) >= 0x80]
+    if not indices:
+        return False
+    common = 0
+    has_ascii_trail = False
+    for index in indices:
+        encoded = _big5_bytes(text[index])
+        if len(encoded) != 2:
+            continue
+        if 0xA1 <= encoded[0] <= 0xC6:
+            common += 1
+        if 0x40 <= encoded[1] <= 0x7E:
+            has_ascii_trail = True
+    if common * 5 < len(indices) * 4 or not has_ascii_trail:
+        return False
+    non_ascii = set(indices)
+    adjacent = sum(1 for index in indices if index - 1 in non_ascii or index + 1 in non_ascii)
+    return adjacent * 2 > len(indices)
+
+
+_WESTERN_SYMBOLS = frozenset(
+    "«»¿¡°€£©®™·\u00a0‘’‚“”„‹›–—―…•†‡‰ˆ˜"
+)
+_WESTERN_EXTRA_LETTERS = frozenset("ŒœŠšŽžŸƒ")
+
+
+def _is_western_character(character: str) -> bool:
+    codepoint = ord(character)
+    return (
+        0xC0 <= codepoint <= 0xFF
+        or character in _WESTERN_EXTRA_LETTERS
+        or character in _WESTERN_SYMBOLS
+    )
+
+
+def _mostly_western_text(text: str) -> bool:
+    non_ascii = [character for character in text if ord(character) >= 0x80]
+    if not non_ascii:
+        return False
+    western = sum(1 for character in non_ascii if _is_western_character(character))
+    return western * 5 >= len(non_ascii) * 4
+
+
 def _mostly_single_high_byte_runs(data: bytes) -> bool:
     runs: list[int] = []
     current = 0
@@ -168,10 +227,13 @@ def decode_uploaded_subtitle(data: bytes) -> str:
 def decode_subtitle(data: bytes) -> str:
     """Decode subtitle bytes with the supported encodings; never return mojibake.
 
-    gb18030 decodes many Western and Big5 byte pairs into unrelated CJK characters, so
-    a successful gb18030 decode needs Chinese-text evidence before it counts as GBK.
-    Big5 and Shift_JIS fall through to the unreadable error, which tells the user to
-    save the file as UTF-8 instead of storing garbled text.
+    UTF-8 (with or without BOM) and UTF-16 with BOM decode directly. gb18030 decodes
+    many other byte pairs into unrelated CJK characters, so a successful gb18030
+    decode needs common-GB2312 evidence before it counts as GBK. A big5hkscs decode
+    needs common-Big5 characters, CJK adjacency and one double-byte character with a
+    second byte in 0x40-0x7E before it counts as Big5. cp1252 needs mostly single
+    high-byte runs and mostly Western letters or common typography. Anything else
+    raises SubtitleEncodingError asking the user to save the file as UTF-8.
     """
     if data.startswith(codecs.BOM_UTF8):
         try:
@@ -193,9 +255,17 @@ def decode_subtitle(data: bytes) -> str:
         gb18030_text = None
     if gb18030_text is not None and _mostly_common_chinese(gb18030_text):
         return gb18030_text
+    try:
+        big5_text = data.decode("big5hkscs")
+    except UnicodeDecodeError:
+        big5_text = None
+    if big5_text is not None and _mostly_big5(big5_text):
+        return big5_text
     if _mostly_single_high_byte_runs(data):
         try:
-            return data.decode("cp1252")
+            cp1252_text = data.decode("cp1252")
         except UnicodeDecodeError:
-            pass
+            cp1252_text = None
+        if cp1252_text is not None and _mostly_western_text(cp1252_text):
+            return cp1252_text
     raise SubtitleEncodingError(SUBTITLE_UNREADABLE)

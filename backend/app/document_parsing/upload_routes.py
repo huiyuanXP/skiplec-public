@@ -927,6 +927,8 @@ def parse_recording(
         "provider": provider,
         "recording": recording_spec.to_dict(),
     }
+    if adding:
+        rec_workflow_meta["enriches_note"] = True
     if note_model:
         rec_workflow_meta["note_model"] = note_model
         rec_workflow_meta["mode"] = note_mode

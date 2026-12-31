@@ -111,6 +111,9 @@ def test_adding_a_recording_keeps_the_original_and_lists_both(
     assert harness.read_file(user, "lecture", "lecture (2).mp3") == new_bytes
     assert harness.task_inputs(original_task)["file_key"] == original_key
     assert harness.task_inputs(response.json()["task_id"])["file_key"] == new_key
+    added_task = task_manager.get_task(response.json()["task_id"])
+    assert added_task is not None
+    assert (added_task.result or {}).get("workflow", {}).get("enriches_note") is True
     assert dispatched[-1]["recording"]["file_key"] == new_key
     assert dispatched[-1]["recording"]["original_filename"] == "lecture (2).mp3"
 

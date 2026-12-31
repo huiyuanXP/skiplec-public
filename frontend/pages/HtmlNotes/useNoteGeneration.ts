@@ -97,6 +97,7 @@ export interface UseNoteGenerationReturn {
   recoverActiveTasks: (
     setSelectedNoteId: React.Dispatch<React.SetStateAction<string | null>>,
     fetchNotes: () => Promise<void>,
+    onNoteEnriched?: (taskFolder: string) => void,
   ) => Promise<void>
 }
 
@@ -335,6 +336,7 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
   const recoverActiveTasks = async (
     setSelectedNoteId: React.Dispatch<React.SetStateAction<string | null>>,
     fetchNotes: () => Promise<void>,
+    onNoteEnriched?: (taskFolder: string) => void,
   ): Promise<void> => {
     await recoverActiveTasksImpl(setSelectedNoteId, fetchNotes, {
       recoveryPollingRef,
@@ -350,6 +352,7 @@ export function useNoteGeneration(): UseNoteGenerationReturn {
       notifyError,
       t,
       refreshBalance,
+      onNoteEnriched,
     })
   }
 

@@ -1,4 +1,5 @@
 import { apiService } from '../../services/api'
+import { ApiError } from '../../services/api/client'
 import type { GeneratingNote, StageStatus } from '../../types'
 import { captureError } from '../../lib/errors'
 import { watchTaskWithStage, type TaskPollerDeps } from './noteGenerationTaskPoller'
@@ -76,6 +77,32 @@ interface EnrichmentTaskRun {
   fail: EnrichmentFail
 }
 
+const ACTIVE_TASK_STATUSES = ['pending', 'processing', 'uploading', 'generating_grid']
+
+/**
+ * Another tab can start the enrichment first; the server keeps one task, so the second request
+ * follows it. Only a task for the same recording is followed: an enrichment of another recording
+ * does not include this recording's content.
+ */
+async function activeEnrichmentTask(
+  taskFolder: string,
+  recordingTaskId: string | undefined,
+): Promise<string | undefined> {
+  try {
+    const { tasks } = await apiService.getActiveTasks()
+    return tasks.find(
+      (task) =>
+        task.type === 'note_enrichment' &&
+        task.short_id === taskFolder &&
+        ACTIVE_TASK_STATUSES.includes(task.status) &&
+        (task.result?.workflow?.recording_task_id ?? undefined) === recordingTaskId,
+    )?.task_id
+  } catch (error) {
+    captureError(error, 'note-enrichment-active-tasks')
+    return undefined
+  }
+}
+
 /** Start the enrichment task and watch it to completion; shared by the first run and a retry. */
 async function runEnrichmentTask({
   generatingId,
@@ -91,7 +118,7 @@ async function runEnrichmentTask({
   const { setGeneratingNotes, generationTasks, notifySuccess, refreshBalance, t } = deps
   const cancelled = (): boolean => generationTasks.isStopped(generatingId)
 
-  let enrichTaskId: string
+  let enrichTaskId = ''
   try {
     const enrich = await apiService.enrichNote(taskFolder, {
       model,
@@ -102,8 +129,14 @@ async function runEnrichmentTask({
   } catch (error) {
     await generationTasks.settled(generatingId)
     if (generationTasks.isDeleted(generatingId)) return
-    fail('note', captureError(error, 'note-enrichment-start'))
-    return
+    const followed = error instanceof ApiError && error.statusCode === 409
+      ? await activeEnrichmentTask(taskFolder, recordingTaskId)
+      : undefined
+    if (!followed) {
+      fail('note', captureError(error, 'note-enrichment-start'))
+      return
+    }
+    enrichTaskId = followed
   }
   await generationTasks.settled(generatingId)
   if (cancelled()) return

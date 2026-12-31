@@ -164,6 +164,7 @@ function makeCatalog(overrides: Partial<RegenerateCatalog> = {}): RegenerateCata
     mode: 'chaptered',
     note_model: 'gpt-6-luna',
     language: 'English',
+    writer: null,
     steps: [
       {
         id: 'slides',
@@ -1558,6 +1559,117 @@ describe('NoteRegeneratePage', () => {
     expect(pressedAction('Chapter 1: Intro')).toBe('Regenerate')
     expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
     expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
+  })
+
+  it('keeps the unfinished run model over the remembered writer', async () => {
+    getRegenerateCatalog.mockResolvedValue({
+      ...makeUnfinishedCatalog(
+        [
+          { id: 'slides', action: 'keep' },
+          { id: 'transcript', action: 'keep' },
+          { id: 'outline', action: 'regenerate' },
+          { id: 'chapter:1', action: 'keep' },
+        ],
+        { model: 'gpt-alt', provider: 'prov-2' },
+      ),
+      writer: { model: 'gpt-6-luna', provider: 'studio' },
+    })
+    renderPage()
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
+  })
+
+  it('starts from the remembered writer model and source', async () => {
+    getRegenerateCatalog.mockResolvedValue(
+      makeCatalog({ writer: { model: 'gpt-alt', provider: 'studio' } }),
+    )
+    const stream = controlledStream()
+    renderPage()
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'studio')
+    fireEvent.click(screen.getByRole('button', { name: 'Start regeneration' }))
+    expect(regenerateNoteStepsStream).toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ model: 'gpt-alt', provider: 'studio' }),
+      expect.any(Function),
+      expect.any(AbortSignal),
+    )
+    stream.send({ type: 'done', task_id: 'run-1', updated: false })
+    await stream.finish()
+  })
+
+  it('blocks a disabled remembered writer and submits the reselected model', async () => {
+    const previousSources = catalogState.sources
+    catalogState.sources = [
+      ...previousSources,
+      {
+        source: 'off-prov',
+        provider_id: 'pi',
+        endpoint_id: 'off-prov',
+        label: 'Off Endpoint',
+        kind: 'endpoint',
+        driver: 'openai_chat',
+        is_default: false,
+        usable: false,
+        code: 'endpoint_disabled',
+        reason: "Endpoint 'Off Endpoint' is disabled. Enable it or choose another endpoint.",
+        models: [{ id: 'disabled-model', label: 'disabled-model', thinking_options: [], blocked: {} }],
+      },
+    ]
+    getRegenerateCatalog.mockResolvedValue(
+      makeCatalog({ writer: { model: 'disabled-model', provider: 'off-prov' } }),
+    )
+    const stream = controlledStream()
+    try {
+      renderPage()
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+      expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'disabled-model')
+      expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'off-prov')
+      expect(screen.getByText('Source disabled · Choose another model.')).toBeInTheDocument()
+      const submit = screen.getByRole('button', { name: 'Start regeneration' })
+      expect(submit).toBeDisabled()
+      fireEvent.click(submit)
+      expect(regenerateNoteStepsStream).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'note_generation model' }))
+      expect(screen.queryByText('Source disabled · Choose another model.')).toBeNull()
+      expect(submit).toBeEnabled()
+      fireEvent.click(submit)
+      expect(regenerateNoteStepsStream).toHaveBeenCalledWith(
+        'task-1',
+        expect.objectContaining({ model: 'gpt-alt', provider: 'prov-2' }),
+        expect.any(Function),
+        expect.any(AbortSignal),
+      )
+      stream.send({ type: 'done', task_id: 'run-1', updated: false })
+      await stream.finish()
+    } finally {
+      catalogState.sources = previousSources
+    }
+  })
+
+  it('keeps the user reselection after a failed submission reloads the catalog', async () => {
+    const catalog = makeCatalog({ writer: { model: 'gpt-alt', provider: 'studio' } })
+    getRegenerateCatalog.mockResolvedValueOnce(catalog).mockResolvedValueOnce(catalog)
+    const stream = controlledStream()
+    renderPage()
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'studio')
+    fireEvent.click(screen.getByRole('button', { name: 'note_generation model' }))
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
+    fireEvent.click(screen.getByRole('button', { name: 'Start regeneration' }))
+    await stream.fail('Network down')
+
+    await waitFor(() => expect(getRegenerateCatalog).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Network down'))
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-model', 'gpt-alt')
+    expect(modelSelectorFor('note_generation')).toHaveAttribute('data-provider', 'prov-2')
+    expect(screen.getByRole('button', { name: 'Start regeneration' })).toBeEnabled()
   })
 
   it('waits for a manual replacement when the unfinished plan names a removed endpoint', async () => {

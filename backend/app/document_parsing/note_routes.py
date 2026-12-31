@@ -1194,10 +1194,12 @@ def get_note_regenerate_steps(
     """
     Every pipeline step of an existing note with its Keep / Regenerate availability.
 
-    Returns ``{task_folder, mode, note_model, language, steps}``; each step carries ``reads``
-    (``slides`` / ``media``), ``depends_on`` and its default ``model``. Steps are the note's
-    source parses (slides, transcript, screenshots) followed by note generation (outline,
-    each chapter and repair, or the single-mode note). 404 when the folder has no note.
+    Returns ``{task_folder, mode, note_model, language, writer, steps}``; ``writer`` is the
+    model and source of the newest task that wrote the note, or null when no writer task
+    recorded them. Each step carries ``reads`` (``slides`` / ``media``), ``depends_on`` and its
+    default ``model``. Steps are the note's source parses (slides, transcript, screenshots)
+    followed by note generation (outline, each chapter and repair, or the single-mode note).
+    404 when the folder has no note.
     """
     resolved_folder = resolve_task_folder_or_raise(current_user.username, task_folder)
     if os.path.basename(resolved_folder) in paper_document_ids(current_user.username):

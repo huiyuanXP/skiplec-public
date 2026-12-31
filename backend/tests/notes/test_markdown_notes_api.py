@@ -332,6 +332,17 @@ Content between images.
         assert "![](slides_img/page_001.png)" in result
         assert "![](frames/frame_00_30.jpg)" in result
 
+    def test_convert_slide_reference_drops_trailing_closer_star(self, test_data_dir):
+        from app.note_generation.generate_note import convert_image_references
+
+        task_dir = test_data_dir / "task-convert-closer-star"
+        task_dir.mkdir(parents=True, exist_ok=True)
+
+        result = convert_image_references("结论 *slides-[be1eb014_004]*。后文", str(task_dir))
+
+        assert 'data-page="4"' in result
+        assert "</span>*" not in result
+
     def test_convert_nonexistent_images_unchanged(self, test_data_dir):
         """Test that references to non-existent images remain unchanged."""
         from app.note_generation.generate_note import convert_image_references

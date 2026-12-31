@@ -655,4 +655,101 @@ def test_failed_enrichment_with_a_note_stays_recoverable(note_work, listed):
     assert [folder["task_folder"] for folder in folders] == (["doc"] if listed else [])
     if listed:
         assert folders[0]["can_generate"] is False
+        assert folders[0]["pending_enrichment"] is None
         assert folders[0]["title"] == "Enriched note"
+
+
+@pytest.mark.parametrize(
+    ("note_work", "expected_task"),
+    [
+        pytest.param([("rec", TaskType.RECORDING, TaskStatus.PROCESSING, 1, True)], "rec", id="transcribing"),
+        pytest.param([("rec", TaskType.RECORDING, TaskStatus.COMPLETED, 1, True)], "rec", id="transcribed"),
+        pytest.param([("rec", TaskType.RECORDING, TaskStatus.FAILED, 1, True)], "rec", id="transcription-failed"),
+        pytest.param([("rec", TaskType.RECORDING, TaskStatus.CANCELLED, 1, True)], None, id="cancelled-recording"),
+        pytest.param(
+            [
+                ("rec", TaskType.RECORDING, TaskStatus.COMPLETED, 5, True),
+                ("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.COMPLETED, 1, False),
+            ],
+            None,
+            id="enrichment-completed-after",
+        ),
+        pytest.param(
+            [
+                ("rec", TaskType.RECORDING, TaskStatus.COMPLETED, 5, True),
+                ("generate", TaskType.NOTE_GENERATION, TaskStatus.COMPLETED, 1, False),
+            ],
+            None,
+            id="generation-completed-after",
+        ),
+        pytest.param(
+            [
+                ("slides", TaskType.SLIDES, TaskStatus.COMPLETED, 5, False),
+                ("rec", TaskType.RECORDING, TaskStatus.COMPLETED, 1, False),
+            ],
+            None,
+            id="ordinary-recording",
+        ),
+        pytest.param(
+            [
+                ("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.FAILED, 5, False),
+                ("rec", TaskType.RECORDING, TaskStatus.PROCESSING, 1, True),
+            ],
+            "rec",
+            id="new-recording-after-failed-enrichment",
+        ),
+        pytest.param(
+            [
+                ("rec-a", TaskType.RECORDING, TaskStatus.COMPLETED, 10, True, None),
+                ("rec-b", TaskType.RECORDING, TaskStatus.COMPLETED, 5, True, None),
+                ("enrich-a", TaskType.NOTE_ENRICHMENT, TaskStatus.PROCESSING, 1, False, "rec-a"),
+            ],
+            "rec-b",
+            id="new-recording-before-enrichment-of-another-recording",
+        ),
+        pytest.param(
+            [
+                ("rec", TaskType.RECORDING, TaskStatus.COMPLETED, 5, True, None),
+                ("enrich", TaskType.NOTE_ENRICHMENT, TaskStatus.PROCESSING, 1, False, "rec"),
+            ],
+            None,
+            id="enrichment-of-this-recording",
+        ),
+    ],
+)
+def test_added_recording_waits_for_enrichment_on_a_note(note_work, expected_task):
+    from app.document_parsing import unfinished_folders
+
+    tasks = [
+        _folder_task(
+            task_id,
+            kind,
+            status,
+            minutes_ago=minutes_ago,
+            model=f"{task_id}-model",
+            result={
+                "workflow": {
+                    "task_folder": "doc",
+                    "provider": "transcribe-endpoint",
+                    **({"enriches_note": True} if enriches else {}),
+                    **({"recording_task_id": item[5]} if len(item) > 5 else {}),
+                }
+            },
+        )
+        for item in note_work
+        for task_id, kind, status, minutes_ago, enriches in [item[:5]]
+    ]
+    with patch.object(unfinished_folders, "task_folder_inventory", return_value={"doc": {"note.md", "slides.pdf"}}):
+        folders = unfinished_folders.unfinished_folders(
+            "testuser", {task.id: task for task in tasks}, trashed_ids=set()
+        )
+    if expected_task is None:
+        assert folders == []
+        return
+    assert [folder["task_folder"] for folder in folders] == ["doc"]
+    assert folders[0]["can_generate"] is False
+    assert folders[0]["pending_enrichment"] == {
+        "recording_task_id": expected_task,
+        "model": f"{expected_task}-model",
+        "provider": "transcribe-endpoint",
+    }

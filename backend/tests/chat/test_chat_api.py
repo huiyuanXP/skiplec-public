@@ -9,6 +9,7 @@ import pytest
 
 from app.agent_sessions import runtime, store
 from app.agent_sessions.kinds import TurnOutcome
+from app.chat.citations import apply_citation_markers
 from app.chat.service import NewMessage, conversation_service
 from app.chat.turns import ChatTurnKind
 from app.gateway import agent_server
@@ -647,6 +648,13 @@ def test_start_turn_rejects_an_unsupported_thinking_effort(chat_accounts, queued
     assert rejected.status_code == 422
     assert "minimal, low, medium, high" in rejected.json()["detail"]
     assert owner.client.get(url).status_code == 404
+
+
+def test_citation_marker_drops_a_trailing_closer_star():
+    converted = apply_citation_markers("结论 *slides-[be1eb014_004]*。后文")
+
+    assert 'data-page="4"' in converted
+    assert "</span>*" not in converted
 
 
 def test_branch_history_quote_and_citations(chat_accounts, chat_provider, queued):

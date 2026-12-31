@@ -129,6 +129,46 @@ def test_enrich_again_with_the_same_recording_needs_force(authenticated_client_w
     dispatch.assert_called_once()
 
 
+def test_a_recording_the_note_already_used_does_not_wait_for_enrichment(authenticated_client_with_user, make_task):
+    client, username = authenticated_client_with_user
+    folder = "26-11-01-10-00-abcabc"
+    path = make_task(username, folder)
+    os.makedirs(os.path.join(path, "note_parts"), exist_ok=True)
+    recording = task_manager.create_task(
+        task_type=TaskType.RECORDING,
+        model="gpt-6-luna",
+        original_filename="short.mp3",
+        clerk_user_id=f"clerk_{username}",
+        short_id=folder,
+        result={"workflow": {"task_folder": folder, "enriches_note": True}},
+    )
+    task_manager.update_task_status(recording.id, TaskStatus.COMPLETED)
+
+    def waiting(used_transcript: str) -> list[str]:
+        with open(os.path.join(path, "note_parts", "enrich.json"), "w", encoding="utf-8") as f:
+            sha = hashlib.sha256(used_transcript.encode()).hexdigest()
+            json.dump({"status": "completed", "transcript_sha256": sha}, f)
+        with patch(
+            "app.document_parsing.unfinished_folders.task_folder_inventory",
+            return_value={folder: {"Lecture-4.md", "transcription.vtt"}},
+        ):
+            response = client.get("/api/file_parser/tasks/unfinished-folders")
+        assert response.status_code == 200, response.text
+        return [
+            item["pending_enrichment"]["recording_task_id"]
+            for item in response.json()["folders"]
+            if item["task_folder"] == folder
+        ]
+
+    try:
+        assert waiting("another recording") == [recording.id]
+        assert waiting(VTT) == []
+    finally:
+        with Session(engine) as session:
+            session.delete(session.get(TaskJob, recording.id))
+            session.commit()
+
+
 def test_transcript_only_recording_skips_the_parse_model_check(authenticated_client):
     """The parse model only analyses screenshots, so attaching audio for enrichment accepts the note model."""
     transcript_only = authenticated_client.post(

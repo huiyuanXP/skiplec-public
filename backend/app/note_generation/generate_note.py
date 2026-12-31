@@ -14,6 +14,7 @@ from app.note_generation.prompts import generate_note_prompt
 from app.note_generation.topic import load_topic
 from app.shared.logger import get_logger
 from app.shared.path_helper import StorageReadError, UniversalFileHandler
+from app.shared.source_markers import strip_marker_closers
 
 logger = get_logger(__name__)
 
@@ -111,7 +112,7 @@ def convert_image_references(note_content: str, task_folder: str) -> str:
     """
     try:
         logger.info(f"[IMAGE REF] Starting conversion for task_folder: {task_folder}")
-        converted_content = note_content
+        converted_content = strip_marker_closers(note_content)
         frames_converted = 0
         slides_converted = 0
         frames_missing = 0

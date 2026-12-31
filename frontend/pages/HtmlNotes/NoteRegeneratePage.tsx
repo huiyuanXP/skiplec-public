@@ -19,7 +19,7 @@ import { DefaultModelNotice } from '../../components/DefaultModelNotice'
 import { KnowledgeSuggestionNotice } from '../../components/KnowledgeSuggestionNotice'
 import { UserModelSelector } from '../../components/UserModelSelector'
 import { useModelCatalog } from '../../contexts/ModelCatalogContext'
-import { automaticChoice, modelBlock } from '../../lib/modelCatalog'
+import { automaticChoice, blockNotice, modelBlock } from '../../lib/modelCatalog'
 import { useOptionalEndpointConfig } from '../../contexts/EndpointConfigContext'
 import { useMissingDefaults, usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
 import { captureError } from '../../lib/errors'
@@ -241,7 +241,12 @@ export function NoteRegeneratePage(): JSX.Element {
   const endpoints = endpointConfig?.endpoints
   const { sources: catalogSources, status: catalogStatus } = useModelCatalog()
   const missingDefaults = useMissingDefaults()
-  const modelSelection = usePurposeModelSelection('note_generation')
+  const rememberedWriter =
+    loadedCatalog && loadedCatalog.task_folder === taskFolder ? loadedCatalog.writer : null
+  const modelSelection = usePurposeModelSelection('note_generation', {
+    resetKey: taskFolder,
+    remembered: rememberedWriter,
+  })
   const selectModel = modelSelection.select
   const selectedModel = modelSelection.model
   const writerSelection: GenerationModelSelection | null =
@@ -341,11 +346,15 @@ export function NoteRegeneratePage(): JSX.Element {
     return !actionAvailable(step, action)
   })
   const noRegenerate = catalog !== null && selectedRegenerate.length === 0
+  const writerBlock =
+    needsNoteModel && catalogStatus === 'ready' && selectedModel && modelSelection.provider
+      ? modelBlock(catalogSources, 'note_generation', modelSelection.provider, selectedModel)
+      : null
   const missingModel = needsNoteModel && (
     catalogStatus !== 'ready' ||
     !selectedModel ||
     !modelSelection.provider ||
-    modelBlock(catalogSources, 'note_generation', modelSelection.provider, selectedModel) !== null
+    writerBlock !== null
   )
   function sourceChoice(step: RegenerateStep): GenerationModelSelection | null {
     const chosen = sourceSelections[step.id]
@@ -371,7 +380,10 @@ export function NoteRegeneratePage(): JSX.Element {
   if (catalog) {
     if (invalidStep) submitHint = t('Choose a valid action for every step.')
     else if (noRegenerate) submitHint = t('Choose at least one step to regenerate.')
-    else if (missingModel && !missingDefaults) submitHint = t('Choose a note generation model.')
+    else if (missingModel && !missingDefaults) {
+      if (!selectedModel || !modelSelection.provider) submitHint = t('Choose a note generation model.')
+      else if (writerBlock) submitHint = blockNotice(writerBlock, t)
+    }
   }
   const canSubmit = catalog !== null && !locked && submitHint === null && !missingModel && !unavailableSource
   const showLoading = loading && (!catalog || catalog.task_folder !== taskFolder)

@@ -80,6 +80,11 @@ export interface SourceMarkerRenderers {
   frame: (time: string) => string
 }
 
+// A closing `*` (models sometimes italicise the marker) is dropped unless it starts the next marker or a `**` bold run.
+const MARKER_CLOSER = '\\*(?!(?:slides|frames|ref)-\\[)(?=(?:\\*\\*)*(?:\\*(?:slides|frames|ref)-\\[|(?!\\*)))'
+const SLIDE_MARKER = new RegExp(`\\*slides-\\[([a-fA-F0-9]{8,64})_(\\d+)\\](?:${MARKER_CLOSER})?`, 'g')
+const FRAME_MARKER = new RegExp(`\\*frames-\\[(\\d{2,3}:\\d{2})\\](?:${MARKER_CLOSER})?`, 'g')
+
 /**
  * Replace Agent source markers with `render` output: `*slides-[{hash}_{NNN}]` is a slide-page
  * marker, `*frames-[mm:ss]` a video-frame marker. Markers on page 0 are dropped.
@@ -88,17 +93,11 @@ export function replaceSourceMarkers(content: string, render: SourceMarkerRender
   if (!content) return ''
   return (
     content
-      // A closing `*` (models sometimes italicise the marker) is dropped unless it starts the next marker.
-      .replace(
-        /\*slides-\[([a-fA-F0-9]{8,64})_(\d+)\]\*?(?!slides-|frames-)/g,
-        (_match, hash: string, pageText: string) => {
-          const page = Number(pageText)
-          return page < 1 ? '' : render.slide(hash.toLowerCase(), page)
-        },
-      )
-      .replace(/\*frames-\[(\d{2,3}:\d{2})\]\*?(?!slides-|frames-)/g, (_match, time: string) =>
-        render.frame(time),
-      )
+      .replace(SLIDE_MARKER, (_match, hash: string, pageText: string) => {
+        const page = Number(pageText)
+        return page < 1 ? '' : render.slide(hash.toLowerCase(), page)
+      })
+      .replace(FRAME_MARKER, (_match, time: string) => render.frame(time))
   )
 }
 
