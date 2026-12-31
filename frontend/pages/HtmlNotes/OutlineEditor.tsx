@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import { DndContext } from '@dnd-kit/core'
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, ArrowUp, ListPlus, Merge, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Merge, Plus, Trash2 } from 'lucide-react'
 import { controlField, controlIconButton, controlPrimaryButton } from '@/components/ui/controls'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useSortableDrop } from '@/hooks/useSortableDrop'
@@ -242,7 +242,7 @@ export function OutlineEditor({
                     onClick={() => updateDraft((prev) => addChapterAfter(prev, chapter.id, t('New chapter')))}
                     className={controlIconButton}
                   >
-                    <ListPlus aria-hidden="true" />
+                    <Plus aria-hidden="true" />
                   </button>
                 </Tooltip>
                 <Tooltip hint={t('Delete chapter; its slides are left out of the note')}>
