@@ -4,9 +4,13 @@
 
 Search [existing issues](https://github.com/huiyuanXP/skiplec-public/issues) first. Use the [bug report or feature request form](https://github.com/huiyuanXP/skiplec-public/issues/new/choose). For bugs, include a minimal example and remove keys, personal data and private course material from logs and screenshots. For features, describe the task you want to complete and your current workaround.
 
+If you are not sure what to work on, see [ROADMAP.md](ROADMAP.md) and issues labeled `good first issue`. For a larger change, open an issue to discuss it first.
+
 Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## Run locally
+
+See the [code tour](docs/code-tour.md) to learn where each part lives.
 
 Start with the [Docker prerequisites](README.md#install). For frontend work, install Node.js 24, npm and pnpm. Run these commands in a Bash shell at the repository root.
 
@@ -34,6 +38,13 @@ Run the relevant checks before editing to establish a baseline. After editing, r
 Keep each pull request focused on one change. Link the issue if there is one, explain the user impact, and include steps to verify the result. Add regression tests for changed behavior, update the relevant documentation and include screenshots for visible UI changes. List the commands you ran, their results and any checks you skipped.
 
 Read the terms below and include the exact agreement sentence at the end of this file in your pull request description.
+
+## What happens to your pull request
+
+1. We review and discuss your pull request here, and CI runs on it.
+2. This repository is generated from our main development repository, so accepted changes first go into that repository and appear here with the next update.
+3. When the update is published, we link the commit that contains your change in your pull request and close it. GitHub shows it as **Closed** instead of **Merged**, which means your change is accepted. If we do not accept a pull request, we explain why before closing it.
+4. Credit: the public commit has a `Co-authored-by` line with the name and email from your commits. When that email is linked to your GitHub account, the commit shows your avatar and counts toward your contributions. To keep your email private, commit with your GitHub noreply address ([set your commit email address](https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-personal-account-on-github/managing-email-preferences/setting-your-commit-email-address)).
 
 ## Contributor terms
 

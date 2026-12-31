@@ -128,7 +128,7 @@ docker compose -f deploy/docker-compose.local.yml up -d --build
 
 ## 开发与贡献
 
-本地开发、检查和提交 PR 见[贡献指南](CONTRIBUTING.md)。按功能查找模块请看[文档导航](docs/README.md)。
+本地开发、检查和提交 PR 见[贡献指南](CONTRIBUTING.md)。[代码导览](docs/code-tour.md)说明代码在哪里、各部分如何配合。[路线图](ROADMAP.md)列出接下来的方向和哪里需要帮忙。[文档导航](docs/README.md)及其链接的模块 README 为中文。
 
 ## 许可证
 

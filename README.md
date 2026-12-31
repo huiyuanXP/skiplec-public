@@ -128,7 +128,7 @@ If a restore is interrupted while replacing data, Skiplec refuses to start or ba
 
 ## Development and contributions
 
-See the [contribution guide](CONTRIBUTING.md) for setup, checks and pull requests. The [documentation index](docs/README.md) maps features to modules. The index and the documents it links to are in Chinese.
+Read the [contribution guide](CONTRIBUTING.md) for setup, checks and pull requests. The [code tour](docs/code-tour.md) shows where the code lives and how the parts fit together. The [roadmap](ROADMAP.md) lists what we are working on and where help is welcome. The [documentation index](docs/README.md) and the module READMEs it links to are in Chinese.
 
 ## License
 

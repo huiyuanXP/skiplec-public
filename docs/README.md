@@ -7,6 +7,8 @@
 | 要做的事 | 入口 |
 | --- | --- |
 | 了解产品、启动本地应用 | [English](../README.md)、[简体中文](../README.zh-CN.md) |
+| 第一次读代码、找要改的位置 | [Code tour（英文）](code-tour.md) |
+| 接下来做什么、哪些欢迎帮忙 | [ROADMAP（英文）](../ROADMAP.md) |
 | 发布前核对第三方许可、图片与测试素材来源 | [许可清单](license-checklist.md) |
 | 理解边界、数据流与运行时组成 | [系统架构](project-understanding.md) |
 | 配置本地身份、模型与存储 | [本地模式](local-mode.md) |
@@ -64,4 +66,4 @@
 
 ## 文档归属
 
-根目录 README 负责上手，CONTEXT 解释业务词汇，project-understanding 介绍系统机制。模块 `README.md` 说明文件职责与接入方式。变更过程见提交说明，已建 issue 在 GitHub Issues。
+根目录 README 负责上手，CONTEXT 解释业务词汇，code-tour（英文）给出目录位置、一次生成经过的部分和改动入口，project-understanding（中文）介绍系统机制，模块 `README.md` 说明文件职责与接入方式，ROADMAP（英文）列出公开的方向。一个事实只在其中一处维护：两边都需要时，code-tour 写一句并链接到负责细节的文档。变更过程见提交说明，已建 issue 在 GitHub Issues。

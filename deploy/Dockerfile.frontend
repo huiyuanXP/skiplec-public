@@ -15,7 +15,8 @@ COPY package.json package-lock.json /app/
 RUN npm ci
 
 COPY . /app
-RUN npm run build
+# Files from public/ keep the checkout's modes; nginx workers need read access under any umask.
+RUN npm run build && chmod -R a+rX dist
 
 FROM nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa AS app
 
