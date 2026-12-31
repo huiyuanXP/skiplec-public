@@ -21,7 +21,7 @@ Skiplec turns slides, audio and video into editable study notes with links back 
 
 ## Install
 
-Install Git and either Docker Desktop or Docker Engine with Docker Compose v2.24 or later. Allow 6 GB of disk space and 4 GB of memory for Docker. The first build downloads about 1.4 GB. Linux x86_64 has been tested. macOS, Windows and ARM are unverified.
+Install Git and either Docker Desktop or Docker Engine with Docker Compose v2.24 or later. Allow 6 GB of disk space and 4 GB of memory for Docker. The first build downloads about 1.4 GB. Linux x86_64 has been tested. On an Apple silicon Mac with macOS 26, installation and the main workflows have been tested. Windows (WSL2), Intel Macs and ARM Linux have not been tested on real machines.
 
 Run these commands in Bash (WSL2 on Windows). Check the Compose version first.
 

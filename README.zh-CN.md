@@ -21,7 +21,7 @@ Skiplec 是用 Docker 自部署的单人学习工具，能把课件、录音和�
 
 ## 安装
 
-安装 Git 和 Docker Desktop 或 Docker Engine，确保 Docker Compose 版本为 v2.24 或更高。给 Docker 预留 6 GB 磁盘和 4 GB 内存。首次构建约下载 1.4 GB。Linux x86_64 已实测，macOS、Windows 和 ARM 待验证。
+安装 Git 和 Docker Desktop 或 Docker Engine，确保 Docker Compose 版本为 v2.24 或更高。给 Docker 预留 6 GB 磁盘和 4 GB 内存。首次构建约下载 1.4 GB。Linux x86_64 已实测。Apple 芯片的 Mac（macOS 26）已在实机安装并走完主要流程。Windows（WSL2）、Intel Mac 和 ARM Linux 尚未在实机验证。
 
 在 Bash 中运行以下命令，先确认 Compose 版本。Windows 用户可用 WSL2。
 

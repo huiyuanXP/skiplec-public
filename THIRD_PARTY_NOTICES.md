@@ -51,7 +51,7 @@ hyphenation dictionaries retain their own terms.
   See [connector notices](agent-connector/THIRD_PARTY_NOTICES.md) and
   [Paseo license](agent-connector/LICENSE-PASEO).
 - For dual-licensed libraries we use JSZip 3.10.1 under MIT and DOMPurify
-  3.4.17 under Apache-2.0. The bundled license files describe both choices.
+  3.5.2 under Apache-2.0. The bundled license files describe both choices.
 
 ## MIT licenses from upstream repositories
 

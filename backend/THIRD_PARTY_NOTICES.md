@@ -111,7 +111,7 @@ each image, including worker and processor variants.
   also carry MIT terms (selected where MIT or Apache-2.0 is offered).
   The links lead to release files. Supply the matching source distributions
   with any changes to covered files and keep all `.dist-info/licenses/` texts.
-- Pillow 12.3.0 uses MIT-CMU. See `pillow-12.3.0.dist-info/licenses/LICENSE`,
+- Pillow 13.0.0 uses MIT-CMU. See `pillow-13.0.0.dist-info/licenses/LICENSE`,
   its SBOM and the notices for the bundled image codecs and text libraries,
   including FriBidi (LGPL-2.1-or-later). Portions of this software are copyright
   © The FreeType Project (https://www.freetype.org/). All rights reserved.

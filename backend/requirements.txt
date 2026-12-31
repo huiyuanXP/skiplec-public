@@ -17,7 +17,7 @@ psycopg2-binary==2.9.9
 # Auth
 python-jose[cryptography]==3.5.0
 passlib[bcrypt]==1.7.4
-PyJWT[crypto]==2.13.0
+PyJWT[crypto]==2.15.0
 
 # Payments
 stripe==7.0.0
@@ -47,7 +47,7 @@ weasyprint==70.0
 Markdown==3.10
 markdown-it-py==4.4.0
 mdit-py-plugins==0.8.0
-Pillow==12.3.0
+Pillow==13.0.0
 ImageHash==4.3.1
 webvtt-py==0.5.1
 
