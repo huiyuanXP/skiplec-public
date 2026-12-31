@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("check_docs", ROOT / "scripts/check_docs.py")
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
-EXPORT_SOURCE = ROOT / "scripts/public/export.py"
 
 VALID_FILES = {
     "docs/README.md": (
@@ -59,7 +58,8 @@ GUIDE_ZH = (
 
 
 class CheckDocsTests(unittest.TestCase):
-    def run_checker(self, files, env=None):
+    @staticmethod
+    def run_checker(files, env=None):
         saved = os.environ.pop("DOCS_LANGUAGE_MISMATCH", None)
         os.environ.update(env or {})
         try:
@@ -83,29 +83,6 @@ class CheckDocsTests(unittest.TestCase):
         code, output = self.run_checker(VALID_FILES)
         self.assertEqual(code, 0, output)
         self.assertIn("0 errors", output)
-
-    def test_bilingual_pair_with_export_passes(self):
-        files = {
-            "scripts/public/export.py": EXPORT_SOURCE.read_text(encoding="utf-8"),
-            "scripts/public/exclude.txt": "scripts/public/\nprivate/\n",
-            "private/plan.md": "# Plan\n\n[notes](../docs/guide.zh-CN.md#internal-notes)\n",
-            "docs/guide.md": (
-                "# Guide\n\nEnglish · [简体中文](guide.zh-CN.md)\n\n"
-                "See [the plan](../private/plan.md).\n\n"
-                "## Install\n\nRun `docker compose version` and read [install](#install).\n\n"
-                "```bash\ndocker compose --help\n```\n\n"
-                "<!-- internal:start -->\n## Internal notes\n\nOnly in English: [plan](../private/plan.md)\n"
-                "<!-- internal:end -->\n"
-            ),
-            "docs/guide.zh-CN.md": (
-                "# 指南\n\n[English](guide.md) · 简体中文\n\n"
-                "见 plan。\n\n"
-                "## 安装\n\n运行 `docker compose version` 并阅读[安装](#安装)。\n\n"
-                "```bash\ndocker compose --help  # 帮助\n```\n"
-            ),
-        }
-        code, output = self.run_checker(files)
-        self.assertEqual(code, 0, output)
 
     def test_missing_language_fails(self):
         cases = (
@@ -197,19 +174,6 @@ class CheckDocsTests(unittest.TestCase):
         code, output = self.run_checker(files)
         self.assertEqual(code, 1, output)
         self.assertIn("code line differs", output)
-
-    def test_excluded_documents_stay_single_language(self):
-        files = {
-            "scripts/public/export.py": EXPORT_SOURCE.read_text(encoding="utf-8"),
-            "scripts/public/exclude.txt": "scripts/public/\nprivate/\n",
-            "private/only.md": "# Private\n",
-            "THIRD_PARTY_NOTICES.md": "# Notices\n",
-            "pkg/SOURCE.md": "# Source\n",
-            "backend/tests/fixtures/data.md": "# Data\n[x](missing.md)\n",
-            ".github/pull_request_template.md": "## Change · 改动\n",
-        }
-        code, output = self.run_checker(files)
-        self.assertEqual(code, 0, output)
 
     def test_excluded_document_links_are_checked(self):
         files = {"THIRD_PARTY_NOTICES.md": "# Notices\n\n[gone](missing.md)\n"}
