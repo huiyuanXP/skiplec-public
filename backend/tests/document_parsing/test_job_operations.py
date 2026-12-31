@@ -47,24 +47,15 @@ def _create_task(filename="slides.pdf"):
     )
 
 
-@pytest.mark.parametrize(
-    ("status", "cache"),
-    [
-        (TaskStatus.PROCESSING, "no-cache"),
-        (TaskStatus.TIMED_OUT, "no-cache"),
-        (TaskStatus.COMPLETED, "public, max-age=300"),
-        (TaskStatus.FAILED, "public, max-age=300"),
-        (TaskStatus.CANCELLED, "public, max-age=300"),
-    ],
-)
-def test_task_route_preserves_response_bytes_and_cache_policy(unified_authenticated_client, status, cache):
+@pytest.mark.parametrize("status", list(TaskStatus))
+def test_task_route_revalidates_status_even_after_completion(unified_authenticated_client, status):
     task = _create_task()
     assert task_manager.update_task_status(task.id, status, progress=75, result={"summary": "课件"})
     stored = task_manager.get_task(task.id)
     response = unified_authenticated_client.get(f"/api/file_parser/task/{task.id}")
     assert response.status_code == 200, response.text
     assert response.content == JSONResponse(jsonable_encoder(format_task_response(stored))).body
-    assert response.headers["Cache-Control"] == cache
+    assert response.headers["Cache-Control"] == "no-cache"
 
 
 def test_cancel_finished_job_returns_only_message(unified_authenticated_client):
