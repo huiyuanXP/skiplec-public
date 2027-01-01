@@ -339,11 +339,21 @@ def serve_turns(
     release = threading.Event()
     runner = TurnRunner(record_dir, exit_dir, ScriptedModel(release), release)
     monkeypatch.setattr(protocols, "openai_chat_complete", runner.model.complete)
+    earlier = set(threading.enumerate())
+
+    def working() -> list[threading.Thread]:
+        names = ("(process_request_thread)", "agent-produce", "agent-finish")
+        return [
+            thread for thread in threading.enumerate() if thread not in earlier and thread.name.endswith(names)
+        ]
+
     try:
         yield runner
     finally:
         runner.release.set()
         runtime._shutdown()
         assert not runtime._owned
+        # A stopped turn's model call still records its usage, which must land before the learner's rows are removed.
+        wait_until(lambda: not working(), timeout=30, message="background model calls to end")
         with store.transaction() as tx:
             tx.execute("DELETE FROM agent_turns", {})

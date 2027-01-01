@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitBranch, Sparkles } from 'lucide-react'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -92,7 +92,13 @@ function Workspace({
   const [position] = useState(() => positions.get(scope.task_id))
   /** The concept the reader is put back on, until they ask for one themselves. */
   const restored = useRef(position?.point?.id)
-  const [tab, setTab] = useState(position?.tab ?? 'explain')
+  const [tab, showTab] = useState(position?.tab ?? 'explain')
+  /** The tab last chosen. A branch view's effects can still run with the callbacks of the render before that choice. */
+  const chosenTab = useRef(tab)
+  const setTab = useCallback((next: typeof tab) => {
+    chosenTab.current = next
+    showTab(next)
+  }, [])
   const [request, setRequest] = useState<StudyRequest | null>(null)
   const [point, setPoint] = useState<Omit<StudyTarget, 'taskId'> | null>(position?.point ?? null)
   const [noteOpened, setNoteOpened] = useState(position?.tab === 'note')
@@ -112,7 +118,7 @@ function Workspace({
     if (tab !== 'point') return
     setTab('explain')
     onSelectNode?.()
-  }, [pointTree.missing, point, tab, onSelectNode, unstarted, selfTests, scope.task_id])
+  }, [pointTree.missing, point, tab, onSelectNode, unstarted, selfTests, scope.task_id, setTab])
   // A self-test still waiting when the reader leaves opens later without taking the focus.
   useEffect(
     () => () => {
@@ -185,7 +191,7 @@ function Workspace({
       setNoteOpened(true)
       setTab('note')
     }
-  }, [activeNodeId])
+  }, [activeNodeId, setTab])
 
   useEffect(() => {
     if (!deepLearn || (deepLearn.taskId && deepLearn.taskId !== scope.task_id)) return
@@ -197,7 +203,7 @@ function Workspace({
     setPoint({ kind: 'point', id: deepLearn.pointId, title: deepLearn.term })
     setTab('point')
     onRequestHandled?.()
-  }, [deepLearn, scope.task_id, unstarted, selfTests, onRequestHandled])
+  }, [deepLearn, scope.task_id, unstarted, selfTests, onRequestHandled, setTab])
 
   useEffect(() => {
     if (!studySelection || studySelection.taskId !== scope.task_id) return
@@ -205,7 +211,7 @@ function Workspace({
     setNoteOpened(true)
     setTab('note')
     onRequestHandled?.()
-  }, [studySelection, scope.task_id, onRequestHandled])
+  }, [studySelection, scope.task_id, onRequestHandled, setTab])
 
   /** Shows the note's branches: with a draft on the anchor, or with the request to carry out at once. */
   const openNote = (anchor?: BranchAnchor, immediate = false, question?: string) => {
@@ -386,7 +392,7 @@ function Workspace({
               readAttempt={readAttempt}
               onTrashed={onTrashed}
               onSelect={(id) => {
-                if (tab === 'note') onSelectNode?.(id ? 'note.' + id : undefined)
+                if (chosenTab.current === 'note') onSelectNode?.(id ? 'note.' + id : undefined)
               }}
               onRevealPassage={onRevealPassage}
               request={request}
@@ -408,7 +414,7 @@ function Workspace({
               readAttempt={readAttempt}
               onTrashed={onTrashed}
               onSelect={(id) => {
-                if (tab === 'point') onSelectNode?.(id ? 'point.' + point.id + '.' + id : undefined)
+                if (chosenTab.current === 'point') onSelectNode?.(id ? 'point.' + point.id + '.' + id : undefined)
               }}
             />
           </div>

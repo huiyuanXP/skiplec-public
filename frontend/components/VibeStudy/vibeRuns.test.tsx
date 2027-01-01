@@ -1339,6 +1339,25 @@ describe('a linked branch and the note it belongs to', () => {
     await waitFor(() => expect(linked()).toMatch(/^note\.(?!sel001)/))
   })
 
+  it.each([
+    ['knowledge point', POINT_LINK],
+    ['note', 'note.sel001'],
+  ])('stays on Explain chosen just as the linked branch of a %s opens', async (_, link) => {
+    // React yields to clicks once 5 ms have passed, as on a slow device: here between every two steps of its work.
+    let now = performance.now()
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 6))
+    visit('task-a', link)
+    // This runs right after the branch is marked on screen, before the effects that name it in the URL.
+    await waitFor(() => {
+      expect(document.querySelector('[aria-current="location"]')).not.toBeNull()
+      screen.getByRole('tab', { name: 'Explain' }).click()
+    })
+    await flush()
+
+    selectedTab('Explain')
+    expect(linked()).toBeNull()
+  })
+
   it('comes back with Back, and Forward leaves the other note where it was', async () => {
     visit('task-a', POINT_LINK)
     expect(await screen.findByText('TLB answer')).toBeVisible()
