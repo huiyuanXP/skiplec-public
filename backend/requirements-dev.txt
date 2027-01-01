@@ -1,16 +1,16 @@
 -r requirements.txt
 
 # Tests
-pytest==7.4.3
-pytest-asyncio==0.21.1
-pytest-cov==4.1.0
-pytest-xdist==3.8.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
+pytest-cov==7.1.0
+pytest-xdist==3.9.0
 execnet==2.1.2
 
 # SDK generation
-datamodel-code-generator==0.117.0
+datamodel-code-generator==0.118.0
 
 # Static analysis
-ruff==0.15.21
-mypy==2.3.0
+ruff==0.17.8
+mypy==2.5.0
 import-linter==2.18
