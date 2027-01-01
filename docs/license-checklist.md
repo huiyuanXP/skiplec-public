@@ -34,7 +34,7 @@ and **project** (the repository LICENSE). Commit IDs refer to the development hi
 | Lucide React 0.441.0 and Feather | ISC and MIT | root, web, offline | Met | lucide-react/LICENSE attributes Cole Bemis and Lucide Contributors. |
 | Unihan 15.1 | Unicode-3.0 | root, web, offline | Met | contentLanguageForms.ts and generation script identify the data release. |
 | DeepSeek Harness UI renderer and slots 0.3.0-rc.4 | MIT | sdk/ts/ui-renderer and sdk/ts/ui-slots LICENSE files, web | Met | Both SOURCE.md records and sdk/README.md identify upstream 9e7a095 and adaptations. |
-| Vibe Learning interaction design | MIT | root | Met | Compare upstream d5a950c answer-spec.md and topic-spec.md to frontend/agents/vibeStudy/prompt.ts. Original wording and tagged diagram format. |
+| Vibe Learning interaction design | MIT | root | Met | Compare upstream d5a950c answer-spec.md and topic-spec.md to agents/vibeStudy/prompt.ts. Original wording and tagged diagram format. |
 | Paseo v0.21.3 schema port | Apache-2.0 | agent-connector/THIRD_PARTY_NOTICES.md and LICENSE-PASEO | Met | Attribution next to normalizeCodexOutputSchema. |
 | bilingual_book_maker translation prompts | MIT | backend | Met | Commit d5bc8e8, copied prompts and local change identified. |
 | LiteLLM price table | MIT | backend | Met | model_prices.json names its source. scripts/update_model_prices.py converts it. Update the retrieval date with each refresh. |
@@ -51,6 +51,7 @@ and **project** (the repository LICENSE). Commit IDs refer to the development hi
 | WenQuanYi Micro Hei 0.2.0-beta-4 and Liberation Fonts 1:2.1.5-3 | Apache-2.0 selected, OFL-1.1 | backend, system install | Met | Retain font package notices and reserved names. Check Debian packaging files separately. |
 | FFmpeg, psycopg2, system libraries | GPL, LGPL with applicable exceptions | backend, local install | Met | Dockerfile, ffmpeg -L and wheel LICENSE. Supply matching code and build materials with redistributed binaries. |
 | certifi, meteorjson, orjson, tqdm | MPL-2.0 and applicable MIT | backend, wheels | Met | Release source links and dist-info licenses. Match exact installed releases. |
+| semantic-version 2.10.0, jsonschema 4.26.0 | BSD-2-Clause, MIT | backend, wheels | Met | Retain the [wheel notices](../backend/THIRD_PARTY_NOTICES.md#python-libraries-and-native-code) for plugin version checks and schema validation. |
 | Pillow, FreeType, JPEG, NumPy, SciPy | MIT-CMU, FTL, IJG, BSD and component terms | backend, wheels | Met | License files and native library inventory. Preserve acknowledgments and runtime exceptions. |
 | PostgreSQL, Redis, SeaweedFS, nginx, Node and Python | PostgreSQL, Redis choices, Apache-2.0, BSD, MIT, PSF | upstream installs | Met | Compose and Dockerfile references. Review actual Redis modules, versions and terms before mirroring images. |
 

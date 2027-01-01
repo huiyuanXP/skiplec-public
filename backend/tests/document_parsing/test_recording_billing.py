@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
-import os
+import base64
+import hashlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 from PIL import Image
 
-from app.document_parsing import recording_processor, sidenote_handler
-from app.document_parsing.screenshot_pipeline import ScreenshotSpec
+from app.document_parsing import image_descriptions, recording_processor
 from app.document_parsing.task_service import TaskStatus
-from app.document_parsing.task_specs import RecordingSpec
+from app.document_parsing.task_specs import RecordingSpec, ScreenshotSpec
 from app.gateway.billing import CallAttribution
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
-from app.note_generation import picture_agent
+from app.llm.gpt_handler import gpt_handler
 from app.persistence import locking
 from app.persistence.locking import NamedLockTimeout
 from app.shared.stage_inputs import file_sha256, input_sha256, mark_stage_current
@@ -50,6 +49,19 @@ class FakeTaskManager:
         return self.last_status in (TaskStatus.CANCELLED, TaskStatus.FAILED)
 
 
+def _image_bytes(messages) -> list[bytes]:
+    images: list[bytes] = []
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if part.get("type") == "image_url":
+                url = part["image_url"]["url"]
+                images.append(base64.b64decode(url.split(",", 1)[1]))
+    return images
+
+
 def _run_recording_task(
     data_tmp_path,
     monkeypatch,
@@ -68,30 +80,41 @@ def _run_recording_task(
         str(frames / "frames.input.json"),
         input_sha256(video=file_sha256(str(video_path)), interval_seconds=ScreenshotSpec().frame_interval_seconds),
     )
+    frame_names = {
+        hashlib.sha256(path.read_bytes()).hexdigest(): path.stem for path in frames.glob("frame_*.jpg")
+    }
 
     monkeypatch.setattr(locking, "WRITER_LOCK_RETRY_DELAY_SECONDS", 0)
     calls = Calls()
 
-    def fake_get_chat_service(*_args, **kwargs):
-        calls.attributions.append(kwargs["attribution"])
-        return SimpleNamespace(provider_id="builtin")
+    class FakeService:
+        provider_id = "builtin"
 
-    monkeypatch.setattr(picture_agent, "get_chat_service", fake_get_chat_service)
+        def generate_response(self, *, messages, model, **kwargs):
+            for data in _image_bytes(messages):
+                calls.images.append(frame_names.get(hashlib.sha256(data).hexdigest(), "?"))
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "frame"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
 
-    def process_image(_self, state):
-        page_key = os.path.splitext(os.path.basename(state["current_image_path"]))[0]
-        calls.images.append(page_key)
-        return state["current_image_index"], page_key, {"detailed_markdown": "frame"}, 120
+    service = FakeService()
 
-    monkeypatch.setattr(picture_agent.PictureProcessingAgent, "_process_image_task", process_image)
+    def chat_service(_clerk_user_id, _provider_id, _model, _capability, *, attribution, **_kwargs):
+        calls.attributions.append(attribution)
+        return service
+
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", chat_service)
     monkeypatch.setattr(
-        sidenote_handler.gpt_handler,
+        gpt_handler,
         "get_endpoint_config",
-        lambda *_args, **_kwargs: SimpleNamespace(driver="openai_chat", api_key="key", base_url="http://llm", endpoint_id="builtin"),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            driver="openai_chat", api_key="key", base_url="http://llm", endpoint_id="builtin"
+        ),
     )
 
     attempts = {"count": 0}
-    real_lock = sidenote_handler.folder_projection_lock
+    real_lock = image_descriptions.folder_projection_lock
 
     @contextmanager
     def flaky_lock(kind, folder):
@@ -101,21 +124,18 @@ def _run_recording_task(
         with real_lock(kind, folder):
             yield
 
-    monkeypatch.setattr(sidenote_handler, "folder_projection_lock", flaky_lock)
+    monkeypatch.setattr(image_descriptions, "folder_projection_lock", flaky_lock)
     manager = FakeTaskManager()
     monkeypatch.setattr(recording_processor, "task_manager", manager)
     workspace = workspace_for_task_folder(str(task_folder))
     try:
-        asyncio.run(
-            recording_processor.process_recording_task(
-                task_id="task-recording",
-                file_path=str(video_path),
-                model="model",
-                original_filename="lecture.mp4",
-                spec=RecordingSpec(sources=("screenshot",)),
-                username="alice",
-                provider="builtin",
-            )
+        recording_processor.process_recording_task(
+            task_id="task-recording",
+            file_path=str(video_path),
+            model="model",
+            original_filename="lecture.mp4",
+            spec=RecordingSpec(sources=("screenshot",)),
+            provider="builtin",
         )
         if inspect is not None:
             store = get_artifact_store()
@@ -168,26 +188,26 @@ def test_recording_parse_writes_one_page_analysis_checkpoint(data_tmp_path, monk
 def _run_failing_recording_pipelines(monkeypatch, screenshot_error: str, transcript_error: str):
     manager = FakeTaskManager()
     monkeypatch.setattr(recording_processor, "task_manager", manager)
-    monkeypatch.setattr(recording_processor, "extract_screenshots", lambda *_args, **_kwargs: None)
-    async def no_prepare(*_args, **_kwargs):
-        return None
-    monkeypatch.setattr(recording_processor, "prepare_transcript", no_prepare)
-    def fail_screenshots(*_args, **_kwargs):
+
+    def fail_in_parallel(*_args, until=None, **_kwargs):
+        if until == "extract":
+            return ([], False)
         raise RuntimeError(screenshot_error)
-    async def fail_transcript(*_args, **_kwargs):
+
+    def fail_transcript(*_args, until=None, **_kwargs):
+        if until == "extract_audio":
+            return None
         raise RuntimeError(transcript_error)
-    monkeypatch.setattr(recording_processor, "describe_screenshots", fail_screenshots)
-    monkeypatch.setattr(recording_processor, "transcribe", fail_transcript)
-    asyncio.run(
-        recording_processor.process_recording_task(
-            task_id="task-recording-fail",
-            file_path="/tmp/missing-recording.mp4",
-            model="model",
-            original_filename="lecture.mp4",
-            spec=RecordingSpec(sources=("screenshot", "transcript")),
-            username="alice",
-            provider="builtin",
-        )
+
+    monkeypatch.setattr(recording_processor, "run_screenshots", fail_in_parallel)
+    monkeypatch.setattr(recording_processor, "run_transcript", fail_transcript)
+    recording_processor.process_recording_task(
+        task_id="task-recording-fail",
+        file_path="/tmp/missing-recording.mp4",
+        model="model",
+        original_filename="lecture.mp4",
+        spec=RecordingSpec(sources=("screenshot", "transcript")),
+        provider="builtin",
     )
     assert manager.last_status == TaskStatus.FAILED
     return manager.last_error

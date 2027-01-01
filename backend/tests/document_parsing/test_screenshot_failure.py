@@ -1,12 +1,11 @@
 import json
 import subprocess
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.document_parsing import recording_processor
+from app.document_parsing.image_descriptions import ImageDescriptions
 from app.document_parsing.screenshot_failure import classify_screenshot_failure
-from app.document_parsing.screenshot_pipeline import ScreenshotResult
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.document_parsing.task_specs import RecordingSpec
 from app.document_parsing.transcript_pipeline import TranscriptResult
@@ -45,12 +44,12 @@ def test_failure_uses_process_cause(cause, reason):
     }
 
 
-@pytest.mark.asyncio
-async def test_transcript_survives_decode_failure_and_retry_clears_failure(monkeypatch, created_test_user, tmp_path):
-    def fail_extraction(*args):
-        stderr = "[h264 @ 0x1234] Invalid NAL unit size"
-        raise RuntimeError(f"ffmpeg failed: {stderr}") from subprocess.CalledProcessError(1, "ffmpeg", stderr=stderr)
+def _decode_failure(*_args, **_kwargs):
+    stderr = "[h264 @ 0x1234] Invalid NAL unit size"
+    raise RuntimeError(f"ffmpeg failed: {stderr}") from subprocess.CalledProcessError(1, "ffmpeg", stderr=stderr)
 
+
+def test_transcript_survives_decode_failure_and_retry_clears_failure(monkeypatch, created_test_user, tmp_path):
     owner = f"clerk_{created_test_user}"
     task = task_manager.create_task(
         TaskType.RECORDING,
@@ -60,12 +59,11 @@ async def test_transcript_survives_decode_failure_and_retry_clears_failure(monke
         short_id="lecture",
         result={"warnings": ["screenshots skipped: [h264] previous failure"]},
     )
-    monkeypatch.setattr(recording_processor, "extract_screenshots", fail_extraction)
-    monkeypatch.setattr(recording_processor, "prepare_transcript", AsyncMock())
-    monkeypatch.setattr(recording_processor, "transcribe", AsyncMock(return_value=TranscriptResult("lecture.vtt")))
+    monkeypatch.setattr(recording_processor, "run_screenshots", _decode_failure)
+    monkeypatch.setattr(recording_processor, "run_transcript", lambda *_a, **_k: TranscriptResult("lecture.vtt"))
 
-    async def run():
-        await recording_processor.process_recording_task(
+    def run():
+        recording_processor.process_recording_task(
             task.id, str(tmp_path / "lecture.mp4"), task.model, task.original_filename, spec=RecordingSpec()
         )
         completed = task_manager.get_task(task.id)
@@ -74,7 +72,7 @@ async def test_transcript_survives_decode_failure_and_retry_clears_failure(monke
         return completed.result
 
     try:
-        result = await run()
+        result = run()
         assert result["screenshot_failure"] == {
             "reason": "unreadable",
             "readable_seconds": None,
@@ -83,11 +81,44 @@ async def test_transcript_survives_decode_failure_and_retry_clears_failure(monke
         assert "h264" not in json.dumps(result)
 
         assert task_manager.reopen_task(task.id)
-        monkeypatch.setattr(recording_processor, "extract_screenshots", Mock())
-        screenshots = ScreenshotResult(warnings=["similarity filter warning"])
-        monkeypatch.setattr(recording_processor, "describe_screenshots", Mock(return_value=screenshots))
-        recovered = await run()
+        monkeypatch.setattr(
+            recording_processor,
+            "run_screenshots",
+            lambda *_a, **_k: ImageDescriptions(
+                str(tmp_path / "frames"), None, 0, [], ["similarity filter warning"], False
+            ),
+        )
+        recovered = run()
         assert recovered["screenshot_failure"] is None
-        assert recovered["warnings"] == screenshots.warnings
+        assert recovered["warnings"] == ["similarity filter warning"]
     finally:
         task_manager.delete_tasks_by_folder("lecture", owner)
+
+
+def test_extraction_failure_with_screenshots_only_fails_the_task(monkeypatch, created_test_user, tmp_path):
+    owner = f"clerk_{created_test_user}"
+    task = task_manager.create_task(
+        TaskType.RECORDING,
+        "model",
+        "lecture.mp4",
+        owner,
+        short_id="lecture-only",
+    )
+    monkeypatch.setattr(recording_processor, "run_screenshots", _decode_failure)
+    monkeypatch.setattr(recording_processor, "run_transcript", lambda *_a, **_k: pytest.fail("transcript must not run"))
+
+    try:
+        recording_processor.process_recording_task(
+            task.id,
+            str(tmp_path / "lecture.mp4"),
+            task.model,
+            task.original_filename,
+            spec=RecordingSpec(sources=("screenshot",)),
+        )
+
+        failed = task_manager.get_task(task.id)
+        assert failed.status == TaskStatus.FAILED
+        assert "ffmpeg failed" in (failed.error_message or "")
+        assert (failed.result or {}).get("screenshot_failure") is None
+    finally:
+        task_manager.delete_tasks_by_folder("lecture-only", owner)

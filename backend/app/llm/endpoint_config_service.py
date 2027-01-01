@@ -634,7 +634,7 @@ def _upsert_platform_endpoint(
 ) -> EndpointRuntimeConfig:
     """Store the administrator-managed built-in endpoint; empty fields keep it unconfigured."""
     # Every hosted consumer of the built-in endpoint speaks OpenAI-compatible
-    # completions (chat, note parsing, picture agent, pi agent), so the row
+    # completions (chat, note parsing, image descriptions, pi agent), so the row
     # accepts that driver only.
     if driver != "openai_chat":
         raise ValueError("The hosted built-in endpoint supports the OpenAI-compatible driver only")

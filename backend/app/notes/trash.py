@@ -30,7 +30,6 @@ late writers from cancelled tasks cannot leave files or rows behind.
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -71,14 +70,7 @@ from app.shared.document_ownership import paper_document_ids
 from app.shared.logger import get_logger
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.user_paths import resolve_user_task_folder
-from app.vibe_study import deleted_explanations
-from app.vibe_study.artifacts import (
-    DELETED_EXPLANATION_ID,
-    TASK_ID,
-    TreeScope,
-    VibeArtifacts,
-)
-from app.vibe_study.branches import change_trashed_branch
+from app.vibe_study import trash as study_trash
 
 logger = get_logger(__name__)
 
@@ -146,6 +138,7 @@ def trash_note(username: str, clerk_user_id: str, task_id: str) -> bool:
     """Move a note to the trash and drop it from search. False when it is missing or already trashed."""
     if not get_trash_store().trash(clerk_user_id, "note", task_id):
         return False
+    study_trash.stop_note_turns(clerk_user_id, {task_id})
     search_index.sync_projection(search_index.delete_note, username, task_id)
     return True
 
@@ -157,6 +150,7 @@ def trash_notes(username: str, clerk_user_id: str, task_ids: Sequence[str]) -> t
     """
     newly, already = get_trash_store().trash_notes(clerk_user_id, task_ids)
     if newly:
+        study_trash.stop_note_turns(clerk_user_id, newly)
         search_index.sync_projection(search_index.delete_notes, username, sorted(newly))
     return newly, already
 
@@ -199,7 +193,7 @@ def restore(current_user: CurrentUser, kind: Kind, item_id: str, name: str | Non
     if name is not None and kind != "material":
         raise HTTPException(status_code=422, detail="Only source materials can be restored under a new name")
     if kind == "study_branch":
-        return change_trashed_branch(current_user.username, current_user.clerk_user_id, item_id, restore=True)
+        return study_trash.change_trashed_branch(current_user.username, current_user.clerk_user_id, item_id, restore=True)
     if kind == "material":
         from app.notes import source_materials
 
@@ -210,7 +204,7 @@ def restore(current_user: CurrentUser, kind: Kind, item_id: str, name: str | Non
         return _restore_knowledge_merge(current_user, item_id)
     if kind == "explanation":
         try:
-            return deleted_explanations.restore(current_user.username, current_user.clerk_user_id, item_id)
+            return study_trash.restore_explanation(current_user.username, current_user.clerk_user_id, item_id)
         except FileArtifactError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
     if kind == "translation":
@@ -346,7 +340,7 @@ def _explanation_key(clerk_user_id: str, point_id: str) -> str | None:
 
 
 def _purge_study_branch(username: str | None, clerk_user_id: str, item_id: str) -> bool:
-    return change_trashed_branch(_resolve_owner(username, clerk_user_id), clerk_user_id, item_id, restore=False)
+    return study_trash.change_trashed_branch(_resolve_owner(username, clerk_user_id), clerk_user_id, item_id, restore=False)
 
 
 def _purge_note(username: str | None, clerk_user_id: str, item_id: str) -> bool:
@@ -452,7 +446,7 @@ def _purge_knowledge_merge(username: str | None, clerk_user_id: str, item_id: st
         with trash_store._transaction() as tx:
             release_links(tx, clerk_user_id, "point", source_id)
         _purge_released_documents(owner, clerk_user_id)
-        VibeArtifacts(owner).delete_trees([source_id])
+        study_trash.purge_point(owner, source_id)
     if key and key not in keys.values():
         try:
             PointExplanations(owner).delete(source_id, key)
@@ -491,7 +485,7 @@ def _purge_cheatsheet(username: str | None, clerk_user_id: str, item_id: str) ->
 
 def _purge_explanation(username: str | None, clerk_user_id: str, item_id: str) -> bool:
     owner = _resolve_owner(username, clerk_user_id)
-    return deleted_explanations.purge(owner, clerk_user_id, item_id)
+    return study_trash.purge_explanation(owner, clerk_user_id, item_id)
 
 
 def _purge_translation(username: str | None, clerk_user_id: str, item_id: str) -> bool:
@@ -514,7 +508,7 @@ def _purge_knowledge_point(username: str | None, clerk_user_id: str, item_id: st
     if not store.delete_container(clerk_user_id, "knowledge_point", item_id):
         return False
     _purge_released_documents(owner, clerk_user_id)
-    VibeArtifacts(owner).delete_trees([item_id])
+    study_trash.purge_point(owner, item_id)
     try:
         if key is not None:
             PointExplanations(owner).delete(item_id, key)
@@ -588,58 +582,6 @@ def _safe_segment(value: str) -> bool:
     return bool(value) and value not in {".", ".."} and "/" not in value and "\\" not in value and "\x00" not in value
 
 
-def _study_branch_files(stored: StoredFiles, owner: str, clerk_user_id: str, item_id: str) -> dict[str, int]:
-    with trash_store._transaction() as transaction:
-        rows = transaction.query(
-            """SELECT task_id, CAST(point_id AS text) AS point_id, node_id
-            FROM study_branch_trash
-            WHERE clerk_user_id = :user AND id = CAST(:id AS text)""",
-            {"user": clerk_user_id, "id": item_id},
-        )
-    if not rows:
-        return {}
-    row = rows[0]
-    scope: TreeScope = "note" if row["task_id"] else "point"
-    tree_id = row["task_id"] or row["point_id"]
-    artifacts = VibeArtifacts(owner)
-    path = artifacts._tree_path(tree_id, scope)
-    key = next(iter(stored.file(path)), None)
-    if key is None:
-        return {}
-    document = artifacts.read_tree(tree_id, scope=scope)
-    if document is None:
-        return {}
-    nodes = document["nodes"]
-    if not isinstance(nodes, list):
-        raise ValueError("Invalid study tree nodes")
-    node_id = row["node_id"]
-    removed = {node_id}
-    changed = True
-    while changed:
-        changed = False
-        for node in nodes:
-            if not isinstance(node, dict):
-                continue
-            candidate = str(node.get("id") or "")
-            if candidate and candidate not in removed and node.get("parent_id") in removed:
-                removed.add(candidate)
-                changed = True
-    files: dict[str, int] = {}
-    last = len(nodes) - 1
-    for index, node in enumerate(nodes):
-        if not isinstance(node, dict):
-            continue
-        node_id_value = str(node.get("id") or "")
-        if node_id_value not in removed:
-            continue
-        size = len(json.dumps(node, ensure_ascii=False).encode("utf-8"))
-        # Each array element but the last owns its ", " separator in the stored file.
-        if index < last:
-            size += len(", ")
-        files[f"{key}#node:{node_id_value}"] = size
-    return files
-
-
 def _file_bytes(path: str) -> int:
     """Measure the current file under the translation service's projection lock."""
     info = UniversalFileHandler.get_file_info(path, strict=True)
@@ -679,17 +621,13 @@ def item_files(
 
         files = trash_files(stored, username, clerk_user_id, kind, item_id)
         if kind == "knowledge_point":
-            files.update(stored.file(VibeArtifacts(username)._tree_path(item_id, "point")))
+            files.update(study_trash.point_files(stored, username, item_id))
             key = _explanation_key(clerk_user_id, item_id)
             if key:
                 files.update(stored.file(PointExplanations(username).path(key)))
         if kind == "note":
             files.update(stored.tree(resolve_user_task_folder(username, item_id)))
-            if TASK_ID.fullmatch(item_id):
-                artifacts = VibeArtifacts(username)
-                files.update(stored.file(artifacts._path("explanations", item_id, TASK_ID)))
-                files.update(stored.file(artifacts._path("retells", item_id, TASK_ID)))
-                files.update(stored.file(artifacts._tree_path(item_id, "note")))
+            files.update(study_trash.note_files(stored, username, item_id))
             files.update(_attachment_files(stored, clerk_user_id, username, kind, item_id))
         return files
     if kind == "cheatsheet":
@@ -698,9 +636,7 @@ def item_files(
         sheets = SheetArtifacts(username)
         return stored.file(sheets._path(item_id, "md")) | stored.file(sheets._path(item_id, "json"))
     if kind == "explanation":
-        return stored.file(
-            VibeArtifacts(username)._path("deleted_explanations", item_id, DELETED_EXPLANATION_ID)
-        )
+        return study_trash.explanation_files(stored, username, item_id)
     if kind == "material":
         from app.notes.source_materials import _trash_item_dir
 
@@ -715,7 +651,7 @@ def item_files(
         keys = get_knowledge_store().list_explanation_keys(clerk_user_id)
         files = {}
         if source_id not in keys:
-            files.update(stored.file(VibeArtifacts(username)._tree_path(source_id, "point")))
+            files.update(study_trash.point_files(stored, username, source_id))
         if key and key not in keys.values():
             files.update(stored.file(PointExplanations(username).path(key)))
         return files
@@ -737,7 +673,7 @@ def item_files(
             return {}
         return {f"{key}#translation:{item_id}": trashed_translation_bytes(clerk_user_id, username, item_id)}
     if kind == "study_branch":
-        return _study_branch_files(stored, username, clerk_user_id, item_id)
+        return study_trash.branch_files(stored, username, clerk_user_id, item_id)
     raise ValueError(f"Unknown trash kind: {kind}")
 
 
@@ -794,8 +730,11 @@ def purge_expired(clerk_user_id: str | None = None, *, deadline: float | None = 
             from app.agent_sessions.kinds import register_kind
             from app.agent_sessions.runtime import settle_expired
             from app.chat.turns import ChatTurnKind
+            from app.plugin_host.agents import PluginTurnKind
 
             register_kind(ChatTurnKind())
+            register_kind(PluginTurnKind())
+            study_trash.register_turn_kind()
             for turn in turn_store.expired():
                 settle_expired(turn)
         except Exception:

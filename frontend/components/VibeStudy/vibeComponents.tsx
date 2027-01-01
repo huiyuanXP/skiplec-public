@@ -5,10 +5,8 @@ import { controlButton } from '@/components/ui/controls'
 import { useTranslation } from 'react-i18next'
 import { VibeStudyPanel } from './VibeStudyPanel'
 import { StudyAnchors } from '../../pages/HtmlNotes/StudyAnchors'
-import { useModelCatalog } from '../../contexts/ModelCatalogContext'
 import { useModelPicker } from '../../hooks/useModelPicker'
 import { usePurposeModelSelection } from '../../hooks/usePurposeModelSelection'
-import { findSource } from '../../lib/modelCatalog'
 import { useTrashUndo } from '../../hooks/useTrashUndo'
 import type { DecorationOwner, TermActionOwner } from '../../platform/slots'
 import type { VibeBranchNode } from '../../services/api/vibeStudyApi'
@@ -74,15 +72,12 @@ export function VibePanel(props: PropsRuntime<'workbench.panel'> & VibeInjection
   const state = props.useVibe((value) => value)
   const { isPanelVisible, setUrlNode, urlPanel, urlNode, requestNoteSearch, trashRestored } = props
   const selection = usePurposeModelSelection('vibe_study')
-  const catalog = useModelCatalog()
   const picker = useModelPicker({
     purpose: 'vibe_study',
     selectedModel: selection.model,
     selectedProvider: selection.provider,
     selectedThinking: selection.thinking,
   })
-  const source = findSource(catalog.sources, selection.provider)
-  const driver = source?.driver || undefined
   const notifyTrash = useTrashUndo(() => props.vibeActions.bumpRevision())
   const { taskId, content, resourceScope } = props.note
   const noteMarkdown =
@@ -127,7 +122,6 @@ export function VibePanel(props: PropsRuntime<'workbench.panel'> & VibeInjection
         noteMarkdown={noteMarkdown}
         selection={selection}
         unavailableReason={picker.unavailable}
-        driver={driver}
         onRequestHandled={vibeActions.clearRequests}
         deepLearn={state.deepLearn}
         studySelection={state.studySelection}

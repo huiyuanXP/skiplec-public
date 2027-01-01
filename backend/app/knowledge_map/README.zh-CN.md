@@ -6,7 +6,7 @@
 
 三张图：
 
-- 单篇笔记：`sections` 按文档顺序列出除主标题（首个 H1）外的全部标题，包括没有知识点的章节。笔记里出现的知识点按章节（标题）分组，标出每个知识点是本篇首次出现（`new`）还是同课程更早的笔记里已出现（`reviewed`，带 `learned_in` 指向那篇笔记与章节），并带上这些知识点的直接先修（只来自先修关系；不在本篇出现的先修以 `in_note: false` 加入，更早的笔记里见过为 `reviewed`，没见过为 `unmet`）。
+- 单篇笔记：`sections` 按文档顺序列出除主标题（首个 H1）外的全部标题，包括没有知识点的章节。笔记里出现的知识点按章节（标题）分组，带 `definition`、`definition_source` 与 `source_url`；标出每个知识点是本篇首次出现（`new`）还是同课程更早的笔记里已出现（`reviewed`，带 `learned_in` 指向那篇笔记与章节），并带上这些知识点的直接先修（只来自先修关系；不在本篇出现的先修以 `in_note: false` 加入，更早的笔记里见过为 `reviewed`，没见过为 `unmet`）。`suggestions` 列出正文里标出的待决定建议及其出现位置，`suggestions_enabled` 表示这篇笔记是否自动标注知识点。地图通过 `list_match_suggestions` 按名称和别名匹配建议；较长的建议名称可以在阅读器里优先命中同一处，地图仍保留正式知识点，命中后才用 `get_waiting` 读定义。
 - 课程：课程内所有 Markdown 笔记的知识点并集，每个知识点带它在每篇笔记里的出现位置，`first_task_id` 是学习顺序里最早出现它的笔记。
 - 全局：课程与课程先修边（来自 `courses` 的先修关系）；知识点留在各课程自己的地图里。
 
@@ -44,8 +44,8 @@
 | --- | --- |
 | `outline.py` | `parse_headings` 读出 Markdown 的 ATX 标题（跳过围栏代码），为每个标题生成与前端 `headingAnchorSlug`（`frontend/lib/headingAnchor.ts`）一致的锚点 slug：清理行内标记后的小写文本、空白连成连字符、重复标题追加出现序号；`section_at` 给出某个位置所属的标题。slug 就是 URL 的 `sec=`。 |
 | `source.py` | `UserNotes` 通过 `list_user_notes` 读取笔记清单，通过 `kernel.note_source.UserNoteSource` 在调用者的命名空间严格读取 Markdown。对象存储读失败抛出 `StorageReadError`。`lesson_order`：学习顺序；`course_notes`：一门课程按学习顺序排列的 Markdown 笔记。 |
-| `service.py` | `KnowledgeMapService` 提供 `note_map`、`point_notes`、`course_map`、`global_map`，读取知识点、已接受关系、课程与笔记。 |
-| `models.py` | 响应模型包括 `NoteMap`、`PointNotes`、`CourseMap`、`GlobalMap` 及其节点与边。 |
+| `service.py` | `KnowledgeMapService` 提供 `note_map`、`point_notes`、`course_map`、`global_map`，读取知识点、已接受关系、课程与笔记。`note_map` 通过 `get_points` 读知识点定义，用 `list_match_suggestions` 匹配待决定建议，命中的用 `get_waiting` 读定义，并给出 `suggestions_enabled`。 |
+| `models.py` | 响应模型包括 `NoteMap`、`NotePoint`（带 `definition`、`definition_source` 与 `source_url`）、`NoteSuggestion`、`PointNotes`、`CourseMap`、`GlobalMap` 及其节点与边；`NoteMap` 带 `suggestions` 与 `suggestions_enabled`。 |
 | `routes.py` | 地图的 `/api/knowledge-map` 路由与 `get_map_service`。 |
 | `relation_routes.py` | 关系抽取的两个路由：发起与读取建议。 |
 | `relation_tasks.py` | 创建并分发 `relation_extraction` 任务；`find_in_flight` 按范围找在途任务，`expire_lost` 分别检查排队期限和 worker 的最后更新时间。 |
@@ -64,7 +64,7 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| `GET /api/knowledge-map/notes/{task_id}` | 单篇笔记地图：`sections`（按文档顺序列出除首个 H1 外的全部标题，主标题的直接子标题以 `parent_id: null` 作为根节点，知识点直接出现在主标题下时，对应的出现记录标为 `section_id: null`）、`points`（本篇出现的在前，按首次出现顺序；其后是 `in_note: false` 的先修）、`edges`（指向本篇知识点的先修边，以及图中知识点之间的包含与相似边）、`earlier_truncated`。笔记不可见时返回 404，读取失败时返回 503。 |
+| `GET /api/knowledge-map/notes/{task_id}` | 单篇笔记地图：`sections`（按文档顺序列出除首个 H1 外的全部标题，主标题的直接子标题以 `parent_id: null` 作为根节点，知识点直接出现在主标题下时，对应的出现记录标为 `section_id: null`）、`points`（本篇出现的在前，按首次出现顺序；其后是 `in_note: false` 的先修；每项带 `definition`、`definition_source` 与 `source_url`）、`suggestions`（正文里标出的待决定建议及其出现位置）、`suggestions_enabled`、`edges`（指向本篇知识点的先修边，以及图中知识点之间的包含与相似边）、`earlier_truncated`。笔记不可见时返回 404，读取失败时返回 503。 |
 | `GET /api/knowledge-map/courses/{course_id}` | 课程地图：`notes`（学习顺序）、`points`（含 `first_task_id` 与各笔记里的 `occurrences`）、`edges`（两端都在课程里的已接受关系）、`notes_truncated`。课程不可见时返回 404，读取失败时返回 503。 |
 | `GET /api/knowledge-map/global` | 全局图：`courses`（含 `note_count`、`prerequisite_ids`）、`edges`、`uncategorized_note_count`。笔记清单读取失败时返回 503。 |
 | `POST /api/knowledge-map/relation-searches` | `{scope_type: "note"\|"course", scope_id}` → 202 `{task_id, status, existing}`；他人或不存在的笔记与课程 404，笔记暂时无法读取 503，分发失败 500。同一范围已在排队或运行时返回原任务。 |
@@ -82,4 +82,4 @@
 pytest tests/knowledge_map tests/notes tests/learning tests/cheatsheet
 ```
 
-`test_outline.py` 覆盖标题 slug（重复标题、CJK、行内标记、围栏代码）；`test_service.py` 在内存里的笔记、知识点与课程上覆盖章节层级与知识点分组、更早笔记的标记与学习顺序、先修的 `reviewed` / `unmet`、其他课程与未归类笔记不算更早、读取上限、稳定 id、课程并集与全局图；`test_routes.py` 在真实数据库与对象存储上覆盖鉴权、归属 404、聚合、单篇读取超时后重试、课程单篇读取失败和全局清单失败时的 503。`tests/notes/test_html_notes_api.py` 覆盖笔记清单与论文归属读取失败时的 503。`test_relation_search.py` 覆盖提示词数据块、截断与逐条校验；`test_relation_routes.py` 与 `test_relation_settlement.py` 把替身放在网关向上游发请求的 HTTP 层，真实网关完成授权、归因（漏传归因或成功调用记零金额时测试失败）、`usage_events` 与 `token_ledger` 记账，覆盖两种范围、三种关系、每次调用一条用量与一笔扣费、402、404、排队取消后零用量、超过恢复窗口的状态查询与迟到投递、运行中取消与超时、拒绝后不再出现、提交失败后重投复用已付费回复、已完成任务重复投递、失联 worker 的任务超时、自部署版记零金额不写账本；`test_relation_settlement.py` 在 SQLAlchemy 与 Data API 两个后端上验证这些结算行为；`test_relation_dispatch.py` 覆盖各运行时的分发。
+`test_outline.py` 覆盖标题 slug（重复标题、CJK、行内标记、围栏代码）；`test_service.py` 在内存里的笔记、知识点与课程上覆盖章节层级与知识点分组、知识点定义、待决定建议与 `suggestions_enabled`、阅读器里较长建议名称优先而地图保留正式知识点的匹配、更早笔记的标记与学习顺序、先修的 `reviewed` / `unmet`、其他课程与未归类笔记不算更早、读取上限、稳定 id、课程并集与全局图；`test_routes.py` 在真实数据库与对象存储上覆盖鉴权、归属 404、聚合、单篇地图的知识点定义与建议、单篇读取超时后重试、课程单篇读取失败和全局清单失败时的 503。`tests/notes/test_html_notes_api.py` 覆盖笔记清单与论文归属读取失败时的 503。`test_relation_search.py` 覆盖提示词数据块、截断与逐条校验；`test_relation_routes.py` 与 `test_relation_settlement.py` 把替身放在网关向上游发请求的 HTTP 层，真实网关完成授权、归因（漏传归因或成功调用记零金额时测试失败）、`usage_events` 与 `token_ledger` 记账，覆盖两种范围、三种关系、每次调用一条用量与一笔扣费、402、404、排队取消后零用量、超过恢复窗口的状态查询与迟到投递、运行中取消与超时、拒绝后不再出现、提交失败后重投复用已付费回复、已完成任务重复投递、失联 worker 的任务超时、自部署版记零金额不写账本；`test_relation_settlement.py` 在 SQLAlchemy 与 Data API 两个后端上验证这些结算行为；`test_relation_dispatch.py` 覆盖各运行时的分发。

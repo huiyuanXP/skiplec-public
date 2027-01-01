@@ -3,6 +3,7 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -378,13 +379,11 @@ def test_retry_images_runs_as_api_process_work_and_completes(
     _completed_task_with_failed_image(slides_task, monkeypatch)
     seen = {}
 
-    def fake_generate(**kwargs):
+    def fake_generate(*_args, **_kwargs):
         seen["during"] = task_manager.get_task(slides_task.id)
-        return ("folder", 10, [], [])
+        return SimpleNamespace(failed_images=[])
 
-    with (
-        patch("app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder", fake_generate),
-    ):
+    with patch("app.document_parsing.slides_recipe.run_slides", fake_generate):
         response = _retry_images(client, slides_task.id)
 
     assert response.status_code == 200
@@ -402,12 +401,10 @@ def test_retry_images_returns_the_task_to_completed_when_the_retry_cannot_run(
     client, _ = authenticated_client_with_user
     _completed_task_with_failed_image(slides_task, monkeypatch)
 
-    def fake_generate(**kwargs):
+    def fake_generate(*_args, **_kwargs):
         raise error
 
-    with (
-        patch("app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder", fake_generate),
-    ):
+    with patch("app.document_parsing.slides_recipe.run_slides", fake_generate):
         try:
             response = _retry_images(client, slides_task.id)
             assert response.status_code == 500
@@ -429,16 +426,16 @@ def test_concurrent_image_retries_run_once(authenticated_client_with_user, slide
         late_checked.set()
         assert winner_running.wait(30)
 
-    def fake_generate(**kwargs):
+    def fake_generate(*_args, **_kwargs):
         runs.append(task_manager.get_task(slides_task.id))
         if len(runs) == 1:
             winner_running.set()
             assert late_answered.wait(30)
-        return ("folder", 10, [], [])
+        return SimpleNamespace(failed_images=[])
 
     _after_first_completed_check(monkeypatch, hold_late_request)
     with (
-        patch("app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder", fake_generate),
+        patch("app.document_parsing.slides_recipe.run_slides", fake_generate),
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         late = pool.submit(_retry_images, client, slides_task.id)
@@ -471,8 +468,8 @@ def test_image_retry_keeps_pages_another_retry_finished_during_its_checks(
         monkeypatch, lambda: other.append(_retry_images(client, slides_task.id, ["page_001"]))
     )
     with patch(
-        "app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder",
-        lambda **kwargs: ("folder", 10, [], []),
+        "app.document_parsing.slides_recipe.run_slides",
+        lambda *_args, **_kwargs: SimpleNamespace(failed_images=[]),
     ):
         response = _retry_images(client, slides_task.id, ["page_002"])
 
@@ -649,15 +646,12 @@ def test_retry_images_for_frames_uses_selected_artifact_in_local_mode(
     task = _frames_task(username, task_root, frames, ["frame_00_00"])
     captured = {}
 
-    def fake_generate(**kwargs):
-        captured.update(kwargs)
-        return ("folder", 0, [], [])
+    def fake_generate(_inputs, _options, *, given=None, until=None):
+        captured["selection"] = given["select"]
+        return SimpleNamespace(failed_images=[])
 
     try:
-        with patch(
-            "app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder",
-            fake_generate,
-        ):
+        with patch("app.document_parsing.recording_recipes.run_screenshots", fake_generate):
             response = client.post(
                 f"/api/file_parser/task/{task.id}/retry-images",
                 json={"image_keys": ["frame_00_00"], "model": "gpt-6-luna"},
@@ -666,7 +660,7 @@ def test_retry_images_for_frames_uses_selected_artifact_in_local_mode(
         _cleanup_task(task.id)
 
     assert response.status_code == 200, response.text
-    assert captured["selected_files"] == ["frame_00_00.jpg"]
+    assert captured["selection"].names == ["frame_00_00.jpg"]
 
 
 def test_retry_images_for_frames_falls_back_to_all_pages_keys_and_failed_keys(
@@ -695,15 +689,12 @@ def test_retry_images_for_frames_falls_back_to_all_pages_keys_and_failed_keys(
     task = _frames_task(username, task_root, frames, ["frame_01_00"])
     captured = {}
 
-    def fake_generate(**kwargs):
-        captured.update(kwargs)
-        return ("folder", 0, [], [])
+    def fake_generate(_inputs, _options, *, given=None, until=None):
+        captured["selection"] = given["select"]
+        return SimpleNamespace(failed_images=[])
 
     try:
-        with patch(
-            "app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder",
-            fake_generate,
-        ):
+        with patch("app.document_parsing.recording_recipes.run_screenshots", fake_generate):
             response = client.post(
                 f"/api/file_parser/task/{task.id}/retry-images",
                 json={"image_keys": ["frame_01_00"], "model": "gpt-6-luna"},
@@ -712,7 +703,7 @@ def test_retry_images_for_frames_falls_back_to_all_pages_keys_and_failed_keys(
         _cleanup_task(task.id)
 
     assert response.status_code == 200, response.text
-    assert captured["selected_files"] == ["frame_00_00", "frame_00_30", "frame_01_00"]
+    assert captured["selection"].names == ["frame_00_00", "frame_00_30", "frame_01_00"]
 
 
 def test_retry_images_for_slides_maps_multi_pdf_pages_from_stored_filenames(
@@ -755,14 +746,11 @@ def test_retry_images_for_slides_maps_multi_pdf_pages_from_stored_filenames(
     )
     captured = {}
 
-    def fake_generate(**kwargs):
-        captured.update(kwargs)
-        return ("folder", 0, [], [])
+    def fake_generate(_inputs, _options, *, given=None, until=None):
+        captured["selection"] = given["select"]
+        return SimpleNamespace(failed_images=[])
 
-    with patch(
-        "app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder",
-        fake_generate,
-    ):
+    with patch("app.document_parsing.slides_recipe.run_slides", fake_generate):
         response = client.post(
             f"/api/file_parser/task/{slides_task.id}/retry-images",
             json={
@@ -774,7 +762,7 @@ def test_retry_images_for_slides_maps_multi_pdf_pages_from_stored_filenames(
 
     assert response.status_code == 200, response.text
     assert ensured == [str(path) for path in stored_pdfs]
-    transform = captured["page_key_transform"]
+    transform = captured["selection"].page_key
     assert transform("page_001") == f"{hashlib.sha256(b'first.pdf').hexdigest()[:8]}_001"
     assert transform("page_002") == f"{hashlib.sha256(b'first.pdf').hexdigest()[:8]}_002"
     assert transform("page_003") == f"{hashlib.sha256(b'second.pdf').hexdigest()[:8]}_001"
@@ -821,8 +809,8 @@ def test_retry_images_for_slides_fails_when_source_pdf_is_unavailable(
     generated: list[dict] = []
 
     with patch(
-        "app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder",
-        lambda **kwargs: generated.append(kwargs),
+        "app.document_parsing.slides_recipe.run_slides",
+        lambda *_args, **_kwargs: generated.append(_kwargs),
     ):
         response = client.post(
             f"/api/file_parser/task/{slides_task.id}/retry-images",
@@ -875,8 +863,8 @@ def test_retry_images_for_slides_rejects_unmapped_page_keys_before_removing_chec
     generated: list[dict] = []
 
     with patch(
-        "app.document_parsing.sidenote_handler.generate_picture_descriptions_for_folder",
-        lambda **kwargs: generated.append(kwargs),
+        "app.document_parsing.slides_recipe.run_slides",
+        lambda *_args, **_kwargs: generated.append(_kwargs),
     ):
         response = client.post(
             f"/api/file_parser/task/{slides_task.id}/retry-images",
@@ -956,14 +944,15 @@ def test_retry_keeps_a_lock_held_slides_run_as_already_running(
 def test_retry_of_a_killed_slides_run_reuses_completed_pages_without_an_upstream_call(
     authenticated_client_with_user, slides_task, dispatchers, live_broker, data_tmp_path, monkeypatch
 ):
-    import asyncio
+    import base64
     import json
     from pathlib import Path
 
-    from app.document_parsing import slides_processor
-    from app.gateway import endpoints as gateway_endpoints
+    from app.document_parsing import slides_processor, slides_recipe
+    from app.document_parsing.description_carryover import picture_input_sha256
+    from app.document_parsing.task_specs import SlidesSpec
     from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
-    from app.note_generation.picture_agent import PictureProcessingAgent, picture_input_sha256
+    from app.llm.gpt_handler import gpt_handler
     from app.shared.stage_inputs import file_sha256
 
     client, _ = authenticated_client_with_user
@@ -997,33 +986,50 @@ def test_retry_of_a_killed_slides_run_reuses_completed_pages_without_an_upstream
     assert stop.call_count == 0
 
     calls: list[str] = []
+    names_by_bytes = {b"page one": "page_001", b"page two": "page_002"}
 
-    def fake_invoke(_self, _messages, image_path):
-        calls.append(Path(image_path).stem)
-        return {
-            "choices": [{"message": {"content": "new page description"}, "finish_reason": "stop"}],
-            "usage": {"total_tokens": 7},
-        }
+    class FakeService:
+        provider_id = "builtin"
 
-    monkeypatch.setattr(PictureProcessingAgent, "_invoke_with_retry", fake_invoke)
-    monkeypatch.setattr(gateway_endpoints, "validate_provider_base_url", lambda base_url: base_url)
-    monkeypatch.setattr(slides_processor, "dedup_slides", lambda folder, *_args, **_kwargs: (
+        def generate_response(self, *, messages, model, **_kwargs):
+            for message in messages:
+                content = message.get("content")
+                if not isinstance(content, list):
+                    continue
+                for part in content:
+                    if part.get("type") == "image_url":
+                        data = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                        calls.append(names_by_bytes[data])
+            return {
+                "choices": [{"message": {"content": "new page description"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 7},
+            }
+
+    monkeypatch.setattr(
+        "app.llm.gpt_handler.get_chat_service", lambda *_args, **_kwargs: FakeService()
+    )
+    monkeypatch.setattr(
+        gpt_handler,
+        "get_endpoint_config",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            driver="openai_chat", api_key="key", base_url="http://llm", endpoint_id="builtin"
+        ),
+    )
+    monkeypatch.setattr(slides_recipe, "dedup_slides", lambda folder, *_args, **_kwargs: (
         sorted(path.name for path in Path(folder).glob("page_*.png")),
         [],
     ))
     monkeypatch.setattr(slides_processor, "record_slide_pages", lambda *_args, **_kwargs: [])
     workspace = workspace_for_task_folder(str(base))
     try:
-        asyncio.run(
-            slides_processor.process_slides_task(
-                task_id=slides_task.id,
-                file_paths=[],
-                model="gpt-6-luna",
-                original_filenames=["slides.pdf"],
-                task_manager=task_manager,
-                provider="builtin",
-                base_dir=str(base),
-            )
+        slides_processor.process_slides_task(
+            task_id=slides_task.id,
+            file_paths=[],
+            model="gpt-6-luna",
+            original_filenames=["slides.pdf"],
+            spec=SlidesSpec(),
+            provider="builtin",
+            base_dir=str(base),
         )
     finally:
         get_artifact_store().delete_workspaces([workspace])

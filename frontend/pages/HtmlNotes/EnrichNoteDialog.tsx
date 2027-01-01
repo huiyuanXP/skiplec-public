@@ -19,6 +19,7 @@ import { explainError } from '@/lib/providerErrors'
 
 interface EnrichNoteDialogProps {
   isOpen: boolean
+  suggestPoints?: boolean
   onClose: () => void
   onConfirm: (recording: File, model: string, provider: string) => void | Promise<void>
 }
@@ -31,7 +32,12 @@ function isAcceptedRecording(file: File): boolean {
 }
 
 /** Pick a lecture recording and a model to enrich the selected note with. */
-export function EnrichNoteDialog({ isOpen, onClose, onConfirm }: EnrichNoteDialogProps): JSX.Element | null {
+export function EnrichNoteDialog({
+  isOpen,
+  suggestPoints = true,
+  onClose,
+  onConfirm,
+}: EnrichNoteDialogProps): JSX.Element | null {
   const { t } = useTranslation()
   const { sources, status: catalogStatus } = useModelCatalog()
   const modelSelection = usePurposeModelSelection('note_generation', { resetKey: isOpen })
@@ -193,7 +199,7 @@ export function EnrichNoteDialog({ isOpen, onClose, onConfirm }: EnrichNoteDialo
             selectedProvider={modelSelection.provider || undefined}
             onModelSelect={modelSelection.select}
           />
-          <KnowledgeSuggestionNotice writer={writerSelection} />
+          {suggestPoints && <KnowledgeSuggestionNotice writer={writerSelection} />}
         </div>
       </div>
     </ModalFrame>

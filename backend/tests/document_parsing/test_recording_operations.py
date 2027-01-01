@@ -1,6 +1,5 @@
 """The recording jobs and upload flow share paid checkpoints and registered outputs."""
 
-import asyncio
 import shutil
 import subprocess
 from collections import Counter
@@ -17,7 +16,7 @@ from app.core.db import engine
 from app.core.db_models import LLMProviderConfig, NoteTrash, UsageEvent
 from app.document_parsing import execution, recording_processor, source_facts, source_jobs, transcript_pipeline
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
-from app.document_parsing.task_specs import RecordingSpec, ScreenshotSpec
+from app.document_parsing.task_specs import RecordingSpec
 from app.gateway import endpoints, protocols
 from app.kernel.artifact_legacy import ensure_task_artifacts
 from app.kernel.artifacts import (
@@ -30,16 +29,17 @@ from app.kernel.artifacts import (
 from app.kernel.operations import OperationCaller, OperationError, execute_operation
 from app.llm.endpoint_config_service import EndpointRuntimeConfig
 from app.note_generation.chaptered.source_index import build_source_index
-from app.note_generation.picture_agent import PictureProcessingAgent
 from app.notes.trash_store import get_trash_store
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.user_paths import resolve_user_task_folder
 from app.transcription import endpoint_stt_service
 from app.transcription.settings_service import TranscriptionSettings
 from tests.conftest import UNIFIED_TEST_USER, UNIFIED_TEST_USER_CLERK_ID
-from tests.document_parsing.test_image_metering import MODEL, Upstream, _clear_usage, _set_balance
+from tests.document_parsing import test_image_metering as metering
+from tests.document_parsing.test_image_metering import MODEL, _clear_usage, _set_balance
 
 OWNER = CurrentUser(username=UNIFIED_TEST_USER, clerk_user_id=UNIFIED_TEST_USER_CLERK_ID, role="user")
+upstream = metering.upstream
 CALLER = OperationCaller(OWNER, frozenset({"*"}), writer_type="run", writer_id="agent", run_id="run-1")
 EXTRACT = "recording.extract_frames"
 DEDUP = "recording.dedup_frames"
@@ -103,12 +103,11 @@ def _audio_config(**overrides):
 
 
 @pytest.fixture
-def paid(monkeypatch, configured_platform_provider):
+def paid(upstream, monkeypatch):
     _clear_usage(OWNER.clerk_user_id)
     _set_balance(OWNER.clerk_user_id, 1000)
     monkeypatch.setattr(settings, "APP_MODE", "local")
     monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
-    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_RETRIES", 0)
     transcription_settings = TranscriptionSettings(
         endpoint_id="audio", model="whisper-large-v3", chunk_seconds=1, parallel=1
     )
@@ -116,19 +115,13 @@ def paid(monkeypatch, configured_platform_provider):
     monkeypatch.setattr(endpoints, "read_settings", lambda _uid: transcription_settings)
     monkeypatch.setattr(endpoints, "get_endpoint_config", lambda *args: _audio_config())
     monkeypatch.setattr(endpoints, "validate_provider_base_url", lambda url, **kwargs: url)
-    stub = Upstream()
-    invoke = PictureProcessingAgent._invoke_with_retry
-
-    def track(agent, messages, image_path):
-        stub.current_image = Path(image_path).stem
-        return invoke(agent, messages, image_path)
+    stub = upstream
 
     def transcribe(endpoint, path, **kwargs):
         stub.sent.append(Path(path).stem)
         stub.on_send()
         return {"text": Path(path).stem, "duration": 1.0}
 
-    monkeypatch.setattr(PictureProcessingAgent, "_invoke_with_retry", track)
     monkeypatch.setattr(protocols, "openai_chat_complete", stub.complete)
     monkeypatch.setattr(protocols, "audio_transcribe", transcribe)
     with Session(engine) as session:
@@ -309,8 +302,8 @@ def test_subtitled_recording_keeps_duration_after_local_cleanup(video, stage):
     ensure_task_artifacts(str(video))
     if stage == "subtitles":
         task = task_manager.create_task(TaskType.RECORDING, MODEL, media.name, OWNER.clerk_user_id, video.name)
-        asyncio.run(
-            transcript_pipeline.import_subtitles(task.id, str(media), str(subtitle), clerk_user_id=OWNER.clerk_user_id)
+        transcript_pipeline.import_subtitles(
+            task.id, str(media), str(subtitle), clerk_user_id=OWNER.clerk_user_id
         )
     else:
         _run(video, EXTRACT)
@@ -494,16 +487,13 @@ def test_recording_jobs_and_upload_pipeline_share_artifacts_and_charges(video, p
 
     paid.sent.clear()
     upload = task_manager.create_task(TaskType.RECORDING, MODEL, "lecture.mp4", OWNER.clerk_user_id, video.name)
-    asyncio.run(
-        recording_processor.process_recording_task(
-            upload.id,
-            str(video / "lecture.mp4"),
-            MODEL,
-            "lecture.mp4",
-            spec=RecordingSpec(screenshot=ScreenshotSpec(frame_interval_seconds=1, similarity_threshold=0)),
-            username=OWNER.username,
-            provider="builtin",
-        )
+    recording_processor.process_recording_task(
+        upload.id,
+        str(video / "lecture.mp4"),
+        MODEL,
+        "lecture.mp4",
+        spec=RecordingSpec(sources=("screenshot",), frame_interval_seconds=1, similarity_threshold=0),
+        provider="builtin",
     )
     result = task_manager.get_task(upload.id)
     assert result.status == TaskStatus.COMPLETED, result.error_message

@@ -1,16 +1,17 @@
 """Continuing a failed step reuses paid image descriptions across source task ids."""
 
 import asyncio
+import base64
 import json
 import shutil
 import subprocess
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from app.core.config import settings
 from app.document_parsing import recording_processor, slides_processor
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.kernel.artifact_legacy import ensure_task_artifacts
@@ -24,6 +25,75 @@ account = metering.account
 upstream = metering.upstream
 api = regeneration.api
 created = regeneration.created
+
+PAGES = ("page_001", "page_002", "page_003")
+BLOCKING_PAGE = "page_003"
+
+
+def _splitter(filename: str) -> tuple[int, str] | None:
+    if filename.endswith(".png"):
+        return int(filename.removeprefix("page_").removesuffix(".png")), filename
+    return None
+
+
+def _image_page(messages: list[dict]) -> str:
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            for part in content:
+                if part.get("type") == "image_url":
+                    url = part["image_url"]["url"]
+                    text = base64.b64decode(url.split(",", 1)[1]).decode()
+                    return text.removeprefix("image bytes for ").split()[0]
+    raise AssertionError("the request carried no image")
+
+
+class Model:
+    """Model boundary that records calls per page and can hold one call open."""
+
+    def __init__(self, *, block: bool = False):
+        self.block = block
+        self.lock = threading.Lock()
+        self.attempts = {page: 0 for page in PAGES}
+        self.successes = {page: 0 for page in PAGES}
+        self.paid: dict[str, str] = {}
+        self.blocked = threading.Event()
+        self.release = threading.Event()
+
+    def describe(self, page: str) -> dict:
+        with self.lock:
+            self.attempts[page] += 1
+            attempt = self.attempts[page]
+            hold = self.block and page == BLOCKING_PAGE and attempt == 1
+        if hold:
+            self.blocked.set()
+            assert self.release.wait(timeout=10), "the blocked call was never released"
+        with self.lock:
+            self.successes[page] += 1
+            content = f"paid description for {page} (call {attempt})"
+            self.paid[page] = content
+        return {
+            "choices": [{"message": {"role": "assistant", "content": content}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+        }
+
+
+class ChatService:
+    provider_id = "builtin"
+
+    def __init__(self, model: Model) -> None:
+        self.model = model
+
+    def generate_response(self, *, messages, model, **_kwargs):
+        return self.model.describe(_image_page(messages))
+
+
+def _install_model(monkeypatch, model: Model) -> None:
+    from app.llm import gpt_handler as gpt_module
+
+    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
+    monkeypatch.setattr(gpt_module, "get_endpoint_config", lambda *_a, **_k: SimpleNamespace(endpoint_id="builtin"))
+    monkeypatch.setattr(gpt_module, "get_chat_service", lambda *_a, **_k: ChatService(model))
 
 
 @pytest.fixture
@@ -42,30 +112,25 @@ def regenerate(api, account, created, upstream, monkeypatch):
         staging = base.parent / task_folder
         staging.mkdir(parents=True, exist_ok=True)
         if "file_keys" in inputs:
-            asyncio.run(
-                slides_processor.process_slides_task(
-                    task_id=task_id,
-                    file_paths=[str(base / Path(key).name) for key in inputs["file_keys"]],
-                    original_filenames=inputs["original_filenames"],
-                    task_manager=task_manager,
-                    model=model,
-                    provider=provider,
-                    similarity_threshold=spec.similarity_threshold,
-                    base_dir=str(staging),
-                )
+            slides_processor.process_slides_task(
+                task_id=task_id,
+                file_paths=[str(base / Path(key).name) for key in inputs["file_keys"]],
+                original_filenames=inputs["original_filenames"],
+                model=model,
+                provider=provider,
+                spec=spec,
+                base_dir=str(staging),
             )
         else:
             video = Path(inputs["file_key"]).name
             shutil.copyfile(base / video, staging / video)
-            asyncio.run(
-                recording_processor.process_recording_task(
-                    task_id=task_id,
-                    file_path=str(staging / video),
-                    original_filename=inputs["original_filename"],
-                    spec=spec,
-                    model=model,
-                    provider=provider,
-                )
+            recording_processor.process_recording_task(
+                task_id=task_id,
+                file_path=str(staging / video),
+                original_filename=inputs["original_filename"],
+                spec=spec,
+                model=model,
+                provider=provider,
             )
 
     monkeypatch.setattr(pipeline, "dispatch_slides_task", dispatch)
@@ -243,30 +308,28 @@ def test_changed_page_keeps_the_new_description_when_staging_copies_differ(
 
 
 def test_cancelled_worker_and_next_stepwise_run_describe_each_page_once(data_tmp_path, monkeypatch):
-    from app.core.config import settings
-    from app.document_parsing import sidenote_handler
-    from app.note_generation import picture_agent
-    from tests.document_parsing import test_picture_cancel_retry as retry
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+    from app.document_parsing.task_specs import SlidesSpec
+    from app.kernel import recipe_runner
 
-    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
-    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_RETRIES", 2)
-    model = retry.FakeModel()
-    monkeypatch.setattr(
-        picture_agent, "get_chat_service", lambda *_a, **_k: retry.FakeChatService(model)
-    )
-    monkeypatch.setattr(
-        sidenote_handler.gpt_handler,
-        "get_endpoint_config",
-        lambda *_a, **_k: SimpleNamespace(
-            endpoint_id="builtin", driver="openai_chat", api_key="", base_url="http://llm.invalid"
-        ),
-    )
+    model = Model(block=True)
+    _install_model(monkeypatch, model)
+    entries = threading.Semaphore(0)
+    real_lock = recipe_runner.paid_stage_lock
+
+    def observed(*args, **kwargs):
+        if not kwargs.get("wait", True):
+            entries.release()
+        return real_lock(*args, **kwargs)
+
+    monkeypatch.setattr(recipe_runner, "paid_stage_lock", observed)
     note = data_tmp_path / "task" / "note"
     folders = {}
     for name in ("old", "new"):
         stage = note / ".stepwise" / name / "slides_img"
         stage.mkdir(parents=True)
-        for page in retry.PAGES:
+        for page in PAGES:
             (stage / f"{page}.png").write_bytes(f"image bytes for {page}".encode())
         folders[name] = stage
 
@@ -277,16 +340,18 @@ def test_cancelled_worker_and_next_stepwise_run_describe_each_page_once(data_tmp
         def run():
             started.set()
             try:
+                options = image_options(
+                    clerk_user_id="clerk_owner",
+                    task_id="task-1",
+                    model="vision-model",
+                    provider="builtin",
+                    should_stop=should_cancel,
+                )
                 results.append(
-                    sidenote_handler.generate_picture_descriptions_for_folder(
-                        str(folder),
-                        retry._splitter,
-                        model="vision-model",
-                        provider="builtin",
-                        task_id="task-1",
-                        clerk_user_id="clerk_owner",
-                        task_mgr=retry.FakeTaskManager(),
-                        should_cancel=should_cancel,
+                    run_slides(
+                        SlidesInputs(str(folder.parent), [], [], SlidesSpec()),
+                        options,
+                        given={"select": Selection(str(folder), _splitter, None)},
                     )
                 )
             except BaseException as exc:
@@ -301,30 +366,28 @@ def test_cancelled_worker_and_next_stepwise_run_describe_each_page_once(data_tmp
     try:
         old_thread, _old_results, old_errors = start(folders["old"], old_cancel.is_set)
         assert model.blocked.wait(10)
-        new_thread, new_results, new_errors = start(folders["new"], lambda: False)
-        time.sleep(0.3)
-        assert new_results == [] and new_errors == []
-        assert model.attempts == {page: 1 for page in retry.PAGES}
         old_cancel.set()
+        new_thread, new_results, new_errors = start(folders["new"], lambda: False)
+        assert entries.acquire(timeout=10) and entries.acquire(timeout=10)
+        assert new_results == [] and new_errors == []
+        assert model.attempts == {page: 1 for page in PAGES}
         model.release.set()
         old_thread.join(10)
         new_thread.join(10)
         assert not old_thread.is_alive() and not new_thread.is_alive()
         assert len(old_errors) == 1 and isinstance(old_errors[0], asyncio.CancelledError)
         assert new_errors == []
-        _folder, tokens, failed, _warnings = new_results[0]
-        assert tokens == 0 and failed == []
-        assert model.attempts == {page: 1 for page in retry.PAGES}
-        assert model.successes == {page: 1 for page in retry.PAGES}
-        pages = json.loads((folders["new"] / "all_pages.json").read_text(encoding="utf-8"))
-        assert list(pages) == list(retry.PAGES)
+        result = new_results[0]
+        assert result.total_tokens == 0 and result.failed_images == []
+        assert model.attempts == {page: 1 for page in PAGES}
+        assert model.successes == {page: 1 for page in PAGES}
+        pages = metering._all_pages(folders["new"])
+        assert list(pages) == list(PAGES)
         assert [page["detailed_markdown"] for page in pages.values()] == [
-            model.paid[page] for page in retry.PAGES
+            model.paid[page] for page in PAGES
         ]
         drafts = note / ".regenerate" / "slides_img"
-        assert sorted(path.name for path in drafts.iterdir()) == [
-            f"{page}.json" for page in retry.PAGES
-        ]
+        assert sorted(path.name for path in drafts.iterdir()) == [f"{page}.json" for page in PAGES]
     finally:
         old_cancel.set()
         model.release.set()
@@ -399,50 +462,45 @@ def test_explicit_regeneration_clears_old_drafts_and_requests_every_page(
 
 
 def test_changed_image_or_prompt_re_requests_only_the_changed_pages(data_tmp_path, monkeypatch):
-    from app.core.config import settings
-    from app.gateway.billing import CallAttribution
-    from app.note_generation import picture_agent
-    from app.note_generation.picture_agent import PictureProcessingAgent
-    from tests.document_parsing import test_picture_cancel_retry as retry
+    from app.document_parsing import description_carryover, image_descriptions
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+    from app.document_parsing.task_specs import SlidesSpec
 
-    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
-    model = retry.FakeModel()
+    model = Model()
     model.release.set()
-    monkeypatch.setattr(
-        picture_agent, "get_chat_service", lambda *_a, **_k: retry.FakeChatService(model)
-    )
-    images = data_tmp_path / "images"
-    images.mkdir()
-    for page in retry.PAGES:
+    _install_model(monkeypatch, model)
+    note = data_tmp_path / "note"
+    stage = note / ".stepwise" / "run"
+    images = stage / "slides_img"
+    images.mkdir(parents=True)
+    for page in PAGES:
         (images / f"{page}.png").write_bytes(f"image bytes for {page}".encode())
-    output = data_tmp_path / "output"
-    checkpoints = data_tmp_path / "draft"
-    agent = PictureProcessingAgent(
-        model_name="vision-model",
-        clerk_user_id="clerk_owner",
-        provider="builtin",
-        task_id="task-1",
-        attribution=CallAttribution("slides_parse", task_id="task-1"),
-    )
+
+    def describe():
+        options = image_options(
+            clerk_user_id="clerk_owner", task_id="task-1", model="vision-model", provider="builtin"
+        )
+        return run_slides(
+            SlidesInputs(str(stage), [], [], SlidesSpec()),
+            options,
+            given={"select": Selection(str(images), _splitter, None)},
+        )
+
     try:
-        agent.process_folder(
-            str(images), retry._splitter, output_dir=str(output), checkpoint_dir=str(checkpoints)
-        )
-        assert model.attempts == {page: 1 for page in retry.PAGES}
+        describe()
+        assert model.attempts == {page: 1 for page in PAGES}
 
-        (images / f"{retry.PAGES[0]}.png").write_bytes(b"changed image bytes")
-        agent.process_folder(
-            str(images), retry._splitter, output_dir=str(output), checkpoint_dir=str(checkpoints)
-        )
-        assert model.attempts == {retry.PAGES[0]: 2, retry.PAGES[1]: 1, retry.PAGES[2]: 1}
+        (images / f"{PAGES[0]}.png").write_bytes(b"image bytes for page_001 changed")
+        describe()
+        assert model.attempts == {PAGES[0]: 2, PAGES[1]: 1, PAGES[2]: 1}
 
-        monkeypatch.setattr(picture_agent, "picture_prompt", "changed prompt")
-        agent.process_folder(
-            str(images), retry._splitter, output_dir=str(output), checkpoint_dir=str(checkpoints)
-        )
-        assert model.attempts == {retry.PAGES[0]: 3, retry.PAGES[1]: 2, retry.PAGES[2]: 2}
-        assert model.successes == {retry.PAGES[0]: 3, retry.PAGES[1]: 2, retry.PAGES[2]: 2}
+        monkeypatch.setattr(image_descriptions, "picture_prompt", "changed prompt")
+        monkeypatch.setattr(description_carryover, "picture_prompt", "changed prompt")
+        describe()
+        assert model.attempts == {PAGES[0]: 3, PAGES[1]: 2, PAGES[2]: 2}
+        assert model.successes == {PAGES[0]: 3, PAGES[1]: 2, PAGES[2]: 2}
     finally:
         get_artifact_store().delete_workspaces(
-            [workspace_for_task_folder(str(path)) for path in (images, output, checkpoints)]
+            [workspace_for_task_folder(str(path)) for path in (note, stage)]
         )

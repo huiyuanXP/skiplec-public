@@ -152,6 +152,7 @@ def test_descriptions_include_both_schemas_in_name_order():
                 for key in ("name", "description", "scope", "side_effect", "idempotent", "undo", "mode")
             },
             "plugin_only": False,
+            "plugin": "",
             "input_schema": Request.model_json_schema(),
             "output_schema": Result.model_json_schema(),
         }

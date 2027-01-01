@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from fastapi import (
     APIRouter,
@@ -39,14 +39,13 @@ from app.document_parsing.presigned_upload import (
     validate_s3_key,
     validate_task_folder,
 )
-from app.document_parsing.screenshot_pipeline import ScreenshotSpec
 from app.document_parsing.source_files import (
     available_source_name,
     check_upload_type,
     decode_uploaded_subtitle,
 )
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
-from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
+from app.document_parsing.task_specs import RECORDING_SOURCES, RecordingSource, RecordingSpec, SlidesSpec
 from app.document_parsing.unfinished_folders import has_finished_note, task_folder_inventory
 from app.gateway.capabilities import Capability
 from app.kernel.artifact_legacy import register_source_artifacts, uploaded_source_reference
@@ -97,6 +96,16 @@ def _cleanup_stored_recording(stored: _StoredRecordingInputs) -> None:
         cleanup_temp_file(stored.media_temp_path)
     if stored.subtitle_temp_path:
         cleanup_temp_file(stored.subtitle_temp_path)
+
+
+def _parse_recording_sources(raw: str | None) -> tuple[RecordingSource, ...]:
+    sources = parse_selected_sources(
+        raw,
+        allowed_sources=set(RECORDING_SOURCES),
+        default_sources=list(RECORDING_SOURCES),
+        empty_error="At least one recording source must be selected",
+    )
+    return cast(tuple[RecordingSource, ...], tuple(sources))
 
 
 def _verify_subtitle_encoding(subtitle_file: UploadFile) -> None:
@@ -488,6 +497,17 @@ def _upload_providers(
     return parse_endpoint, "", "", "", ""
 
 
+def _save_suggestion_choice(user_id: str, task_id: str, suggest_points: bool) -> None:
+    """Only persist an opt-out so adding materials preserves the note's existing choice."""
+    if not suggest_points:
+        from app.learning.suggestion_tasks import disable_suggestions
+
+        try:
+            disable_suggestions(user_id, task_id)
+        except Exception as exc:
+            raise OSError("Could not save the note's suggestion preference") from exc
+
+
 @router.post("/slides")
 def parse_slides(
     files: list[UploadFile] = File(default=[]),
@@ -507,6 +527,7 @@ def parse_slides(
     chapter_model: str = Form(""),
     chapter_provider: str = Form(""),
     topic: str | None = Form(None),
+    suggest_points: bool = Form(True),
     folder_id: str | None = Form(None),
     course_id: str | None = Form(None),
     current_user: CurrentUser = Depends(get_current_user),
@@ -626,8 +647,9 @@ def parse_slides(
 
     saved_files_info: list[dict] = []
     try:
-        # Stored before the inputs are recorded: a task that retry can dispatch always has its topic.
+        # A retry can dispatch as soon as inputs exist, so save the note settings first.
         save_topic(resolve_user_task_folder(username, task_identifier), topic)
+        _save_suggestion_choice(current_user.clerk_user_id, task_identifier, suggest_points)
         save_initial_placement(current_user, task_identifier, folder_id, course_id)
 
         if use_presigned:
@@ -790,6 +812,7 @@ def parse_recording(
     chapter_model: str = Form(""),
     chapter_provider: str = Form(""),
     topic: str | None = Form(None),
+    suggest_points: bool = Form(True),
     folder_id: str | None = Form(None),
     course_id: str | None = Form(None),
     current_user: CurrentUser = Depends(get_current_user),
@@ -803,12 +826,7 @@ def parse_recording(
     """
     username = current_user.username
     _validate_task_folder(task_folder, username, current_user.clerk_user_id)
-    recording_sources = parse_selected_sources(
-        selected_sources,
-        allowed_sources={"screenshot", "transcript"},
-        default_sources=["transcript", "screenshot"],
-        empty_error="At least one recording source must be selected",
-    )
+    recording_sources = _parse_recording_sources(selected_sources)
     if "screenshot" in recording_sources and not model.strip():
         raise HTTPException(status_code=422, detail="Choose a model for recording screenshots.")
     (
@@ -897,8 +915,8 @@ def parse_recording(
     logger.info("Recording task identifier generated")
 
     recording_spec = RecordingSpec(
-        sources=tuple(recording_sources),
-        screenshot=ScreenshotSpec(similarity_threshold=parse_similarity_threshold(similarity_threshold)),
+        sources=recording_sources,
+        similarity_threshold=parse_similarity_threshold(similarity_threshold),
         transcription=transcription,
     )
 
@@ -947,8 +965,9 @@ def parse_recording(
 
     stored: _StoredRecordingInputs | None = None
     try:
-        # Stored before the inputs are recorded: a task that retry can dispatch always has its topic.
+        # A retry can dispatch as soon as inputs exist, so save the note settings first.
         save_topic(resolve_user_task_folder(username, task_identifier), topic)
+        _save_suggestion_choice(current_user.clerk_user_id, task_identifier, suggest_points)
         save_initial_placement(current_user, task_identifier, folder_id, course_id)
         stored = _store_recording_inputs(
             current_user,

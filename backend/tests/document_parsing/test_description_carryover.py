@@ -1,5 +1,6 @@
 """Paid slide descriptions follow the same page across renderer changes."""
 
+import base64
 import hashlib
 import json
 import time
@@ -14,12 +15,10 @@ from app.auth.account_export import _skipped_logical
 from app.auth.dependencies import CurrentUser
 from app.document_parsing import description_carryover, slides_processor
 from app.document_parsing.helpers import slide_splitter
-from app.document_parsing.sidenote_handler import record_slide_page_analysis
+from app.document_parsing.sidenote_handler import dedup_slides
 from app.document_parsing.task_specs import SlidesSpec
-from app.gateway.billing import CallAttribution
 from app.kernel.artifact_legacy import record_slide_pages, register_source_artifacts
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
-from app.note_generation import picture_agent
 from app.note_generation.stepwise import pipeline
 from app.note_generation.stepwise.plan import SlideInputs
 from app.notes.operation_routes import _copyable
@@ -38,14 +37,28 @@ class Vision:
 
     def __init__(self):
         self.calls = []
+        self.images: dict[bytes, str] = {}
 
-    def create_messages(self, *, picture_files, prompt):
-        return [{"role": "user", "content": Path(picture_files[0]).stem}]
+    def remember(self, image_folder: Path) -> None:
+        if image_folder.exists():
+            for path in image_folder.glob("page_*.png"):
+                self.images[path.read_bytes()] = path.stem
 
-    def generate_response(self, *, messages, model):
-        page = messages[0]["content"]
+    def generate_response(self, *, messages, model, **_kwargs):
+        page = "?"
+        for message in messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if part.get("type") == "image_url":
+                    data = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                    page = self.images.get(data, "?")
         self.calls.append(page)
         return {"choices": [{"message": {"content": f"paid {page}"}}], "usage": {"total_tokens": 5}}
+
+
+_ACTIVE_VISION: Vision | None = None
 
 
 @pytest.fixture
@@ -60,20 +73,45 @@ def note(data_tmp_path):
 
 @pytest.fixture
 def vision(monkeypatch):
+    from app.core.config import settings
+    from app.llm.gpt_handler import gpt_handler
+
+    global _ACTIVE_VISION
     model = Vision()
-    monkeypatch.setattr(picture_agent, "get_chat_service", lambda *args, **kwargs: model)
+    _ACTIVE_VISION = model
+    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
+    monkeypatch.setattr(gpt_handler, "get_endpoint_config", lambda *_args, **_kwargs: SimpleNamespace(endpoint_id="builtin"))
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", lambda *_args, **_kwargs: model)
     return model
 
 
 def _describe(folder, checkpoint_dir=None, **kwargs):
-    agent = picture_agent.PictureProcessingAgent(
-        "vision", "owner", attribution=CallAttribution("slides_parse", task_id="t")
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+
+    folder_path = Path(folder)
+    image_folder = folder_path / "slides_img"
+    assert _ACTIVE_VISION is not None
+    _ACTIVE_VISION.remember(image_folder)
+    selected = kwargs.pop("selected_files", None)
+    names = selected if selected is not None else sorted(path.name for path in image_folder.glob("page_*.png"))
+    selection = Selection(
+        str(image_folder),
+        slide_splitter,
+        names,
+        [],
+        page_key=kwargs.pop("page_key_transform", None),
+        describe_keys=kwargs.pop("describe_keys", None),
     )
-    pages, _, failed = agent.process_folder(
-        str(folder / "slides_img"), slide_splitter, max_workers=1, checkpoint_dir=checkpoint_dir, **kwargs
+    assert not kwargs, kwargs
+    options = image_options(clerk_user_id="owner", task_id="t", model="vision", provider="")
+    result = run_slides(
+        SlidesInputs(str(folder_path), [], [], SlidesSpec()),
+        options,
+        given={"select": selection},
     )
-    assert not failed
-    return pages
+    assert not result.failed_images
+    return json.loads((image_folder / "all_pages.json").read_text(encoding="utf-8"))
 
 
 def _pdf(*texts):
@@ -118,7 +156,7 @@ def _publish(note, vision, decks):
     )
     count = _legacy_images(images, decks)
     record_slide_pages(str(note))
-    record_slide_page_analysis(str(note), _describe(note))
+    _describe(note)
     assert len(vision.calls) == count
     vision.calls.clear()
 
@@ -131,7 +169,7 @@ def _regenerate(note, decks, *, dedup=False):
     job = pipeline._slides_source(SimpleNamespace(task_folder=str(note), slides=slides), provider="", username="owner")
     job.prepare(str(staging))
     slides_processor.render_slide_pages(str(staging), paths)
-    selected = slides_processor.dedup_slides(str(staging / "slides_img"), 5)[0] if dedup else None
+    selected = dedup_slides(str(staging / "slides_img"), 5)[0] if dedup else None
     _describe(staging, str(note / ".regenerate/slides_img"), selected_files=selected)
     job.commit(str(note), str(staging), lambda: False, "run")
 
@@ -427,7 +465,7 @@ def test_paid_pages_survive_phash_change(note, vision, in_place, append):
     images = note / "slides_img"
     if in_place:
         slides_processor.render_slide_pages(str(note), [str(deck)])
-        selected, _ = slides_processor.dedup_slides(str(images), 5)
+        selected, _ = dedup_slides(str(images), 5)
         _describe(note, selected_files=selected)
     else:
         _regenerate(note, [deck], dedup=True)
@@ -449,7 +487,7 @@ def test_dedup_checks_local_copy_after_failed_checkpoint_upload(note, vision, fa
         _describe(note)
     assert vision.calls == ["page_001", "page_002"]
     vision.calls.clear()
-    selected, _ = slides_processor.dedup_slides(str(images), 5)
+    selected, _ = dedup_slides(str(images), 5)
     pages = _describe(note, selected_files=selected)
     assert list(pages) == ["page_001", "page_002"]
     assert vision.calls == []
@@ -458,7 +496,7 @@ def test_dedup_checks_local_copy_after_failed_checkpoint_upload(note, vision, fa
 def test_first_parse_keeps_default_dedup(note, vision):
     deck = _deck(note, "a.pdf", "Vectors", "Definition")
     slides_processor.render_slide_pages(str(note), [str(deck)])
-    selected, _ = slides_processor.dedup_slides(str(note / "slides_img"), 5)
+    selected, _ = dedup_slides(str(note / "slides_img"), 5)
     _describe(note, selected_files=selected)
     assert vision.calls == ["page_001"]
 
@@ -507,7 +545,7 @@ def test_recover_trashed_deck_from_before_upgrade(note, vision, monkeypatch):
 def test_current_renderer_reuses_unchanged_pages_without_saving_a_copy(note, vision, monkeypatch):
     first = _deck(note, "first.pdf", "one", "two")
     slides_processor.render_slide_pages(str(note), [str(first)])
-    record_slide_page_analysis(str(note), _describe(note))
+    _describe(note)
     vision.calls.clear()
     monkeypatch.setattr(description_carryover, "_render_input", lambda *a, **kw: pytest.fail("unexpected render"))
 

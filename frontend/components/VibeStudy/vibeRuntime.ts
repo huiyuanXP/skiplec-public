@@ -1,27 +1,42 @@
 import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { createVibeAgents } from './vibeAgents'
+import { createVibeAgents, type VibeAgents } from './vibeAgents'
 import { createVibeDocuments } from './vibeDocuments'
+import { retellSession } from './vibeSessions'
 
 /** Everything of Vibe Study that outlives its components. The plugin creates and owns one. */
 export function createVibeRuntime() {
-  const agents = createVibeAgents()
-  const documents = createVibeDocuments()
+  const documents = createVibeDocuments((id) => agents.cancel(retellSession(id)))
+  const agents: VibeAgents = createVibeAgents((session, turn) => documents.stored(session, turn))
+  let syncing: Promise<void> | undefined
   return {
     agents,
+    /** All trees in this panel wait for the same list before starting a new turn. */
+    sync() {
+      syncing = agents.sync()
+    },
+    async whenSynced() {
+      while (syncing) {
+        const read = syncing
+        await read
+        if (syncing === read) syncing = undefined
+      }
+    },
     documents,
     /** The note was deleted: its runs stop and nothing more is asked for it. */
     forgetNote(taskId: string) {
-      agents.cancelNote(taskId)
+      agents.forgetNote(taskId)
       documents.forgetNote(taskId)
     },
-    /** Aborts every run and forgets every result: the account changed. */
+    /** The account changed. */
     reset() {
+      syncing = undefined
       agents.reset()
       documents.reset()
     },
     /** The plugin is disabled. */
     dispose() {
+      syncing = undefined
       agents.close()
       documents.close()
     },
@@ -49,12 +64,27 @@ export function useAgentTurns(session: string) {
   return useObservable(source)
 }
 
-/** The retelling box open among these ids, restored when the panel returns. */
+export function useAgentsSynced() {
+  return useObservable(useVibeRuntime().agents.synced)
+}
+
+/** A restored turn opens its box even before there is a local draft. */
 export function useOpenRetell(retellIds: readonly string[]) {
-  const { documents } = useVibeRuntime()
+  const { agents, documents } = useVibeRuntime()
+  const sources = retellIds.map((id) => agents.open(retellSession(id)))
+  const index = useSyncExternalStore(
+    (listener) => {
+      const unsubscribe = sources.map((source) => source.subscribe(listener))
+      return () => unsubscribe.forEach((stop) => stop())
+    },
+    () => sources.findIndex((source) => source.getSnapshot().length > 0),
+  )
   const open = useSyncExternalStore(documents.subscribe, () =>
     retellIds.find((id) => documents.openModeOf(id) !== null),
   )
-  const mode = useSyncExternalStore(documents.subscribe, () => (open ? documents.openModeOf(open) : null))
-  return open && mode ? { id: open, mode } : null
+  const id = retellIds[index] ?? open
+  const mode = useSyncExternalStore(documents.subscribe, () => (id ? documents.openModeOf(id) : null))
+  const turn = useAgentTurns(retellSession(id ?? ''))[0]
+  if (id && turn?.kind === 'retell') return { id, mode: turn.input.mode, target: turn.input.target }
+  return id && mode ? { id, mode } : null
 }

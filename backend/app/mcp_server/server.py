@@ -16,6 +16,7 @@ from starlette.requests import Request
 from app.auth.dependencies import account_role_scope
 from app.chat.pi_agent.schemas import SourceResponse
 from app.kernel import operations as ops
+from app.kernel import plugin_registry
 from app.kernel.operation_transport import error_payload, read_faults, result_json
 from app.kernel.proposals import PendingProposal
 from app.mcp_server import replay, resources
@@ -39,7 +40,10 @@ def _token(ctx: ServerRequestContext) -> VerifiedToken:
 
 def _tools(caller: ops.OperationCaller) -> types.ListToolsResult:
     tools = []
+    hidden = plugin_registry.hidden(caller.user.clerk_user_id)
     for op in ops.describe_operations():
+        if op["plugin"] in hidden:
+            continue
         read = op["side_effect"] == "read"
         if not caller.allows(op["scope"]) or (caller.write_tier == "read" and not read):
             continue

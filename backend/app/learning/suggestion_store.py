@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -14,6 +14,7 @@ from app.learning.point_names import merge_aliases
 from app.learning.suggestions import (
     DefinitionSource,
     EntryLink,
+    MatchSuggestion,
     NoteScan,
     PassageMeanings,
     Suggestion,
@@ -32,7 +33,7 @@ _BY_NOTE = f"{_OWNER} AND task_id = CAST(:task AS text)"
 
 # A definition and eight aliases can each carry multi-byte text. Page on the immutable creation key.
 _LIST = f"""
-SELECT * FROM knowledge_suggestions
+SELECT {{columns}} FROM knowledge_suggestions
 WHERE {_OWNER}
   AND (CAST(:state AS text) IS NULL OR state = CAST(:state AS text))
   AND (CAST(:created AS timestamptz) IS NULL OR (created_at, id) > (CAST(:created AS timestamptz), CAST(:id AS text)))
@@ -182,20 +183,21 @@ class SuggestionStore:
     def __init__(self, transaction: Callable[[], AbstractContextManager[Transaction]]) -> None:
         self._transaction = transaction
 
-    def list_suggestions(self, user: str, *, state: SuggestionState | None = None) -> list[Suggestion]:
-        result: list[Suggestion] = []
-        page_size = 32
+    def _list_rows(
+        self, user: str, state: SuggestionState | None, columns: str, page_size: int
+    ) -> Iterator[dict[str, Any]]:
+        sql = _LIST.format(columns=columns)
+        cursor: dict[str, Any] | None = None
         with self._transaction() as tx:
             while True:
-                cursor = result[-1] if result else None
                 try:
                     rows = tx.query(
-                        _LIST,
+                        sql,
                         {
                             "owner": user,
                             "state": state.value if state is not None else None,
-                            "created": cursor.created_at.isoformat() if cursor else None,
-                            "id": cursor.id if cursor else None,
+                            "created": _timestamp(cursor["created_at"]).isoformat() if cursor else None,
+                            "id": cursor["id"] if cursor else None,
                             "page_size": page_size,
                         },
                     )
@@ -204,9 +206,59 @@ class SuggestionStore:
                         raise
                     page_size //= 2
                     continue
-                result.extend(_suggestion(row) for row in rows)
+                yield from rows
                 if len(rows) < page_size:
-                    return result
+                    return
+                cursor = rows[-1]
+
+    def list_suggestions(self, user: str, *, state: SuggestionState | None = None) -> list[Suggestion]:
+        return [_suggestion(row) for row in self._list_rows(user, state, "*", 32)]
+
+    def enabled(self, user: str, task_id: str) -> bool:
+        """Whether a note takes suggestions; a note nobody decided about does."""
+        with self._transaction() as tx:
+            rows = tx.query(
+                f"SELECT enabled FROM knowledge_note_scans WHERE {_BY_NOTE}", {"owner": user, "task": task_id}
+            )
+        return not rows or rows[0]["enabled"]
+
+    def list_match_suggestions(self, user: str, task_id: str | None) -> list[MatchSuggestion]:
+        """Names to look for in a note's text; a note that opted out shows none, whichever note found them."""
+        if task_id and not self.enabled(user, task_id):
+            return []
+        columns = "id, term, term_key, aliases, created_at"
+        return [
+            MatchSuggestion(row["id"], row["term"], row["term_key"], tuple(json.loads(row["aliases"])))
+            for row in self._list_rows(user, SuggestionState.SUGGESTED, columns, 256)
+        ]
+
+    def get_waiting(self, user: str, ids: Collection[str]) -> dict[str, Suggestion]:
+        if not ids:
+            return {}
+        keys = sorted(set(ids))
+        result: dict[str, Suggestion] = {}
+        start = 0
+        size = 64
+        with self._transaction() as tx:
+            while start < len(keys):
+                batch = keys[start : start + size]
+                try:
+                    rows = tx.query(
+                        f"""
+                        SELECT * FROM knowledge_suggestions
+                        WHERE {_OWNER} AND state = 'suggested'
+                          AND id IN (SELECT jsonb_array_elements_text(CAST(:ids AS jsonb)))
+                        """,
+                        {"owner": user, "ids": json.dumps(batch)},
+                    )
+                except DataApiResponseTooLargeError:
+                    if len(batch) == 1:
+                        raise
+                    size = len(batch) // 2
+                    continue
+                result.update((row["id"], _suggestion(row)) for row in rows)
+                start += len(batch)
+        return result
 
     def for_term(self, user: str, term_key: str) -> Suggestion | None:
         with self._transaction() as tx:
@@ -257,17 +309,32 @@ class SuggestionStore:
     def scan(self, user: str, task_id: str) -> NoteScan | None:
         with self._transaction() as tx:
             rows = tx.query(
-                f"SELECT seen, meanings, pending FROM knowledge_note_scans WHERE {_BY_NOTE}",
+                f"SELECT seen, meanings, pending, enabled FROM knowledge_note_scans WHERE {_BY_NOTE}",
                 {"owner": user, "task": task_id},
             )
         if not rows:
             return None
         row = rows[0]
         return NoteScan(
-            json.loads(row["seen"]),
-            json.loads(row["meanings"]),
-            json.loads(row["pending"]) if row["pending"] is not None else None,
+            seen=json.loads(row["seen"]),
+            meanings=json.loads(row["meanings"]),
+            pending=json.loads(row["pending"]) if row["pending"] is not None else None,
+            enabled=row["enabled"],
         )
+
+    def set_enabled(self, user: str, task_id: str, enabled: bool) -> None:
+        with self._transaction() as tx:
+            tx.execute(
+                """
+                INSERT INTO knowledge_note_scans (clerk_user_id, task_id, enabled, pending)
+                VALUES (CAST(:owner AS text), CAST(:task AS text), :enabled, :pending)
+                ON CONFLICT (clerk_user_id, task_id) DO UPDATE SET
+                    enabled = EXCLUDED.enabled,
+                    pending = COALESCE(knowledge_note_scans.pending, EXCLUDED.pending),
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                {"owner": user, "task": task_id, "enabled": enabled, "pending": "{}" if enabled else None},
+            )
 
     def meanings(self, user: str) -> dict[str, dict[str, str]]:
         with self._transaction() as tx:

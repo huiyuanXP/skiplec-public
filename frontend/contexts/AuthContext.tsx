@@ -8,7 +8,7 @@ import { captureError } from '../lib/errors'
 import { setSentryUser, clearSentryUser } from '../lib/sentry'
 import { useDatabaseWarmup } from '../hooks/useDatabaseWarmup'
 import { setToolbarPreferencesUser } from '../hooks/useToolbarPreferences'
-import { setAccountSession } from '../lib/accountSession'
+import { announceSignOut, setAccountSession } from '../lib/accountSession'
 
 /**
  * Bump this when a deployment invalidates existing auth tokens
@@ -366,6 +366,7 @@ function ClerkAuthProvider({ children }: AuthProviderProps): JSX.Element {
     syncAbortRef.current = null
 
     // Clear local state immediately for instant UI feedback
+    announceSignOut()
     resetUser()
     clearSentryUser()
     setAuthToken(null)

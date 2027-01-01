@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-import os
+import base64
+import hashlib
 import random
 import shutil
 import subprocess
@@ -19,13 +18,13 @@ from sqlmodel import Session, delete, select
 from app.core.config import settings
 from app.core.db import engine
 from app.core.db_models import AuthUser, TaskJob, TokenTransaction, UsageEvent
-from app.document_parsing import recording_processor, sidenote_handler
+from app.document_parsing import recording_processor
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.document_parsing.task_specs import RecordingSpec
 from app.gateway import endpoints, protocols
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
-from app.note_generation import picture_agent
-from app.shared.path_helper import StorageWriteError, UniversalFileHandler
+from app.llm.gpt_handler import gpt_handler
+from app.shared.path_helper import StorageWriteError
 from app.shared.user_paths import get_user_app_dir
 
 MODEL = "gpt-6-luna"
@@ -124,27 +123,37 @@ def recording(account, upstream, monkeypatch):
     screenshots_fail = {"on": False}
     described: list[str] = []
 
-    def fake_process_image(_self, state):
-        if screenshots_fail["on"]:
-            raise StorageWriteError("screenshots failed")
-        page_key = os.path.splitext(os.path.basename(state["current_image_path"]))[0]
-        described.append(page_key)
-        result = {"detailed_markdown": "frame"}
-        checkpoint = {**result, "input_sha256": state["input_sha256"]}
-        UniversalFileHandler.write_checkpoint(
-            os.path.join(state["output_dir"], f"{page_key}.json"),
-            json.dumps(checkpoint, ensure_ascii=False, indent=2),
-        )
-        return state["current_image_index"], page_key, result, 120
+    def image_name(data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        for path in base.rglob("*"):
+            if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+                if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                    return path.stem
+        return "?"
 
+    class FakeService:
+        provider_id = "builtin"
+
+        def generate_response(self, *, messages, model, **kwargs):
+            if screenshots_fail["on"]:
+                raise StorageWriteError("screenshots failed")
+            for message in messages:
+                content = message.get("content")
+                if not isinstance(content, list):
+                    continue
+                for part in content:
+                    if part.get("type") == "image_url":
+                        url = part["image_url"]["url"]
+                        described.append(image_name(base64.b64decode(url.split(",", 1)[1])))
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "frame"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
+
+    service = FakeService()
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", lambda *_args, **_kwargs: service)
     monkeypatch.setattr(
-        picture_agent,
-        "get_chat_service",
-        lambda *_args, **_kwargs: SimpleNamespace(provider_id="builtin"),
-    )
-    monkeypatch.setattr(picture_agent.PictureProcessingAgent, "_process_image_task", fake_process_image)
-    monkeypatch.setattr(
-        sidenote_handler.gpt_handler,
+        gpt_handler,
         "get_endpoint_config",
         lambda *_args, **_kwargs: SimpleNamespace(
             driver="openai_chat", api_key="key", base_url="http://llm", endpoint_id="builtin"
@@ -191,21 +200,20 @@ def recording(account, upstream, monkeypatch):
             session.commit()
 
 
-async def _run(recording, account) -> None:
-    await recording_processor.process_recording_task(
+def _run(recording) -> None:
+    recording_processor.process_recording_task(
         task_id=recording.task_id,
         file_path=str(recording.video),
         model=MODEL,
         original_filename="lecture.mp4",
         spec=RecordingSpec(sources=("screenshot", "transcript")),
-        username=account.username,
         provider="builtin",
     )
 
 
 def test_a_failed_transcription_is_retried_with_stt_only(account, upstream, recording):
     upstream.failing = True
-    asyncio.run(_run(recording, account))
+    _run(recording)
     assert task_manager.get_task(recording.task_id).status == TaskStatus.FAILED
     assert recording.described == ["frame_00_00", "frame_00_30"]
     failed_calls = len(upstream.calls)
@@ -218,7 +226,7 @@ def test_a_failed_transcription_is_retried_with_stt_only(account, upstream, reco
 
     upstream.failing = False
     task_manager.reopen_task(recording.task_id)
-    asyncio.run(_run(recording, account))
+    _run(recording)
 
     assert task_manager.get_task(recording.task_id).status == TaskStatus.COMPLETED
     assert recording.described == ["frame_00_00", "frame_00_30"]
@@ -235,14 +243,14 @@ def test_a_failed_frame_upload_fails_the_task_and_the_retry_completes(
     marker = recording.base / "frames" / "frames.input.json"
 
     with failing_storage("PutObject", "frame_00_00.jpg"):
-        asyncio.run(_run(recording, account))
+        _run(recording)
     assert task_manager.get_task(recording.task_id).status == TaskStatus.FAILED
     assert not marker.exists()
     assert recording.described == []
     assert upstream.calls == []
 
     task_manager.reopen_task(recording.task_id)
-    asyncio.run(_run(recording, account))
+    _run(recording)
 
     assert task_manager.get_task(recording.task_id).status == TaskStatus.COMPLETED
     assert marker.exists()
@@ -252,14 +260,14 @@ def test_a_failed_frame_upload_fails_the_task_and_the_retry_completes(
 
 def test_a_failed_screenshot_stage_is_retried_without_stt(account, upstream, recording):
     recording.screenshots_fail["on"] = True
-    asyncio.run(_run(recording, account))
+    _run(recording)
     assert task_manager.get_task(recording.task_id).status == TaskStatus.FAILED
     assert len(upstream.calls) == 1
     assert len(account.usage_events()) == 1
 
     recording.screenshots_fail["on"] = False
     task_manager.reopen_task(recording.task_id)
-    asyncio.run(_run(recording, account))
+    _run(recording)
 
     assert task_manager.get_task(recording.task_id).status == TaskStatus.COMPLETED
     assert len(upstream.calls) == 1

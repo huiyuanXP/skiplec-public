@@ -62,8 +62,10 @@ def transaction() -> Iterator[Any]:
 
 
 _ACTIVE = "status IN ('queued', 'running')"
+_PENDING_PLUGIN = "kind = 'plugin' AND status = 'queued' AND owner IS NULL"
 _LEASE = "COALESCE(heartbeat_at, created_at)"
-_STALE = f"{_ACTIVE} AND {_LEASE} < CURRENT_TIMESTAMP - INTERVAL '{LEASE_SECONDS} seconds'"
+# A handed-off turn's lease starts when an API process takes ownership.
+_STALE = f"{_ACTIVE} AND NOT ({_PENDING_PLUGIN}) AND {_LEASE} < CURRENT_TIMESTAMP - INTERVAL '{LEASE_SECONDS} seconds'"
 _COLUMNS = f"""
 id, session_id, conversation_id, clerk_user_id, kind, provider, status,
 owner, lost, request, result, ({_STALE}) AS stale
@@ -170,6 +172,53 @@ def active_turn(session_id: str, clerk_user_id: str) -> Turn | None:
         return _turn(rows[0]) if rows else None
 
 
+def active_plugin_turn_ids(clerk_user_id: str, plugin_id: str) -> list[str]:
+    with transaction() as tx:
+        rows = tx.query(
+            f"""SELECT id FROM agent_turns
+            WHERE clerk_user_id = :user_id AND kind = 'plugin'
+              AND request ->> 'plugin_id' = :plugin_id AND {_ACTIVE}""",
+            {"user_id": clerk_user_id, "plugin_id": plugin_id},
+        )
+        return [row["id"] for row in rows]
+
+
+def open_turns(clerk_user_id: str, kind: str) -> list[Turn]:
+    with transaction() as tx:
+        rows = tx.query(
+            f"""{_SELECT}
+            WHERE clerk_user_id = :user_id AND kind = :kind
+              AND ({_ACTIVE} OR status = 'failed' OR (status = 'completed' AND result ->> 'save_error' <> ''))
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_turns newer
+                  WHERE newer.clerk_user_id = agent_turns.clerk_user_id AND newer.kind = agent_turns.kind
+                    AND newer.session_id = agent_turns.session_id
+                    AND (newer.created_at, newer.id) > (agent_turns.created_at, agent_turns.id)
+              )
+            ORDER BY created_at, id""",
+            {"user_id": clerk_user_id, "kind": kind},
+        )
+        return [_turn(row) for row in rows]
+
+
+def discard(turn_id: str, clerk_user_id: str) -> bool:
+    """Delete a settled turn with the older ones of its session, which would otherwise become the latest."""
+    with transaction() as tx:
+        rows = tx.query(
+            f"""WITH target AS (
+                SELECT session_id, kind, created_at, id FROM agent_turns
+                WHERE id = :id AND clerk_user_id = :user_id AND NOT ({_ACTIVE}) AND NOT lost
+            )
+            DELETE FROM agent_turns USING target
+            WHERE agent_turns.clerk_user_id = :user_id AND agent_turns.kind = target.kind
+              AND agent_turns.session_id = target.session_id
+              AND (agent_turns.created_at, agent_turns.id) <= (target.created_at, target.id)
+            RETURNING agent_turns.id""",
+            {"id": turn_id, "user_id": clerk_user_id},
+        )
+        return bool(rows)
+
+
 def claim(turn_id: str, owner: str) -> Turn | None:
     with transaction() as tx:
         rows = tx.query(
@@ -265,6 +314,12 @@ def unfinished(owner_prefix: str) -> list[Turn]:
             f"{_SELECT} WHERE {_ACTIVE} AND starts_with(owner, :prefix) ORDER BY created_at, id",
             {"prefix": owner_prefix},
         )
+        return [_turn(row) for row in rows]
+
+
+def pending_plugin_turns(limit: int = 50) -> list[Turn]:
+    with transaction() as tx:
+        rows = tx.query(f"{_SELECT} WHERE {_PENDING_PLUGIN} ORDER BY created_at, id LIMIT :limit", {"limit": limit})
         return [_turn(row) for row in rows]
 
 

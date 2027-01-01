@@ -11,7 +11,6 @@
 - 读取：`read_current_file`、`read_bytes(..., strict=True)` 对象存储严格读取，确认缺失后再读本机副本，两处都没有返回 `None`；`ensure_file(..., strict=True)` 与 `get_file_info(..., strict=True)` 只在确认缺失时返回 `False` / `None`。故障抛 `StorageReadError`。按结果清单继续处理或覆盖的目录列举传 `list_files(..., strict=True)` / `has_any_files(..., strict=True)`。
 - 写入：付费结果用 `write_checkpoint(path, content)`，同一结果的多个文件用 `write_checkpoints({path: content})`（全部尝试后再抛错）。上传未确认时本机留一份供同一台机器复用，并抛 `StorageWriteError`；没有对象键的本机临时路径以本机写成功为准。调用方据此清除待重试状态的汇总用 `write_file(..., require_s3_sync=True)` 写入并检查返回值。
 - 断点配对与复用：正文加 meta 的结果用 `checkpoint_pair` 生成文件（meta 记 `content_sha256`），经 `load_checkpoint_pair(body, meta, accept)` 读取；两个文件各自上传，只有 meta 与正文哈希一致的一对有效。单文件断点用 `load_checkpoint(paths, accept)`。两者先试对象存储的副本、再试本机副本，`accept` 对匹配当前输入的那份返回结果；采纳本机副本时，用 `write_checkpoints` 把它写回对象存储，写回失败抛 `StorageWriteError`。
-- 线程池内的付费调用经 `StorageFaultGate.run` 提交：任一调用遇到存储故障后，排队项直接抛同类错误，已在运行的调用完成并保存结果。
 - 应用层把 `StorageReadError` / `StorageWriteError` 统一返回 503。
 
 ## 文件
@@ -30,7 +29,7 @@
 | `document_ownership.py` | 笔记与论文两个子系统的唯一归属规则：`paper_document_ids`（已上传论文以 `users/<u>/PaperReader/<id>/paper_reader_metadata.json` 标记，包含废纸篓里的论文；本地模式扫描本地目录，对象存储模式只扫描对象存储 `list_files_strict` 返回用户全部已上传论文 id，归属只由对象存储清单决定；远端结果短 TTL 缓存，论文写入/删除时失效；HTTP 请求内经 `DocumentOwnershipMiddleware` 复用同一 S3 客户端；列举失败抛 `DocumentOwnershipStorageError`，路由返回 503）、论文是否在库由 `paper_reader/storage_service.is_paper_reader_document` 结合 `paper` 废纸篓标记判断（共享层只提供 `paper_document_exists`：对象存储模式只认远端元数据，本地模式使用本地标记）、`PAPER_CHAT_KEY_PREFIX`（论文 Chat 键前缀 `paper/`）、`is_valid_document_id`（论文 id 的唯一校验：单段目录名，首尾无空白；任务目录解析会去掉首尾空白）、`paper_reader_root_dir`；笔记是任务目录根下的 Markdown/HTML 文件 |
 | `task_folders.py` | `note_folder` 定位笔记目录。课件页、录屏帧、音频及转换日志的暂存名共用 `MEDIA_STAGING_PREFIX`（`.skiplec-`）。Celery 上传任务目录时跳过相对路径中任一段使用该前缀的文件。 |
 | `pdf_manifest.py` | `read_pdf_manifest` 经 `read_current_file` 读取笔记的 PDF 清单。文件缺失或提供的目录清单中没有该文件时返回 `{}`，读取失败抛 `StorageReadError`。`parse_pdf_manifest` 解析 UTF-8 JSON，要求顶层与每条记录都是对象。记录中的以下字段均可省略，提供时 `original_name` 和 `hash_name` 为字符串，`aliases` 为字符串数组，`pages` 为非负整数。清单损坏时抛 `PdfManifestDamaged`。`source_pdf_names` 为材料迁移与旧产物登记识别派生副本，清单损坏时按同目录原 PDF 文件名的 SHA-256 前八位加 `.pdf` 匹配 |
-| `stage_inputs.py` | 阶段输入哈希与完成标记：`input_sha256` 对输入字典做稳定 JSON 哈希，`file_sha256` 读取输入文件内容（读取失败在付费调用前抛 `StorageReadError`），`stage_is_current` / `mark_stage_current` 读写带 `input_sha256` 的完成标记，`clear_stage_marker` 在重做阶段前清除标记使中断的半成品不被复用；各阶段的输入组成见 [document_parsing](../document_parsing/README.zh-CN.md#录音管线) |
+| `stage_inputs.py` | 阶段输入哈希与完成标记：`input_sha256` 对输入字典做稳定 JSON 哈希，`file_sha256` 读取输入文件内容（读取失败在付费调用前抛 `StorageReadError`），`stage_is_current` / `mark_stage_current` 读写带 `input_sha256` 的完成标记，`clear_stage_marker` 在重做阶段前清除标记使中断的半成品不被复用；各阶段的输入组成见[解析断点](../document_parsing/README.zh-CN.md#解析断点) |
 | `windows_encoding.py` | UTF-8 补丁 |
 | `source_markers.py` | `strip_marker_closers(text)`：去掉 `*slides-[...]`、`*frames-[...]`、`*ref-[...]` 标记后误加的收尾 `*`，保留下一个标记的开头星号与 `**` 加粗；幂等 |
 | `toolbar_preferences.py`、`toolbar_preferences_routes.py` | 阅读工具栏偏好：`ToolbarPreferences`（`version`、`top`、`floating`、`hidden` 动作 id 列表，唯一 id、每列表至多 200 项、id 1–64 位小写字母/数字/连字符）、`get_toolbar_preferences_path` 指向 `users/<username>/settings/toolbar_preferences.json` 并经 `UniversalFileHandler` 严格读取/对象存储同步写入；`GET /api/settings/toolbar-preferences` 无记录返回 `{"preferences": null}`，`PUT` 保存并返回规范化文档；损坏、类型不符或存储失败返回 503 与 `Retry-After` |

@@ -7,9 +7,11 @@ whether it can serve calls, and each model lists the purposes it cannot serve.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from app.core.config import settings as app_settings
+from app.kernel import plugin_registry
 from app.llm.agent_provider_registry import (
     PI_ID,
     AgentProvider,
@@ -72,6 +74,7 @@ class CatalogSource:
 @dataclass(frozen=True)
 class ModelCatalog:
     sources: tuple[CatalogSource, ...]
+    purposes: Mapping[str, PurposeDefinition]
 
     def find(self, source: str) -> CatalogSource | None:
         return next((entry for entry in self.sources if entry.source == source), None)
@@ -145,6 +148,7 @@ def _purpose_block(
 
 
 def _blocked_purposes(
+    purposes: Mapping[str, PurposeDefinition],
     *,
     kind: str,
     provider: AgentProvider | None,
@@ -152,7 +156,7 @@ def _blocked_purposes(
     role: str,
 ) -> dict[str, Block]:
     blocked: dict[str, Block] = {}
-    for definition in list_purposes():
+    for definition in purposes.values():
         block = _purpose_block(
             definition, kind=kind, provider=provider, model_id=model_id, role=role
         )
@@ -161,7 +165,9 @@ def _blocked_purposes(
     return blocked
 
 
-def _endpoint_source(endpoint: EndpointRuntimeConfig, role: str) -> CatalogSource:
+def _endpoint_source(
+    endpoint: EndpointRuntimeConfig, role: str, purposes: Mapping[str, PurposeDefinition]
+) -> CatalogSource:
     label = endpoint.display_name or endpoint.endpoint_id
     is_default = endpoint.is_active
     if not endpoint.enabled:
@@ -191,7 +197,7 @@ def _endpoint_source(endpoint: EndpointRuntimeConfig, role: str) -> CatalogSourc
                 label=model_id,
                 thinking_options=options,
                 blocked=_blocked_purposes(
-                    kind=SOURCE_KIND_ENDPOINT, provider=None, model_id=model_id, role=role
+                    purposes, kind=SOURCE_KIND_ENDPOINT, provider=None, model_id=model_id, role=role
                 ),
             )
         )
@@ -210,7 +216,9 @@ def _endpoint_source(endpoint: EndpointRuntimeConfig, role: str) -> CatalogSourc
     )
 
 
-def _agent_catalog_source(provider: AgentProvider, role: str) -> CatalogSource:
+def _agent_catalog_source(
+    provider: AgentProvider, role: str, purposes: Mapping[str, PurposeDefinition]
+) -> CatalogSource:
     if not provider.enabled:
         usable, code, reason = (
             False,
@@ -237,6 +245,7 @@ def _agent_catalog_source(provider: AgentProvider, role: str) -> CatalogSource:
                 label=model.label,
                 thinking_options=options,
                 blocked=_blocked_purposes(
+                    purposes,
                     kind=SOURCE_KIND_AGENT,
                     provider=provider,
                     model_id=model.id,
@@ -260,10 +269,12 @@ def _agent_catalog_source(provider: AgentProvider, role: str) -> CatalogSource:
 
 def load_model_catalog(clerk_user_id: str, *, role: str = "user") -> ModelCatalog:
     """Build the catalog from the user's Endpoints and the external Agent Providers."""
+    hidden = plugin_registry.hidden(clerk_user_id)
+    purposes = {item.purpose_id: item for item in list_purposes() if item.plugin not in hidden}
     endpoints = sorted(allowed_endpoints(clerk_user_id), key=lambda endpoint: not endpoint.is_active)
-    sources = [_endpoint_source(endpoint, role) for endpoint in endpoints]
+    sources = [_endpoint_source(endpoint, role, purposes) for endpoint in endpoints]
     for provider in list_agent_providers(clerk_user_id):
         if provider.provider_id == PI_ID:
             continue
-        sources.append(_agent_catalog_source(provider, role))
-    return ModelCatalog(tuple(sources))
+        sources.append(_agent_catalog_source(provider, role, purposes))
+    return ModelCatalog(tuple(sources), purposes)

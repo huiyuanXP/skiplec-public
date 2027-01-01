@@ -15,6 +15,7 @@ from app.knowledge_map.source import NoteRef
 from app.learning.models import KnowledgeKind, MatchPoint
 from app.learning.relations import RelationKey, RelationKind, RelationRow, RelationSource, RelationState
 from app.learning.source_match import normalize_key
+from app.learning.suggestions import DefinitionSource, MatchSuggestion, Suggestion, SuggestionState
 from app.persistence.courses import CourseRecord
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
@@ -48,19 +49,39 @@ class FakeNotes:
 
 @dataclass
 class FakeKnowledge:
+    """The knowledge and suggestion stores the maps read, over in-memory rows."""
+
     points: list[MatchPoint] = field(default_factory=list)
     by_note: dict[str, dict[str, str]] = field(default_factory=dict)
     meaning_reads: int = 0
     sources: dict[str, str | None] = field(default_factory=dict)
+    definitions: dict[str, tuple[str, str, str | None]] = field(default_factory=dict)
+    waiting: list[Suggestion] = field(default_factory=list)
+    scan_enabled: dict[str, bool] = field(default_factory=dict)
+    detail_reads: list[list[str]] = field(default_factory=list)
+    removed: set[str] = field(default_factory=set)
+    point_reads: int = 0
 
     def meanings(self, clerk_user_id):
         assert clerk_user_id == USER
         self.meaning_reads += 1
         return self.by_note
 
-    def add(self, point_id, term, mastery=0, kind=KnowledgeKind.CONCEPT, aliases=(), source_task_id=None):
+    def add(
+        self,
+        point_id,
+        term,
+        mastery=0,
+        kind=KnowledgeKind.CONCEPT,
+        aliases=(),
+        source_task_id=None,
+        definition="",
+        definition_source="user",
+        source_url=None,
+    ):
         self.points.append(MatchPoint(point_id, term, normalize_key(term), kind, mastery, -1, None, aliases=aliases))
         self.sources[point_id] = source_task_id
+        self.definitions[point_id] = (definition, definition_source, source_url)
 
     def get_point(self, clerk_user_id, point_id):
         assert clerk_user_id == USER
@@ -69,9 +90,43 @@ class FakeKnowledge:
             return None
         return SimpleNamespace(term=point.term, source_task_id=self.sources[point_id])
 
+    def get_points(self, clerk_user_id, point_ids):
+        assert clerk_user_id == USER
+        self.point_reads += 1
+        found = {point.id: point for point in self.points if point.id not in self.removed}
+        points = []
+        for point_id in dict.fromkeys(point_ids):
+            point = found.get(point_id)
+            if point is None:
+                continue
+            definition, definition_source, source_url = self.definitions[point_id]
+            points.append(
+                SimpleNamespace(
+                    id=point.id,
+                    definition=definition,
+                    definition_source=definition_source,
+                    source_url=source_url,
+                )
+            )
+        return points
+
     def list_match_points(self, clerk_user_id):
         assert clerk_user_id == USER
         return list(self.points)
+
+    def list_match_suggestions(self, clerk_user_id, task_id):
+        assert clerk_user_id == USER and task_id
+        return [MatchSuggestion(item.id, item.term, item.term_key, item.aliases) for item in self.waiting]
+
+    def get_waiting(self, clerk_user_id, ids):
+        assert clerk_user_id == USER
+        wanted = set(ids)
+        self.detail_reads.append(sorted(wanted))
+        return {item.id: item for item in self.waiting if item.id in wanted}
+
+    def enabled(self, clerk_user_id, task_id):
+        assert clerk_user_id == USER
+        return self.scan_enabled.get(task_id, True)
 
 
 @dataclass
@@ -158,6 +213,32 @@ LECTURE_2 = """# Lecture 2
 
 An eigenvalue of a matrix scales an eigenvector.
 """
+
+
+def _waiting_suggestion(
+    item_id: str,
+    term: str,
+    *,
+    aliases: tuple[str, ...] = (),
+    definition: str = "",
+    definition_source: DefinitionSource = DefinitionSource.NOTE,
+    source_url: str | None = None,
+) -> Suggestion:
+    return Suggestion(
+        id=item_id,
+        clerk_user_id=USER,
+        term=term,
+        term_key=normalize_key(term),
+        kind=KnowledgeKind.CONCEPT,
+        definition=definition,
+        aliases=aliases,
+        source_url=source_url,
+        definition_source=definition_source,
+        source_task_id="source",
+        state=SuggestionState.SUGGESTED,
+        created_at=NOW,
+        updated_at=NOW,
+    )
 
 
 # --- note map ---
@@ -248,6 +329,97 @@ def test_note_map_lists_points_in_document_order_with_their_sections(service, no
     assert vector.in_note and vector.status == "new" and vector.learned_in is None
     assert (result.points[1].mastery, result.points[1].needs_attention) == (100, False)
     assert [(s.id, s.level, s.parent_id) for s in result.sections] == [("vectors", 2, None), ("matrices", 2, None)]
+
+
+def test_note_map_returns_waiting_suggestions_with_definitions_and_sections(service, notes, knowledge):
+    knowledge.add("p-network", "network", definition="A connected graph")
+    notes.add("t1", "# T\n\nA neural network.\n\n## Basics\n\nNeural network again and network alone.\n")
+    baseline = service.note_map("t1")
+    assert baseline.suggestions == [] and baseline.suggestions_enabled is True
+    assert knowledge.detail_reads == []
+
+    knowledge.waiting = [
+        _waiting_suggestion(
+            "s-neural",
+            "neural network",
+            aliases=("NN",),
+            definition="A layered model",
+            definition_source=DefinitionSource.WIKIPEDIA,
+            source_url="https://en.wikipedia.org/wiki/Neural_network",
+        ),
+        _waiting_suggestion("s-entropy", "entropy", definition="Disorder"),
+    ]
+
+    result = service.note_map("t1")
+
+    assert result.suggestions_enabled is True
+    assert [item.id for item in result.suggestions] == ["s-neural"]
+    suggestion = result.suggestions[0]
+    assert (suggestion.term, suggestion.kind) == ("neural network", KnowledgeKind.CONCEPT)
+    assert (suggestion.definition, suggestion.definition_source, suggestion.source_url) == (
+        "A layered model",
+        DefinitionSource.WIKIPEDIA,
+        "https://en.wikipedia.org/wiki/Neural_network",
+    )
+    assert suggestion.aliases == ["NN"]
+    assert [(o.section_id, o.count) for o in suggestion.occurrences] == [(None, 1), ("basics", 1)]
+    assert result.points == baseline.points
+    assert result.edges == baseline.edges
+    point = next(point for point in result.points if point.id == "p-network")
+    assert (point.definition, point.definition_source, point.source_url) == ("A connected graph", "user", None)
+    assert (point.in_note, point.status) == (True, "new")
+    assert [(o.section_id, o.count) for o in point.occurrences] == [(None, 1), ("basics", 2)]
+    assert knowledge.detail_reads == [["s-neural"]]
+
+
+def test_note_map_batches_point_definitions_and_skips_removed_points(service, notes, knowledge, relations):
+    knowledge.add("p-vector", "vector", definition="A magnitude")
+    knowledge.add("p-matrix", "matrix", definition="A grid")
+    relations.require({"p-matrix": ["p-vector"]})
+    notes.add("t1", LECTURE_1)
+
+    baseline = service.note_map("t1")
+
+    assert knowledge.point_reads == 1
+    assert [(point.id, point.definition) for point in baseline.points] == [
+        ("p-vector", "A magnitude"),
+        ("p-matrix", "A grid"),
+    ]
+    assert [(edge.from_id, edge.to_id) for edge in baseline.edges] == [("p-vector", "p-matrix")]
+
+    knowledge.removed = {"p-vector"}
+    result = service.note_map("t1")
+
+    assert knowledge.point_reads == 2
+    assert [point.id for point in result.points] == ["p-matrix"]
+    assert result.edges == []
+
+
+def test_note_map_does_not_repeat_a_point_that_is_already_confirmed_as_a_suggestion(service, notes, knowledge):
+    knowledge.add("p-tensor", "tensor")
+    notes.add("t1", "# T\n\nA tensor.\n")
+    knowledge.waiting = [
+        _waiting_suggestion("p-tensor", "tensor"),
+        _waiting_suggestion("other-tensor", "tensor"),
+        _waiting_suggestion("s-vector", "vector"),
+    ]
+
+    result = service.note_map("t1")
+
+    assert [point.id for point in result.points] == ["p-tensor"]
+    assert result.suggestions == []
+    assert knowledge.detail_reads == []
+
+
+def test_note_map_reports_the_suggestion_switch(service, notes, knowledge):
+    knowledge.add("p-vector", "vector")
+    notes.add("t1", "# T\n\nA vector.\n")
+
+    assert service.note_map("t1").suggestions_enabled is True
+    knowledge.scan_enabled["t1"] = False
+    assert service.note_map("t1").suggestions_enabled is False
+    knowledge.scan_enabled["t1"] = True
+    assert service.note_map("t1").suggestions_enabled is True
 
 
 @pytest.mark.parametrize("term", ["vector", None], ids=["with-a-point", "without-points"])
@@ -542,3 +714,21 @@ def test_global_map_holds_courses_and_prerequisite_edges_only(service, notes, kn
     assert {(e.from_id, e.to_id) for e in result.edges} == {("calc", "la"), ("la", "ml"), ("calc", "ml")}
     assert result.uncategorized_note_count == 1
     assert not hasattr(result, "points")
+
+
+def test_course_and_global_maps_ignore_waiting_suggestions(service, notes, knowledge, courses):
+    courses.add("la", "Linear algebra")
+    knowledge.add("p-vector", "vector")
+    notes.add("t1", LECTURE_1, course="la")
+    knowledge.waiting = [
+        _waiting_suggestion("s-dot", "dot product"),
+        _waiting_suggestion("s-space", "vector space"),
+    ]
+
+    course = service.course_map("la")
+    glob = service.global_map()
+
+    assert [point.id for point in course.points] == ["p-vector"]
+    assert not hasattr(course, "suggestions")
+    assert not hasattr(glob, "suggestions")
+    assert knowledge.detail_reads == []

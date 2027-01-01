@@ -1320,7 +1320,7 @@ def regenerate_note_stepwise(
     if "transcript" in regenerating and not context.recording.subtitle_key:
         transcription = require_transcription(current_user.clerk_user_id)
     if "transcript" in regenerating:
-        context.recording.spec = replace(context.recording.spec, transcription=transcription)
+        context.recording.spec = context.recording.spec.model_copy(update={"transcription": transcription})
     language = language or context.catalog.language
 
     blocking_types = {

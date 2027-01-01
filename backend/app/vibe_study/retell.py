@@ -1,8 +1,4 @@
-"""Retelling: the question and the reference come from stored content, the model judges, the
-server stores the result and records it as evidence on the learner's knowledge points.
-
-No lock or database transaction is held while the model answers.
-"""
+"""Resolve stored study content for retelling turns and save judgements as learning evidence."""
 
 from __future__ import annotations
 
@@ -11,15 +7,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
 
 from fastapi import HTTPException
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.auth.dependencies import CurrentUser
 from app.kernel.artifacts import FileArtifactError, OpContext, write_context
 from app.learning.grading import Verdict
-from app.learning.model_call import ModelChoice, ModelReplyError, call_model
 from app.learning.models import ErrorCause, QuestionType
 from app.learning.service import AnswerInput, DuplicateQuestionError, KnowledgeService, PointNotFoundError
 from app.notes.share_helpers import find_note_file_metadata
@@ -37,12 +31,11 @@ from app.vibe_study.schemas import (
     PointBranchTarget,
     RecordingKind,
     RetellEntry,
+    RetellInput,
     RetellMode,
     RetellRecording,
-    RetellRequest,
     RetellResult,
     RetellTarget,
-    RetellVerdict,
     Step,
     snapshot_explanation,
 )
@@ -84,11 +77,6 @@ class Subject:
     asked: str | None = None
     point_id: str | None = None
 
-    @property
-    def match_text(self) -> str:
-        """What knowledge points are matched against: a branch's selected text names its concept even if the answer does not."""
-        return self.reference if self.anchor is None else f"{self.anchor}\n{self.reference}"
-
     def stem(self, mode: RetellMode, language: str) -> str:
         stems = _STEMS[language]
         if self.anchor is None:
@@ -98,10 +86,23 @@ class Subject:
         return stems["branch"].format(anchor=self.asked, term=self.title or self.anchor)
 
 
+class RetellDraft(BaseModel):
+    """A judged answer and its recording context survive a restart before saving."""
+
+    entry: RetellEntry
+    point_id: str | None
+    anchor: str | None
+
+    @property
+    def match_text(self) -> str:
+        """The selected text can name the concept even when the answer omits it."""
+        return self.entry.reference if self.anchor is None else f"{self.anchor}\n{self.entry.reference}"
+
+
 def reference_of(summary: str, steps: Sequence[Step]) -> str:
     """An explanation as one text: the rule and, for a whiteboard, its page sentences.
 
-    `referenceOf` in `frontend/agents/vibeStudy/prompt.ts` builds the same text.
+    `referenceOf` in `frontend/components/VibeStudy/reference.ts` builds the same text.
     """
     pages = (
         f"{number}. {step.term + ' · ' if step.term else ''}{step.say}" for number, step in enumerate(steps, 1)
@@ -221,27 +222,26 @@ def list_entries(
     return [entry for entry in entries if entry.reference == reference]
 
 
-def _judge(user: CurrentUser, subject: Subject, stem: str, request: RetellRequest, task_id: str) -> RetellVerdict:
-    messages = retell_judge.build_messages(
+def retell_messages(subject: Subject, stem: str, request: RetellInput) -> list[dict[str, str]]:
+    return retell_judge.build_messages(
         reference=subject.reference,
         retelling=request.retelling,
         diagram=subject.diagram,
         question=stem if request.mode == "self-test" else None,
     )
-    try:
-        reply = call_model(
-            ModelChoice(user.clerk_user_id, request.provider or "", request.model),
-            messages,
-            purpose="vibe_study",
-            plugin="vibe-study",
-            max_tokens=retell_judge.MAX_OUTPUT_TOKENS,
-            task_id=task_id,
-        )
-        return retell_judge.parse_judgement(reply, retelling=request.retelling)
-    except ModelReplyError as exc:
-        raise HTTPException(
-            status_code=502, detail={"code": "judgement_unusable", "message": str(exc)}
-        ) from exc
+
+
+def draft_retell(subject: Subject, stem: str, request: RetellInput, reply: str, entry_id: str) -> RetellDraft:
+    entry = RetellEntry(
+        id=entry_id,
+        created_at=datetime.now(UTC).isoformat(),
+        mode=request.mode,
+        retelling=request.retelling,
+        stem=stem[:ANSWER_FIELD_CHARS],
+        reference=subject.reference[:REFERENCE_CHARS],
+        verdict=retell_judge.parse_judgement(reply, retelling=request.retelling),
+    )
+    return RetellDraft(entry=entry, point_id=subject.point_id, anchor=subject.anchor)
 
 
 def _save(user: CurrentUser, artifacts: VibeArtifacts, task_id: str, entry: RetellEntry) -> None:
@@ -249,7 +249,10 @@ def _save(user: CurrentUser, artifacts: VibeArtifacts, task_id: str, entry: Rete
         # The note may have been trashed or purged while the model answered.
         ensure_live_note(user.clerk_user_id, task_id)
         note_text(user.username, task_id)
-        entries = [entry, *_read_history(artifacts, task_id)][:MAX_RETELL_ENTRIES]
+        history = _read_history(artifacts, task_id)
+        if any(item.id == entry.id for item in history):
+            return
+        entries = [entry, *history][:MAX_RETELL_ENTRIES]
         try:
             artifacts.write_retells(task_id, {"version": 1, "entries": [item.model_dump() for item in entries]})
         except FileArtifactError as exc:
@@ -274,15 +277,15 @@ def _record(
     clerk_user_id: str,
     service: KnowledgeService,
     task_id: str,
-    subject: Subject,
-    entry: RetellEntry,
+    draft: RetellDraft,
 ) -> RetellRecording:
     """Record the verdict as an open answer. The entry is already saved, so a failure is reported, not raised."""
+    entry = draft.entry
     verdict = entry.verdict
     answer = AnswerInput(
         question_type=QuestionType.OPEN,
         stem=entry.stem,
-        expected_answer=subject.reference[:ANSWER_FIELD_CHARS],
+        expected_answer=entry.reference[:ANSWER_FIELD_CHARS],
         user_answer=entry.retelling,
         verdict=Verdict(verdict.correct, "model_verdict"),
         error_cause=ErrorCause(verdict.error_cause) if verdict.error_cause else None,
@@ -290,9 +293,9 @@ def _record(
     )
     try:
         point_ids = (
-            [subject.point_id]
-            if subject.point_id
-            else _matching_points(clerk_user_id, service, subject.match_text, task_id)
+            [draft.point_id]
+            if draft.point_id
+            else _matching_points(clerk_user_id, service, draft.match_text, task_id)
         )
     except Exception:
         _log_record_failure()
@@ -313,32 +316,15 @@ def _record(
     return RetellRecording(kind=kind, count=recorded)
 
 
-def judge_retell(
+def store_retell(
     user: CurrentUser,
     artifacts: VibeArtifacts,
     service: KnowledgeService,
     task_id: str,
-    request: RetellRequest,
+    draft: RetellDraft,
 ) -> RetellResult:
-    """Judge one retelling, save it and record it on the learner's knowledge points."""
-    subject = resolve_subject(user, artifacts, service, task_id, request.target)
-    if subject is None:
-        raise HTTPException(status_code=409, detail="The content being retold changed or was removed")
-    stem = subject.stem(request.mode, request.language)
-    # Check before the billable call. _save reads again under lock to include concurrent submissions.
-    _read_history(artifacts, task_id)
-    verdict = _judge(user, subject, stem, request, task_id)
-    entry = RetellEntry(
-        id=uuid4().hex,
-        created_at=datetime.now(UTC).isoformat(),
-        mode=request.mode,
-        retelling=request.retelling,
-        stem=stem[:ANSWER_FIELD_CHARS],
-        reference=subject.reference[:REFERENCE_CHARS],
-        verdict=verdict,
-    )
-    _save(user, artifacts, task_id, entry)
-    # The answers carry the saved retelling's id as their group, so evidence leads back to it.
-    with write_context(OpContext("user", user.username, group_id=entry.id)):
-        recording = _record(user.clerk_user_id, service, task_id, subject, entry)
-    return RetellResult(entry=entry, recording=recording)
+    _save(user, artifacts, task_id, draft.entry)
+    # A retry can resume between the history write and recording the evidence.
+    with write_context(OpContext("user", user.username, group_id=draft.entry.id)):
+        recording = _record(user.clerk_user_id, service, task_id, draft)
+    return RetellResult(entry=draft.entry, recording=recording)

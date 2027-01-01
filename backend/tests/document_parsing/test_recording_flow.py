@@ -5,10 +5,13 @@ run. Only external boundaries are faked: object storage, the ffmpeg/ffprobe bina
 STT engine and the vision LLM agent.
 """
 
+import base64
 import fnmatch
 import io
 import random
 import subprocess
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,7 +29,8 @@ from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.gateway.billing import CallAttribution
 from app.gateway.errors import InsufficientBalanceError
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
-from app.note_generation.picture_agent import PictureProcessingAgent
+from app.kernel.recipe_runner import RecipeRun
+from app.llm.gpt_handler import gpt_handler
 from app.shared import path_helper
 from app.shared.user_paths import resolve_user_task_folder
 from app.transcription import stt_service
@@ -93,15 +97,28 @@ class Boundaries:
         self.mp3_conversions = 0
         self.stt_inputs: list[str] = []
         self.stt_error: Exception | None = None
-        self.agent_folders: list[tuple[str, list[str]]] = []
+        self.agent_described: list[tuple[str, str]] = []
         self.agent_error: Exception | None = None
+        self.vision_hook: Callable[[], None] | None = None
+        self.stt_hook: Callable[[], None] | None = None
         self.stt_attributions: list[CallAttribution] = []
         self.agent_attributions: list[CallAttribution] = []
         self.sent: list[tuple] = []
 
     def described(self, folder_name: str) -> list[str]:
-        """Files the vision agent saw in the folder (empty when it never ran there)."""
-        return next((files for name, files in self.agent_folders if name == folder_name), [])
+        """Files the vision model described in the folder (empty when it never ran there)."""
+        return [name for folder, name in self.agent_described if folder == folder_name]
+
+    def image_name(self, data: bytes) -> tuple[str, str]:
+        matches = [
+            path
+            for path in self.data_root.rglob("*")
+            if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"} and path.read_bytes() == data
+        ]
+        if not matches:
+            return "", "?"
+        path = min(matches, key=lambda item: (item.parent.name, item.name))
+        return path.parent.name, path.name
 
 
 @pytest.fixture
@@ -161,6 +178,8 @@ def boundaries(monkeypatch, tmp_path):
 
     def fake_stt(audio_path, _clerk_user_id, *, attribution, saved=None, should_stop=None, selection=None):
         seen.stt_attributions.append(attribution)
+        if seen.stt_hook:
+            seen.stt_hook()
         if seen.stt_error:
             raise seen.stt_error
         seen.stt_inputs.append(audio_path)
@@ -169,41 +188,41 @@ def boundaries(monkeypatch, tmp_path):
     monkeypatch.setattr(stt_service, "transcribe_with_endpoint", fake_stt)
     monkeypatch.setattr(stt_service, "transcribe_with_mistral", fake_stt)
 
-    class FakeAgent(PictureProcessingAgent):
-        def __init__(self, **kwargs):
-            seen.agent_attributions.append(kwargs["attribution"])
+    class FakeVisionModel:
+        provider_id = "builtin"
 
-        def process_folder(
-            self,
-            folder,
-            splitter=None,
-            progress_start=0,
-            progress_end=100,
-            selected_files=None,
-            commit_lock=None,
-            after_overall_saved=None,
-            page_key_transform=None,
-            describe_keys=None,
-            checkpoint_dir=None,
-        ):
+        def generate_response(self, *, messages, model, **kwargs):
+            if seen.vision_hook:
+                seen.vision_hook()
             if seen.agent_error:
                 raise seen.agent_error
-            selected = set(selected_files) if selected_files is not None else None
-            files = sorted(
-                path.name
-                for path in Path(folder).iterdir()
-                if path.suffix in {".jpg", ".png"} and (selected is None or path.name in selected)
-            )
-            seen.agent_folders.append((Path(folder).name, files))
-            pages = {Path(name).stem: {"detailed_markdown": name} for name in files}
-            pages = self._transform_page_keys(pages, page_key_transform)
-            self._write_overall_results(str(Path(folder) / "all_pages.json"), pages, commit_lock, after_overall_saved)
-            return pages, 100, []
+            names = []
+            for message in messages:
+                content = message.get("content")
+                if not isinstance(content, list):
+                    continue
+                for part in content:
+                    if part.get("type") == "image_url":
+                        data = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                        folder, name = seen.image_name(data)
+                        names.append(name)
+                        seen.agent_described.append((folder, name))
+            text = "description of " + ", ".join(names) if names else "description"
+            return {
+                "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
 
-    monkeypatch.setattr("app.note_generation.picture_agent.PictureProcessingAgent", FakeAgent)
+    def fake_chat_service(_clerk_user_id, _provider_id, _model, _capability, *, attribution, **_kwargs):
+        seen.agent_attributions.append(attribution)
+        return FakeVisionModel()
+
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", fake_chat_service)
+    monkeypatch.setattr(RecipeRun, "_wait_retry", lambda self, attempts, opts: None)
     monkeypatch.setattr(
-        "app.llm.gpt_handler.gpt_handler.get_endpoint_config",
-        lambda *_a, **_k: SimpleNamespace(endpoint_id="builtin", driver="openai_chat", api_key="k", base_url="http://llm"),
+        gpt_handler,
+        "get_endpoint_config",
+        lambda *_a, **_k: SimpleNamespace(endpoint_id="builtin"),
     )
 
     def fake_pdf_to_images(file_path, out_dir, **_kwargs):
@@ -299,18 +318,26 @@ def assert_completed(task_id: str) -> None:
     assert (task.status, task.error_message) == (TaskStatus.COMPLETED, None)
 
 
-def post_recording(client, boundaries, *, sources: str | None = None, presigned: bool = False) -> str:
+def post_recording(
+    client,
+    boundaries,
+    *,
+    sources: str | None = None,
+    presigned: bool = False,
+    filename: str = "lecture.mp4",
+    content_type: str = "video/mp4",
+) -> str:
     data = {"model": "gpt-4o-mini"}
     if sources is not None:
         data["selected_sources"] = sources
     kwargs: dict = {}
     if presigned:
         folder = "25-01-01-00-00-abc123"
-        key = f"users/{boundaries.username}/tasks/{folder}/lecture.mp4"
+        key = f"users/{boundaries.username}/tasks/{folder}/{filename}"
         boundaries.store.objects[key] = b"upload"
-        data.update({"uploaded_s3_key": key, "uploaded_filename": "lecture.mp4", "task_folder": folder})
+        data.update({"uploaded_s3_key": key, "uploaded_filename": filename, "task_folder": folder})
     else:
-        kwargs["files"] = {"file": ("lecture.mp4", io.BytesIO(b"video"), "video/mp4")}
+        kwargs["files"] = {"file": (filename, io.BytesIO(b"video"), content_type)}
     response = client.post("/api/file_parser/recording", data=data, **kwargs)
     assert response.status_code == 200, response.text
     boundaries.task_ids.append(response.json()["task_id"])
@@ -466,7 +493,7 @@ class TestSelectedSources:
 
         assert_completed(task_id)
         assert boundaries.ffmpeg_frame_intervals == []
-        assert boundaries.agent_folders == []
+        assert boundaries.described("frames") == []
         assert len(boundaries.stt_inputs) == 1
 
     def test_screenshot_only_runs_no_speech_to_text(self, api, boundaries, backend):
@@ -491,7 +518,7 @@ class TestSelectedSources:
         assert len(boundaries.stt_inputs) == 1
         expected = [CallAttribution("recording_parse", task_id=task_id)]
         assert boundaries.stt_attributions == expected
-        assert boundaries.agent_attributions == expected
+        assert boundaries.agent_attributions == expected * 2
 
 
 def test_presigned_recording_registers_source_before_processing(api, boundaries):
@@ -553,7 +580,9 @@ class TestTwoStageLambdaCheckpoints:
         assert boundaries.ffmpeg_frame_intervals == [30]
         assert boundaries.mp3_conversions == 1
         assert boundaries.stt_inputs == []
-        assert boundaries.agent_folders == []
+        assert boundaries.agent_attributions == []
+        assert boundaries.described("frames") == []
+        assert task.progress == 40
         assert boundaries.store.keys(f"users/{boundaries.username}/tasks/*/lecture.mp3")
 
         oneoff_runner.run_oneoff_task(task_id, "recording")
@@ -563,3 +592,61 @@ class TestTwoStageLambdaCheckpoints:
         assert boundaries.mp3_conversions == 1  # no second conversion
         assert len(boundaries.stt_inputs) == 1
         assert len(boundaries.described("frames")) == 2
+
+
+class TestConcurrentSources:
+    def test_both_sources_are_in_flight_at_the_same_time(self, api, boundaries, backend):
+        gate = threading.Barrier(2, timeout=10)
+        entered = threading.Event()
+        lock = threading.Lock()
+
+        def vision_gate():
+            with lock:
+                first = not entered.is_set()
+                entered.set()
+            if first:
+                gate.wait()
+
+        boundaries.vision_hook = vision_gate
+        boundaries.stt_hook = gate.wait
+        task_id = post_recording(api, boundaries, sources="transcript,screenshot")
+
+        run_dispatched(boundaries)
+
+        assert_completed(task_id)
+        assert len(boundaries.described("frames")) == 2
+        assert len(boundaries.stt_inputs) == 1
+
+
+class TestCancellation:
+    @pytest.mark.parametrize("cancelled", ["screenshots", "transcript"])
+    def test_cancelling_either_source_cancels_the_task(self, api, boundaries, backend, cancelled):
+        task_id = post_recording(api, boundaries, sources="transcript,screenshot")
+
+        def cancel():
+            task_manager.update_task_status(task_id, TaskStatus.CANCELLED)
+
+        if cancelled == "screenshots":
+            boundaries.vision_hook = cancel
+        else:
+            boundaries.stt_hook = cancel
+
+        run_dispatched(boundaries)
+
+        assert task_manager.get_task(task_id).status == TaskStatus.CANCELLED
+
+
+class TestRecordingWithoutFrames:
+    def test_an_audio_recording_writes_no_pages_and_no_frame_dir(self, api, boundaries, backend):
+        task_id = post_recording(
+            api, boundaries, sources="screenshot", filename="lecture.wav", content_type="audio/wav"
+        )
+
+        run_dispatched(boundaries)
+
+        assert_completed(task_id)
+        task = task_manager.get_task(task_id)
+        assert "frame_dir" not in task.result
+        assert boundaries.described("frames") == []
+        assert boundaries.agent_attributions == []
+        assert boundaries.store.keys(f"users/{boundaries.username}/tasks/*/frames/all_pages.json") == []

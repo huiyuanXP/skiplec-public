@@ -1,8 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
-import { createOperationClient } from '../../sdk/ts/client/src/client.ts'
-import { sourceDocumentContext, sourcePageText } from '../../sdk/ts/client/src/definitions.gen.ts'
+import { describe, expect, it } from 'vitest'
 import { createEchoTool } from '../runtime/node/tools/echo.ts'
-import { createOperationTool, createToolRegistry } from './registry.ts'
+import { createToolRegistry, operationParameters } from './registry.ts'
 
 describe('tool registry', () => {
   it('builds named tools with the caller context and rejects unknown or misnamed tools', () => {
@@ -22,79 +20,58 @@ describe('tool registry', () => {
   })
 })
 
-describe('createOperationTool', () => {
-  const scope = { kind: 'html_note' as const, task_id: 'task-1', file_name: 'note.md' }
-
-  it('hides bound fields, overrides model values with them, passes the signal and converts the output', async () => {
-    const requests: Array<{ path: string; body: unknown; signal?: AbortSignal | null }> = []
-    const client = createOperationClient(async (path, init) => {
-      requests.push({ path, body: JSON.parse(String(init.body)), signal: init.signal })
-      return Response.json({ content: 'bounded text', items: [], truncated: false, next_offset: null })
-    })
-    const controller = new AbortController()
-    const tool = createOperationTool(client, sourceDocumentContext, {
-      name: 'read_current_document',
-      label: 'Read current document',
-      bound: { resource_scope: scope },
-      toResult: (output) => ({
-        content: [{ type: 'text', text: output.content }],
-        details: { items: output.items.length },
-      }),
-    })
-
-    expect(tool.name).toBe('read_current_document')
-    expect(tool.label).toBe('Read current document')
-    expect(tool.description).toBe(sourceDocumentContext.description)
-    const parameters = tool.parameters as unknown as {
-      properties: Record<string, unknown>
-      required?: string[]
-      $defs?: Record<string, unknown>
-    }
-    expect(parameters.properties).not.toHaveProperty('resource_scope')
-    expect(parameters.required ?? []).not.toContain('resource_scope')
-    expect(parameters).not.toHaveProperty('$defs')
-
-    const result = await tool.execute(
-      'call-1',
-      {
-        query: 'memoryless',
-        resource_scope: { kind: 'paper_reader', task_id: 'other', file_name: 'other.md' },
-      } as never,
-      controller.signal,
-    )
-
-    expect(requests).toEqual([
-      {
-        path: '/operations/source.document_context',
-        body: { query: 'memoryless', resource_scope: scope },
-        signal: controller.signal,
+describe('operationParameters', () => {
+  it('removes bound fields from properties and required and keeps only reachable definitions', () => {
+    const input = {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        scope: { $ref: '#/$defs/BoundOnly' },
+        document: { $ref: '#/$defs/Document' },
       },
-    ])
-    expect(result).toEqual({ content: [{ type: 'text', text: 'bounded text' }], details: { items: 0 } })
+      required: ['query', 'scope'],
+      $defs: {
+        Document: {
+          type: 'object',
+          properties: {
+            pages: { type: 'array', items: { $ref: '#/$defs/Page' } },
+          },
+        },
+        Page: { type: 'object', properties: { text: { type: 'string' } } },
+        BoundOnly: { type: 'object', properties: { kind: { type: 'string' } } },
+        Unused: { type: 'object' },
+      },
+    }
+
+    const schema = operationParameters(input, ['scope']) as typeof input
+
+    expect(schema.properties).toEqual({
+      query: { type: 'string' },
+      document: { $ref: '#/$defs/Document' },
+    })
+    expect(schema.required).toEqual(['query'])
+    expect(Object.keys(schema.$defs).sort()).toEqual(['Document', 'Page'])
+    expect(input.properties.scope).toEqual({ $ref: '#/$defs/BoundOnly' })
   })
 
-  it('passes backend error messages through as the tool error', async () => {
-    const client = createOperationClient(async () =>
-      Response.json(
-        { status: 422, code: 'invalid_input', detail: 'Invalid input for source.page_text' },
-        { status: 422 },
-      ),
+  it('removes an empty required list and an unreferenced $defs block', () => {
+    const schema = operationParameters(
+      {
+        type: 'object',
+        properties: {
+          scope: { type: 'string' },
+          mode: { $ref: '#/$defs/Mode' },
+        },
+        required: ['scope'],
+        $defs: {
+          Mode: { type: 'string', enum: ['a', 'b'] },
+        },
+      },
+      ['scope', 'mode'],
     )
-    const toResult = vi.fn()
-    const tool = createOperationTool(client, sourcePageText, {
-      name: 'get_page_text',
-      label: 'Read page text',
-      bound: { resource_scope: scope },
-      toResult,
-    })
 
-    await expect(tool.execute('call-1', { scope: 'current' })).rejects.toMatchObject({
-      name: 'OperationError',
-      operation: 'source.page_text',
-      code: 'invalid_input',
-      status: 422,
-      message: 'Invalid input for source.page_text',
-    })
-    expect(toResult).not.toHaveBeenCalled()
+    expect(schema).not.toHaveProperty('required')
+    expect(schema).not.toHaveProperty('$defs')
+    expect(schema.properties).toEqual({})
   })
 })

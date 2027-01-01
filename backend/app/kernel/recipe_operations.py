@@ -6,7 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.kernel import operations as ops
-from app.kernel import recipes
+from app.kernel import plugin_registry, recipes
 from app.kernel.artifact_operations import WorkspaceInput, owned_workspace
 
 
@@ -51,10 +51,11 @@ class GoalList(BaseModel):
     description="Get a goal's target, sources, budget and recommended recipe, or omit name to list all goals.",
 )
 def get_goal(request: GetGoal, call: ops.OperationCall) -> GoalList:
+    hidden = plugin_registry.hidden(call.caller.user.clerk_user_id)
     if request.name is None:
-        return GoalList(goals=recipes.list_goals())
+        return GoalList(goals=[goal for goal in recipes.list_goals() if goal.plugin not in hidden])
     goal = recipes.get_goal(request.name)
-    if goal is None:
+    if goal is None or goal.plugin in hidden:
         raise ops.not_found(f"Unknown goal: {request.name}")
     return GoalList(goals=[goal])
 
@@ -78,6 +79,7 @@ class RecipeStep(BaseModel):
 class RecipeDetail(BaseModel):
     name: str
     description: str
+    params_schema: dict[str, Any] | None
     steps: list[RecipeStep]
 
 
@@ -85,15 +87,16 @@ class RecipeDetail(BaseModel):
     "recipe.get",
     input=GetRecipe,
     output=RecipeDetail,
-    description="Get the ordered steps, prompts, available tools and output formats for a recommended recipe.",
+    description="Get the parameter schema, ordered steps, prompts, tools and output formats for a recommended recipe.",
 )
 def get_recipe(request: GetRecipe, call: ops.OperationCall) -> RecipeDetail:
     recipe = recipes.get_recipe(request.name)
-    if recipe is None:
+    if recipe is None or recipe.plugin in plugin_registry.hidden(call.caller.user.clerk_user_id):
         raise ops.not_found(f"Unknown recipe: {request.name}")
     return RecipeDetail(
         name=recipe.name,
         description=recipe.description,
+        params_schema=recipe.params.model_json_schema() if recipe.params is not None else None,
         steps=[
             RecipeStep(
                 name=step.name,

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ExplanationDraft } from '../../agents/vibeStudy/format'
-import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
+import type { ExplanationDraft } from '../../../agents/vibeStudy/format.ts'
 import type { SourceFailure } from '../../hooks/useReadingSource'
 import type { ChatAgentStep } from '../../services/api'
 import type { VibeExplanation } from '../../services/api/vibeStudyApi'
-import type { AgentTurn } from './vibeAgents'
-import { explainSession } from './vibeDocuments'
-import { useAgentTurns, useObservable, useVibeRuntime } from './vibeRuntime'
+import type { AgentTurn, VibeRunContext } from './vibeAgents'
+import { explainSession } from './vibeSessions'
+import { useAgentsSynced, useAgentTurns, useObservable, useVibeRuntime } from './vibeRuntime'
 
 export interface NoteExplanationState {
   /** The stored explanation is being read. */
@@ -19,7 +18,7 @@ export interface NoteExplanationState {
   error: string | null
   /** Why the stored explanation could not be read; a retry reads it again. */
   readFailure: SourceFailure | null
-  /** Why the explanation shown is not stored, so it lasts only for this session. */
+  /** Why the server could not store the generated explanation. */
   saveError: string | null
   /** A save is on its way. */
   saving: boolean
@@ -29,7 +28,7 @@ export interface NoteExplanationState {
   stop: () => void
   /** Sends the unsaved explanation again. */
   retrySave: () => void
-  /** Clears the explanation from the panel. Resolves the Trash delete id, or null when this session held it only. */
+  /** Returns the Trash id, or null for a discarded turn. */
   deleteExplanation: () => Promise<string | null>
   /** Reads the stored explanation again, for example after restoring it from the trash. */
   reload: () => Promise<void>
@@ -37,11 +36,6 @@ export interface NoteExplanationState {
 
 const NO_STEPS: ReadonlyArray<ChatAgentStep> = []
 
-/**
- * The visual explanation of one note: the stored one is read when the note opens and shown
- * without any model call; `generate` writes a new one through the pi Agent and stores it.
- * The run belongs to the Vibe Study runtime, so it goes on while the panel is away.
- */
 export function useNoteExplanation(
   taskId: string,
   context: VibeRunContext | null,
@@ -51,18 +45,14 @@ export function useNoteExplanation(
   const session = explainSession(taskId)
   const doc = useObservable(useMemo(() => documents.explanation(taskId), [documents, taskId]))
   const turn = useAgentTurns(session)[0] as AgentTurn<'explain'> | undefined
-  const [readyFor, setReadyFor] = useState<string | null>(null)
+  const synced = useAgentsSynced()
   const contextRef = useRef(context)
   contextRef.current = context
   const seenReadAttempt = useRef(readAttempt)
 
   useEffect(() => {
-    const held = documents.explanation(taskId).getSnapshot()
-    const running = agents.open(explainSession(taskId)).getSnapshot().some((item) => !item.error)
-    // A run in flight, or a result on its way or unsaved, is newer than anything the server holds.
-    if (!(running || held.saving || held.saveError)) void documents.loadExplanation(taskId)
-    setReadyFor(taskId)
-  }, [agents, documents, taskId])
+    void documents.loadExplanation(taskId)
+  }, [documents, taskId])
 
   useEffect(() => {
     // An attempt made while a read is still on its way counts once that read has landed.
@@ -78,20 +68,25 @@ export function useNoteExplanation(
       kind: 'explain',
       context: contextRef.current,
       input: {},
-      commit: (body) => documents.saveExplanation(taskId, body),
     })
-  }, [agents, documents, taskId])
+  }, [agents, taskId])
 
   const stop = useCallback(() => agents.cancel(explainSession(taskId)), [agents, taskId])
 
   const deleteExplanation = useCallback(async () => {
-    // A failed run's message gives way to whatever the deletion reports.
-    agents.cancel(explainSession(taskId))
-    return documents.deleteExplanation(taskId)
-  }, [agents, documents, taskId])
+    const unsaved = agents.open(session).getSnapshot()[0]?.unsaved
+    agents.cancel(session)
+    return unsaved ? null : documents.deleteExplanation(taskId)
+  }, [agents, documents, session, taskId])
 
   const reload = useCallback(() => documents.loadExplanation(taskId), [documents, taskId])
-  const retrySave = useCallback(() => documents.retrySaveExplanation(taskId), [documents, taskId])
+  // Retrying replaces this snapshot on failure and removes it on success.
+  const [retrying, setRetrying] = useState<AgentTurn<'explain'>>()
+  const retrySave = useCallback(() => {
+    if (!turn?.unsaved) return
+    setRetrying(turn)
+    agents.save(session, turn.id)
+  }, [agents, session, turn])
   const readFailure = useMemo<SourceFailure | null>(
     () =>
       doc.readFailure
@@ -105,18 +100,24 @@ export function useNoteExplanation(
     [doc.readFailure, reload],
   )
 
-  const generating = !!turn && !turn.error
+  const unsaved = turn?.unsaved ?? false
+  const output = unsaved ? turn?.output : null
+  const createdAt = useMemo(() => (output ? new Date().toISOString() : ''), [output])
+  const explanation = output
+    ? { ...output, created_at: createdAt, stale: false, previous: doc.explanation }
+    : doc.explanation
+  const generating = !!turn && !turn.error && !unsaved
   return {
-    loading: !generating && (readyFor !== taskId || doc.loading),
-    explanation: doc.explanation,
+    loading: !synced || (!generating && !explanation && doc.loading),
+    explanation,
     generating,
     draft: turn?.draft ?? null,
     steps: turn?.steps ?? NO_STEPS,
-    error: turn ? turn.error : doc.error,
+    error: unsaved ? null : turn ? turn.error : doc.error,
     readFailure,
-    saveError: doc.saveError,
-    saving: doc.saving,
-    unsaved: doc.saving || doc.saveError !== null,
+    saveError: unsaved ? (turn?.error ?? null) : null,
+    saving: unsaved && retrying === turn,
+    unsaved,
     generate,
     stop,
     retrySave,

@@ -873,6 +873,13 @@ describe('allocateExtents', () => {
     expect(noteWidth(1440, extents, layout)).toBeGreaterThanOrEqual(NOTE_MIN_WIDTH)
   })
 
+  it('opens the mind map tall enough to read and keeps a height the user dragged to', () => {
+    const layout = layoutReducer(base(), { type: 'activate', panel: 'map' })
+    expect(allocateExtents(layout, 1440).top).toBe(500)
+    layout.slots.top.size = 200
+    expect(allocateExtents(layout, 1440).top).toBe(200)
+  })
+
   it('keeps default widths for the note list and Chat when they fit', () => {
     expect(allocateExtents(notesAndChat(), 1440)).toMatchObject({ left: 300, right: 360 })
   })

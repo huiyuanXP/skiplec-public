@@ -1,3 +1,4 @@
+import '../../test/pointerEvent'
 import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -5,21 +6,26 @@ import { BrowserRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNoteLocation } from '../../pages/HtmlNotes/useNoteLocation'
 import type { HtmlNoteView } from '../../pages/HtmlNotes/types'
-import { noteMapFixture, requires, suggestionsFixture } from './mapFixtures'
+import { noteMapFixture, notePoint, noteSuggestion, requires, suggestionsFixture } from './mapFixtures'
 import { jumpForNode, NoteMapPanel } from './NoteMapPanel'
 import { noteNodeId, PREREQUISITES_GROUP_ID, sectionNodeId } from './mapLayout'
 import { testChineseErrors } from '@/test/localeI18n'
 
+vi.mock('@panzoom/panzoom', () => vi.importActual('@panzoom/panzoom/dist/panzoom.es.js'))
 vi.mock('react-i18next', async () => (await import('@/test/localeI18n')).keyLabelMock)
 
-const { api, captureError } = vi.hoisted(() => ({
+const { api, captureError, notifications } = vi.hoisted(() => ({
   api: {
     getNoteMap: vi.fn(),
     listRelationSuggestions: vi.fn(),
     listPointRelations: vi.fn(),
     decideRelations: vi.fn(),
+    scanNoteSuggestions: vi.fn(),
+    getTaskStatus: vi.fn(),
+    decideKnowledgeSuggestion: vi.fn(),
   },
   captureError: vi.fn((error: unknown) => (error instanceof Error ? error.message : String(error))),
+  notifications: { notifySuccess: vi.fn(), notifyError: vi.fn(), notifyInfo: vi.fn() },
 }))
 
 vi.mock('../../services/api', async (importOriginal) => ({
@@ -27,6 +33,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
   apiService: api,
 }))
 vi.mock('../../lib/errors', () => ({ captureError }))
+vi.mock('../../components/NotificationSystem', () => ({ useTaskNotifications: () => notifications }))
 
 import { ApiError } from '../../services/api'
 
@@ -68,11 +75,53 @@ function renderHost(url = '/html-notes?note=task-2&panel=map') {
   )
 }
 
+interface PanelProps {
+  taskId?: string
+  activeNodeId?: string
+  onJump?: (jump: unknown) => void
+  onSelectNode?: (nodeId: string | undefined) => void
+  revision?: number
+}
+
+function renderPanel({ taskId = 'task-2', ...props }: PanelProps = {}) {
+  return render(
+    <BrowserRouter>
+      <NoteMapPanel
+        taskId={taskId}
+        onJump={props.onJump ?? vi.fn()}
+        onSelectNode={props.onSelectNode ?? vi.fn()}
+        activeNodeId={props.activeNodeId}
+        revision={props.revision}
+      />
+    </BrowserRouter>,
+  )
+}
+
 const params = () => Object.fromEntries(new URLSearchParams(window.location.search))
+
+/** A suggestion seen before the first heading and again under Eigenvalues. */
+const lambdaSuggestion = () =>
+  noteSuggestion({
+    id: 's-lambda',
+    term: 'Lambda',
+    definition: 'A value',
+    definition_source: 'wikipedia',
+    source_url: 'https://en.wikipedia.org/wiki/Lambda',
+    occurrences: [
+      { task_id: 'task-2', section_id: null, count: 1 },
+      { task_id: 'task-2', section_id: 'eigenvalues', count: 1 },
+    ],
+  })
 
 beforeEach(() => {
   api.listRelationSuggestions.mockResolvedValue({ suggestions: [], running_task_id: null })
   api.listPointRelations.mockResolvedValue({ point_id: 'p-matrix', relations: [] })
+  api.scanNoteSuggestions.mockReset().mockResolvedValue({ state: 'idle', job_id: null })
+  api.getTaskStatus.mockReset()
+  api.decideKnowledgeSuggestion.mockReset()
+  notifications.notifySuccess.mockReset()
+  notifications.notifyError.mockReset()
+  notifications.notifyInfo.mockReset()
 })
 
 describe('NoteMapPanel states', () => {
@@ -90,6 +139,7 @@ describe('NoteMapPanel states', () => {
 
     expect(screen.getByText('Open a note to see its map.')).toBeInTheDocument()
     expect(api.getNoteMap).not.toHaveBeenCalled()
+    expect(api.scanNoteSuggestions).not.toHaveBeenCalled()
   })
 
   it('shows the loading state, then the map', async () => {
@@ -100,7 +150,7 @@ describe('NoteMapPanel states', () => {
     expect(screen.getByText('Loading the map...')).toBeInTheDocument()
     await act(async () => resolve(noteMapFixture()))
 
-    expect(await screen.findByRole('button', { name: 'Eigenvalue' })).toBeInTheDocument()
+    expect(await screen.findByRole('treeitem', { name: 'Eigenvalue' })).toBeInTheDocument()
   })
 
   it('explains a note without a map', async () => {
@@ -124,7 +174,7 @@ describe('NoteMapPanel states', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Knowledge storage is temporarily unavailable')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
 
-    expect(await screen.findByRole('button', { name: 'Eigenvalue' })).toBeInTheDocument()
+    expect(await screen.findByRole('treeitem', { name: 'Eigenvalue' })).toBeInTheDocument()
   })
 
   it('explains an empty map', async () => {
@@ -138,15 +188,15 @@ describe('NoteMapPanel states', () => {
     api.getNoteMap.mockResolvedValue({ ...noteMapFixture(), points: [], edges: [] })
     renderHost()
 
-    expect(await screen.findByRole('button', { name: 'Spectra' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Eigenvalues' })).toBeInTheDocument()
+    expect(await screen.findByRole('treeitem', { name: 'Spectra' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalues' })).toBeInTheDocument()
     expect(
       screen.getByText('Terms you add as knowledge points show up here once they appear in the note.'),
     ).toBeInTheDocument()
     expect(screen.queryByText('No knowledge points in this note yet')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Find relations/ })).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Spectra' }))
+    await userEvent.click(screen.getByRole('treeitem', { name: 'Spectra' }))
 
     expect(params().sec).toBe('spectra')
   })
@@ -170,25 +220,25 @@ describe('NoteMapPanel navigation', () => {
   it('jumps to the section of a point in this note and Back returns to the reader position', async () => {
     renderHost()
     const user = userEvent.setup()
-    await screen.findByRole('button', { name: 'Eigenvalue' })
+    await screen.findByRole('treeitem', { name: 'Eigenvalue' })
     const entries = window.history.length
 
-    await user.click(screen.getByRole('button', { name: 'Eigenvalue' }))
+    await user.click(screen.getByRole('treeitem', { name: 'Eigenvalue' }))
 
     expect(params()).toEqual({ note: 'task-2', sec: 'eigenvalues', panel: 'map', node: 'p-eigen' })
     expect(window.history.length).toBe(entries + 1)
-    expect(screen.getByRole('button', { name: 'Eigenvalue' })).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalue' })).toHaveAttribute('aria-current', 'true')
 
     act(() => window.history.back())
     await waitFor(() => expect(params()).toEqual({ note: 'task-2', panel: 'map' }))
-    expect(screen.getByRole('button', { name: 'Eigenvalue' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalue' })).not.toHaveAttribute('aria-current')
   })
 
   it('jumps to a section node of this note', async () => {
     renderHost()
-    await screen.findByRole('button', { name: 'Spectra' })
+    await screen.findByRole('treeitem', { name: 'Spectra' })
 
-    await userEvent.click(screen.getByRole('button', { name: 'Spectra' }))
+    await userEvent.click(screen.getByRole('treeitem', { name: 'Spectra' }))
 
     expect(params()).toEqual({ note: 'task-2', sec: 'spectra', panel: 'map', node: 'sec:spectra' })
   })
@@ -196,9 +246,9 @@ describe('NoteMapPanel navigation', () => {
   it('opens the earlier note where a prerequisite was met and Back returns to this note', async () => {
     renderHost()
     const user = userEvent.setup()
-    await screen.findByRole('button', { name: 'Vector' })
+    await screen.findByRole('treeitem', { name: 'Vector' })
 
-    await user.click(screen.getByRole('button', { name: 'Vector' }))
+    await user.click(screen.getByRole('treeitem', { name: 'Vector' }))
 
     await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('task-1'))
     expect(params()).toEqual({ note: 'task-1', panel: 'map', node: 'p-vector' })
@@ -224,10 +274,10 @@ describe('NoteMapPanel navigation', () => {
 
   it('selects a point that has no place to go without adding a history entry', async () => {
     renderHost()
-    await screen.findByRole('button', { name: 'Field' })
+    await screen.findByRole('treeitem', { name: 'Field' })
     const entries = window.history.length
 
-    await userEvent.click(screen.getByRole('button', { name: 'Field' }))
+    await userEvent.click(screen.getByRole('treeitem', { name: 'Field' }))
 
     expect(params()).toEqual({ note: 'task-2', panel: 'map', node: 'p-field' })
     expect(window.history.length).toBe(entries)
@@ -236,9 +286,9 @@ describe('NoteMapPanel navigation', () => {
 
   it('activates a node with the keyboard', async () => {
     renderHost()
-    await screen.findByRole('button', { name: 'Eigenvalue' })
+    await screen.findByRole('treeitem', { name: 'Eigenvalue' })
 
-    screen.getByRole('button', { name: 'Eigenvalue' }).focus()
+    screen.getByRole('treeitem', { name: 'Eigenvalue' }).focus()
     await userEvent.keyboard('{Enter}')
 
     expect(params().node).toBe('p-eigen')
@@ -273,8 +323,252 @@ describe('NoteMapPanel navigation', () => {
   })
 })
 
+describe('NoteMapPanel suggestions', () => {
+  beforeEach(() => {
+    api.getNoteMap.mockReset()
+  })
+
+  it('puts a suggestion under its first named section and opens it from the map', async () => {
+    api.getNoteMap.mockResolvedValue({ ...noteMapFixture(), suggestions: [lambdaSuggestion()] })
+    renderHost()
+
+    const node = await screen.findByRole('treeitem', { name: 'Lambda' })
+    expect(node).toHaveAttribute('data-tone', 'suggested')
+    expect(node.querySelector('[data-mastery]')).toBeNull()
+    expect(screen.getByRole('treeitem', { name: 'Matrix' }).querySelector('[data-mastery]')).toHaveAttribute(
+      'data-mastery',
+      '100',
+    )
+    const x = (element: Element) => Number(/translate\(([-\d.]+)/.exec(element.getAttribute('transform') ?? '')?.[1])
+    expect(x(node)).toBe(x(screen.getByRole('treeitem', { name: 'Eigenvalue' })))
+    expect(screen.getByRole('list', { name: 'Legend' })).toHaveTextContent('Suggested, not added yet')
+
+    await userEvent.click(node)
+
+    expect(params()).toEqual({ note: 'task-2', sec: 'eigenvalues', panel: 'map', node: 's-lambda' })
+    expect(screen.queryByTestId('point-detail')).toBeNull()
+  })
+
+  it('draws the heading tree for suggestions alone and hides relation search', async () => {
+    api.getNoteMap.mockResolvedValue({
+      ...noteMapFixture(),
+      points: [],
+      edges: [],
+      suggestions: [lambdaSuggestion()],
+    })
+    renderHost()
+
+    expect(await screen.findByRole('treeitem', { name: 'Spectra' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Lambda' })).toHaveAttribute('data-tone', 'suggested')
+    expect(screen.getByRole('list', { name: 'Legend' })).toHaveTextContent('Suggested, not added yet')
+    expect(screen.queryByRole('button', { name: /^Find relations/ })).not.toBeInTheDocument()
+  })
+
+  it('opens the explanation on keyboard focus and accepts the suggestion', async () => {
+    const suggestion = lambdaSuggestion()
+    const accepted = notePoint({ id: 'p-lambda', term: 'Lambda', occurrences: suggestion.occurrences })
+    api.getNoteMap
+      .mockResolvedValueOnce({ ...noteMapFixture(), suggestions: [suggestion] })
+      .mockResolvedValue({ ...noteMapFixture(), points: [...noteMapFixture().points, accepted] })
+    api.decideKnowledgeSuggestion.mockResolvedValue({
+      suggestion_id: 's-lambda',
+      state: 'accepted',
+      point: null,
+    })
+    renderPanel()
+
+    const node = await screen.findByRole('treeitem', { name: 'Lambda' })
+    act(() => node.focus())
+    const card = await screen.findByRole('dialog', { name: 'Lambda' })
+    expect(card).toHaveTextContent('A value')
+    const source = within(card).getByRole('link', { name: 'Wikipedia · CC BY-SA 4.0' })
+    expect(source).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Lambda')
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Add to knowledge points' }))
+
+    await waitFor(() => expect(api.decideKnowledgeSuggestion).toHaveBeenCalledWith('s-lambda', 'accept'))
+    await waitFor(() => expect(api.getNoteMap).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.getByRole('treeitem', { name: 'Lambda' })).toHaveAttribute('data-tone', 'new'),
+    )
+  })
+
+  it('ignores a suggestion and restores it from the notification undo', async () => {
+    const suggestion = lambdaSuggestion()
+    const withSuggestion = { ...noteMapFixture(), suggestions: [suggestion] }
+    api.getNoteMap
+      .mockResolvedValueOnce(withSuggestion)
+      .mockResolvedValueOnce(noteMapFixture())
+      .mockResolvedValue(withSuggestion)
+    api.decideKnowledgeSuggestion.mockResolvedValue({
+      suggestion_id: 's-lambda',
+      state: 'ignored',
+      point: null,
+    })
+    renderPanel()
+
+    const node = await screen.findByRole('treeitem', { name: 'Lambda' })
+    act(() => node.focus())
+    const card = await screen.findByRole('dialog', { name: 'Lambda' })
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Ignore' }))
+
+    await waitFor(() => expect(api.decideKnowledgeSuggestion).toHaveBeenCalledWith('s-lambda', 'ignore'))
+    await waitFor(() => expect(api.getNoteMap).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('treeitem', { name: 'Lambda' })).toBeNull())
+
+    const [title, term, autoClose, undo] = notifications.notifySuccess.mock.calls[0]
+    expect([title, term, autoClose, undo.label]).toEqual(['Ignored', 'Lambda', true, 'Undo'])
+    await act(async () => {
+      await undo.onClick()
+    })
+    expect(api.decideKnowledgeSuggestion).toHaveBeenLastCalledWith('s-lambda', 'restore')
+    await waitFor(() => expect(api.getNoteMap).toHaveBeenCalledTimes(3))
+    expect(await screen.findByRole('treeitem', { name: 'Lambda' })).toBeInTheDocument()
+  })
+
+  it('shows only the term for a point without a definition', async () => {
+    api.getNoteMap.mockResolvedValue(noteMapFixture())
+    renderPanel()
+
+    const node = await screen.findByRole('treeitem', { name: 'Eigenvalue' })
+    act(() => node.focus())
+    const card = await screen.findByRole('dialog', { name: 'Eigenvalue' })
+
+    expect(card.textContent).toBe('Eigenvalue')
+    expect(card).not.toHaveTextContent('No definition yet')
+  })
+})
+
+describe('NoteMapPanel scan', () => {
+  beforeEach(() => {
+    api.getNoteMap.mockReset()
+  })
+
+  it('keeps the heading tree while a scan runs and shows suggestions when it finishes', async () => {
+    vi.useFakeTimers()
+    try {
+      const map = noteMapFixture()
+      const suggestion = lambdaSuggestion()
+      api.getNoteMap.mockResolvedValueOnce(map).mockResolvedValue({ ...map, suggestions: [suggestion] })
+      api.scanNoteSuggestions
+        .mockResolvedValueOnce({ state: 'running', job_id: 'job-1' })
+        .mockResolvedValue({ state: 'idle', job_id: null })
+      api.getTaskStatus.mockResolvedValueOnce({ status: 'completed', progress: 100 })
+      renderPanel()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.getByRole('treeitem', { name: 'Spectra' })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent('Finding the knowledge points of this note...')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+
+      expect(screen.getByRole('treeitem', { name: 'Lambda' })).toBeInTheDocument()
+      expect(api.getNoteMap).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('status')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows why suggestions failed and retries the scan', async () => {
+    const reason = 'Term extraction failed for some passages'
+    api.getNoteMap.mockResolvedValue(noteMapFixture())
+    api.scanNoteSuggestions
+      .mockResolvedValueOnce({ state: 'idle', job_id: null, error: reason })
+      .mockResolvedValueOnce({ state: 'running', job_id: 'job-1' })
+    renderPanel()
+
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getByRole('status')).toHaveTextContent(`Knowledge points could not be generated: ${reason}`)
+
+    await userEvent.click(retry)
+
+    await waitFor(() =>
+      expect(api.scanNoteSuggestions).toHaveBeenLastCalledWith('task-2', { changed: true }, expect.any(AbortSignal)),
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Finding the knowledge points of this note...')
+  })
+
+  it.each([
+    ['a failed status check keeps the note switched off', false, { changed: true }],
+    ['a failed Generate switches it on again', true, { changed: true, enable: true }],
+  ])('repeats the failed request on Retry: %s', async (_, generate, options) => {
+    api.getNoteMap.mockResolvedValue({ ...noteMapFixture(), suggestions_enabled: false })
+    if (generate) api.scanNoteSuggestions.mockResolvedValueOnce({ state: 'off', job_id: null })
+    api.scanNoteSuggestions
+      .mockRejectedValueOnce(new ApiError('Storage is unavailable', 500, 'Error'))
+      .mockResolvedValue({ state: 'off', job_id: null })
+    renderPanel()
+    if (generate) await userEvent.click(await screen.findByRole('button', { name: 'Generate knowledge points' }))
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+
+    await waitFor(() =>
+      expect(api.scanNoteSuggestions).toHaveBeenLastCalledWith('task-2', options, expect.any(AbortSignal)),
+    )
+    expect(await screen.findByRole('button', { name: 'Generate knowledge points' })).toBeInTheDocument()
+  })
+
+  it('offers to generate knowledge points when the note has them off', async () => {
+    api.getNoteMap.mockResolvedValue({ ...noteMapFixture(), suggestions_enabled: false })
+    api.scanNoteSuggestions
+      .mockResolvedValueOnce({ state: 'off', job_id: null })
+      .mockResolvedValue({ state: 'running', job_id: 'job-1' })
+    renderPanel()
+
+    const generate = await screen.findByRole('button', { name: 'Generate knowledge points' })
+    expect(generate).toHaveAttribute(
+      'aria-description',
+      'Uses the model for knowledge suggestions in Settings → Models.',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Knowledge points are not generated automatically for this note.',
+    )
+
+    await userEvent.click(generate)
+
+    await waitFor(() =>
+      expect(api.scanNoteSuggestions).toHaveBeenLastCalledWith(
+        'task-2',
+        { changed: true, enable: true },
+        expect.any(AbortSignal),
+      ),
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Finding the knowledge points of this note...')
+  })
+
+  it('shows no status row or generate button while suggestions are on and idle', async () => {
+    api.getNoteMap.mockResolvedValue(noteMapFixture())
+    renderPanel()
+
+    await screen.findByRole('treeitem', { name: 'Spectra' })
+    await waitFor(() => expect(api.scanNoteSuggestions).toHaveBeenCalledTimes(1))
+    await act(async () => undefined)
+
+    expect(screen.queryByRole('button', { name: 'Generate knowledge points' })).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('does not ask for suggestions when the note has no map', async () => {
+    api.getNoteMap.mockRejectedValue(new ApiError('Note not found', 404, 'Not Found'))
+    renderHost()
+
+    expect(await screen.findByText('This note has no map. Only Markdown notes have one.')).toBeInTheDocument()
+  })
+})
+
 describe('NoteMapPanel relations', () => {
-  beforeEach(() => api.getNoteMap.mockReset())
+  beforeEach(() => {
+    api.getNoteMap.mockReset()
+  })
 
   it('names every relation and lists only the drawn kinds in the legend', async () => {
     const map = noteMapFixture()
@@ -339,7 +633,9 @@ describe('NoteMapPanel background refresh', () => {
     })
   }
 
-  beforeEach(() => api.getNoteMap.mockReset())
+  beforeEach(() => {
+    api.getNoteMap.mockReset()
+  })
   afterEach(() => vi.useRealTimers())
 
   it('keeps the map and the search dialog when the re-read after an accepted suggestion fails', async () => {
@@ -365,7 +661,7 @@ describe('NoteMapPanel background refresh', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(stale)
     expect(alert).toHaveTextContent('Failed to fetch')
-    expect(screen.getByRole('button', { name: 'Eigenvalue' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalue' })).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Find relations' })).toBe(dialog)
     expect(within(dialog).getAllByRole('button', { name: /^Accept: / })).toHaveLength(1)
 
@@ -374,7 +670,7 @@ describe('NoteMapPanel background refresh', () => {
     api.getNoteMap.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     await user.click(within(alert).getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Eigenvalue' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalue' })).toBeInTheDocument()
     await act(async () => answer(updated()))
 
     expect(screen.getByRole('img', { name: added })).toBeInTheDocument()
@@ -388,7 +684,7 @@ describe('NoteMapPanel background refresh', () => {
     await act(async () => undefined)
     await save(view, 2)
     expect(screen.getByRole('alert')).toHaveTextContent(expected)
-    expect(screen.getByRole('button', { name: 'Eigenvalue' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalue' })).toBeInTheDocument()
   })
 
   it('keeps the map when the re-read after a save fails, until the server says there is none', async () => {
@@ -400,7 +696,7 @@ describe('NoteMapPanel background refresh', () => {
     api.getNoteMap.mockRejectedValueOnce(new Error('Failed to fetch'))
     await save(view, 2)
     expect(screen.getByRole('alert')).toHaveTextContent(stale)
-    expect(screen.getByRole('button', { name: 'Eigenvalue' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Eigenvalue' })).toBeInTheDocument()
 
     api.getNoteMap.mockRejectedValueOnce(new ApiError('Note not found', 404, 'Not Found'))
     await save(view, 3)
@@ -441,5 +737,25 @@ describe('jumpForNode', () => {
     expect(jumpForNode(map, 'p-field')).toBeNull()
     expect(jumpForNode(map, PREREQUISITES_GROUP_ID)).toBeNull()
     expect(jumpForNode(map, 'unknown')).toBeNull()
+  })
+
+  it('sends a suggestion to its first named section', () => {
+    const withSuggestion = { ...map, suggestions: [lambdaSuggestion()] }
+    expect(jumpForNode(withSuggestion, 's-lambda')).toEqual({
+      note: 'task-2',
+      sec: 'eigenvalues',
+      node: 's-lambda',
+    })
+    const rootOnly = {
+      ...map,
+      suggestions: [
+        noteSuggestion({
+          id: 's-root',
+          term: 'Root suggestion',
+          occurrences: [{ task_id: 'task-2', section_id: null, count: 1 }],
+        }),
+      ],
+    }
+    expect(jumpForNode(rootOnly, 's-root')).toEqual({ note: 'task-2', sec: undefined, node: 's-root' })
   })
 })

@@ -104,6 +104,11 @@ each image, including worker and processor variants.
 
 ### Python libraries and native code
 
+- [semantic-version 2.10.0](https://pypi.org/project/semantic-version/2.10.0/)
+  uses BSD-2-Clause for plugin version checks. Keep
+  `semantic_version-2.10.0.dist-info/LICENSE`.
+  [jsonschema 4.26.0](https://pypi.org/project/jsonschema/4.26.0/) uses MIT
+  for schema validation. Keep `jsonschema-4.26.0.dist-info/licenses/COPYING`.
 - MPL-2.0 covers [certifi 2026.11.20](https://pypi.org/project/certifi/2026.11.20/#files)
   and parts of [orjson 3.13.0](https://pypi.org/project/orjson/3.13.0/#files),
   [meteorjson 3.13.0](https://pypi.org/project/meteorjson/3.13.0/#files) and

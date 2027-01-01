@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { useRegisterWorkspaceExit } from '@/contexts/WorkspaceExitContext'
@@ -77,6 +77,7 @@ import { ShareNoteDialog } from './ShareNoteDialog'
 import { NoteHistoryDialog } from './NoteHistoryDialog'
 import { ReconnectSharedMediaDialog } from './ReconnectSharedMediaDialog'
 import { subscribeNoteBodyChanged } from '../../components/AgentProposals/proposalEvents'
+import { useNoteSuggestions } from '../../hooks/useNoteSuggestions'
 import { useOnboarding } from '../../hooks/useOnboarding'
 import { urlPanelAfter, urlPanelOf } from './workbenchUrlPanel'
 import { refuseStrayFileDrop } from '../../lib/fileDrop'
@@ -119,6 +120,15 @@ function urlOpenedPanel(
   if (!isPanelVisible(shown, panel, meta)) return true
   const savedVisible = visiblePanels(saved, slotOf(saved, panel, meta))
   return savedVisible.length === 1 && savedVisible[0] === panel
+}
+
+type NoteEnrichmentProps = Pick<ComponentProps<typeof EnrichNoteDialog>, 'onClose' | 'onConfirm'> & {
+  taskId: string
+}
+
+function NoteEnrichment({ taskId, ...props }: NoteEnrichmentProps) {
+  const { status } = useNoteSuggestions(taskId, undefined, () => undefined)
+  return <EnrichNoteDialog {...props} isOpen suggestPoints={status !== 'off'} />
 }
 
 interface HtmlNotesProps {
@@ -2123,11 +2133,14 @@ export function HtmlNotes({ renderSlot, useWorkbenchPanels = useEmptyPanelCatalo
         onCancel={handleDeleteNoteCancel}
       />
 
-      <EnrichNoteDialog
-        isOpen={isEnrichDialogOpen}
-        onClose={() => setIsEnrichDialogOpen(false)}
-        onConfirm={handleEnrichSelectedNote}
-      />
+      {isEnrichDialogOpen && selectedNote?.taskId && (
+        <NoteEnrichment
+          key={selectedNote.taskId}
+          taskId={selectedNote.taskId}
+          onClose={() => setIsEnrichDialogOpen(false)}
+          onConfirm={handleEnrichSelectedNote}
+        />
+      )}
     </div>
   )
   return workspace

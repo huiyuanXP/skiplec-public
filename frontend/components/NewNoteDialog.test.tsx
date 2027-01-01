@@ -433,12 +433,12 @@ describe('NewNoteDialog', () => {
     ])
   })
 
-  function ReopenableDialog() {
+  function ReopenableDialog({ onSubmit = mockOnSubmit }: { onSubmit?: typeof mockOnSubmit } = {}) {
     const [open, setOpen] = useState(false)
     return (
       <>
         <button onClick={() => setOpen(true)}>New note</button>
-        <NewNoteDialog isOpen={open} onClose={() => setOpen(false)} onSubmit={mockOnSubmit} />
+        <NewNoteDialog isOpen={open} onClose={() => setOpen(false)} onSubmit={onSubmit} />
       </>
     )
   }
@@ -1460,6 +1460,63 @@ describe('NewNoteDialog', () => {
     )
     expect(line).not.toHaveTextContent('Billed by API usage')
     expect(line).not.toHaveTextContent('Uses login quota')
+  })
+
+  it('explains the chapter-only mind map when automatic knowledge points are unchecked and restores the choice on reopen', async () => {
+    const user = userEvent.setup()
+    render(<ReopenableDialog />)
+    await user.click(screen.getByRole('button', { name: 'New note' }))
+    const explain = () => screen.getByRole('checkbox', { name: 'Explain knowledge points automatically' })
+    const hint = 'The mind map then shows only chapters and the points you add. You can generate knowledge points there later.'
+    expect(explain()).toBeChecked()
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    expect(screen.getByTestId('knowledge-suggestion-note')).toBeInTheDocument()
+
+    await user.click(explain())
+    expect(explain()).not.toBeChecked()
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    expect(screen.queryByTestId('knowledge-suggestion-note')).not.toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'New note' }))
+    expect(explain()).toBeChecked()
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    expect(screen.getByTestId('knowledge-suggestion-note')).toBeInTheDocument()
+  })
+
+  it('submits no explainPoints while checked and keeps false on a retry after unchecking', async () => {
+    const onSubmit = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Storage full'))
+      .mockResolvedValueOnce(undefined)
+    const user = userEvent.setup()
+    render(<ReopenableDialog onSubmit={onSubmit} />)
+    async function openAndPrepare(): Promise<HTMLElement> {
+      await user.click(screen.getByRole('button', { name: 'New note' }))
+      await user.upload(
+        screen.getByLabelText('Upload slides (PDF)'),
+        new File(['slides'], 'deck.pdf', { type: 'application/pdf' }),
+      )
+      const terms = screen.queryByRole('checkbox', { name: 'terms_agree_local' })
+      if (terms) await user.click(terms)
+      const generate = screen.getByRole('button', { name: 'Generate Note' })
+      await waitFor(() => expect(generate).toBeEnabled())
+      return generate
+    }
+
+    await user.click(await openAndPrepare())
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('explainPoints')
+
+    const generate = await openAndPrepare()
+    await user.click(screen.getByRole('checkbox', { name: 'Explain knowledge points automatically' }))
+    await user.click(generate)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Storage full')
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({ explainPoints: false })
+    await user.click(generate)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(3))
+    expect(onSubmit.mock.calls[2][0]).toMatchObject({ explainPoints: false })
   })
 
   it('submits the selected source when two endpoints offer the same note model name', async () => {

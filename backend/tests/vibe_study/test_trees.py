@@ -1,15 +1,19 @@
-"""HTTP contract of note and knowledge-point study trees on real storage."""
+"""Study trees of notes and knowledge points on real storage."""
 
 from __future__ import annotations
 
 import pytest
 from botocore.exceptions import ClientError
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.kernel.artifacts import FileArtifactError
 from app.main import app
 from app.shared.s3_service import S3Service
 from app.vibe_study.artifacts import VibeArtifacts
+from app.vibe_study.branches import open_tree
+from app.vibe_study.schemas import BranchInput, CardAnswer, FollowInput
+from tests.vibe_study.conftest import put_tree
 
 PREFIX = "/api/vibe-study/points"
 NOTE_URL = "/api/vibe-study/notes/lecture/tree"
@@ -30,10 +34,6 @@ def node(node_id: str, parent: str | None, anchor: str, **extra):
     return body
 
 
-def tree(*nodes, base_version: int = 0):
-    return {"base_version": base_version, "nodes": list(nodes)}
-
-
 def follow_up(turn_id: str = "turn01", **extra):
     return {
         "id": turn_id,
@@ -46,6 +46,60 @@ def follow_up(turn_id: str = "turn01", **extra):
     }
 
 
+def card_reply(node_id: str = "aaaaaa", **overrides) -> CardAnswer:
+    fields = {
+        "id": node_id,
+        "answer": "About TLB.",
+        "diagram": None,
+        "model": "qwen3.8:27b",
+        "created_at": "2026-12-10T09:00:00+00:00",
+    }
+    fields.update(overrides)
+    return CardAnswer(**fields)
+
+
+def turn_reply(turn_id: str = "turn01", **overrides) -> CardAnswer:
+    fields = {key: value for key, value in follow_up(turn_id).items() if key != "question"}
+    fields.update(overrides)
+    return CardAnswer(**fields)
+
+
+def branch(
+    reply_id: str,
+    *,
+    text: str = "TLB",
+    parent_id: str | None = None,
+    source: str | None = None,
+    start: int | None = None,
+    turn_id: str | None = None,
+    question: str | None = None,
+    point_id: str | None = None,
+) -> BranchInput:
+    anchor: dict = {"text": text}
+    for key, value in (("source", source), ("start", start), ("turn_id", turn_id)):
+        if value is not None:
+            anchor[key] = value
+    return BranchInput(
+        kind="branch", point_id=point_id, reply_id=reply_id, parent_id=parent_id, anchor=anchor, question=question
+    )
+
+
+def follow(reply_id: str, card_id: str, *, question: str = "When is there a miss?", point_id: str | None = None) -> FollowInput:
+    return FollowInput(kind="follow", point_id=point_id, reply_id=reply_id, card_id=card_id, question=question)
+
+
+def open_owner(learner, owner: str):
+    folder, key = owner.split("/", 1)
+    scope = "note" if folder == "notes" else "point"
+    return open_tree(learner.username, learner.clerk_user_id, scope, key)
+
+
+def append(learner, owner: str, request, reply: CardAnswer) -> int:
+    with open_owner(learner, owner) as tree:
+        tree.add_reply(request, reply)
+        return tree.version
+
+
 @pytest.fixture
 def point_id(teacher) -> str:
     return teacher.point("TLB")
@@ -55,58 +109,72 @@ def test_each_selection_starts_a_new_card_on_the_note_and_follow_ups_stay_on_the
     learner.put_note("lecture", "🚀TLB and x")
     client = learner.client()
     assert client.get(NOTE_URL).json() == {"task_id": "lecture", "version": 0, "nodes": []}
-    first = node("aaaaaa", None, "TLB", anchor_start=2, anchor_source="note", question="How?", follow_ups=[follow_up()])
-    child = node("bbbbbb", "aaaaaa", "mapping", anchor_start=9, anchor_turn_id="turn01")
-    other = node("cccccc", None, "x", anchor_start=10)
-    roots = [
-        node(f"root0{i}", None, "theory", anchor_source=source)
-        for i, source in enumerate(("explanation", "diagram", "question"))
-    ]
-    saved = client.put(NOTE_URL, json=tree(first, child, other, *roots))
-    assert saved.status_code == 200, saved.text
+    append(learner, "notes/lecture", branch("aaaaaa", text="TLB", start=2, source="note", question="How?"), card_reply())
+    append(learner, "notes/lecture", follow("turn01", "aaaaaa"), turn_reply())
+    append(
+        learner,
+        "notes/lecture",
+        branch("bbbbbb", parent_id="aaaaaa", text="mapping", start=9, turn_id="turn01"),
+        card_reply("bbbbbb", answer="About mapping."),
+    )
+    append(learner, "notes/lecture", branch("cccccc", text="x", start=10), card_reply("cccccc", answer="About x."))
+    for index, source in enumerate(("explanation", "diagram", "question"), start=1):
+        append(
+            learner,
+            "notes/lecture",
+            branch(f"root0{index}", text="theory", source=source),
+            card_reply(f"root0{index}", answer="About theory."),
+        )
 
     opened = learner.client().get(NOTE_URL).json()
-    assert opened == saved.json()
-    assert opened["version"] == 1
-    root, branch, second, *extra = opened["nodes"]
+    assert learner.client().get(NOTE_URL).json() == opened
+    assert opened["version"] == 7
+    root, branch_node, second, *extra = opened["nodes"]
     assert root["anchor_start"] == 2 and root["anchor_source"] == "note"
     assert root["question"] == "How?" and root["follow_ups"] == [follow_up()]
-    assert branch["parent_id"] == root["id"] and branch["anchor_turn_id"] == "turn01"
+    assert branch_node["parent_id"] == root["id"] and branch_node["anchor_turn_id"] == "turn01"
     assert second["anchor_text"] == "x" and second["parent_id"] is None
     assert [entry["anchor_source"] for entry in extra] == ["explanation", "diagram", "question"]
 
 
 def test_truncated_replies_round_trip_and_old_cards_default_to_complete(learner, point_id):
     learner.put_note("lecture", "Read me")
+    put_tree(learner, f"points/{point_id}", [node("old001", None, "TLB")])
     client = learner.client()
-    VibeArtifacts(learner.username).write_tree(point_id, {"version": 1, "nodes": [node("old001", None, "TLB")]})
     old = client.get(f"{PREFIX}/{point_id}/tree").json()["nodes"][0]
     assert "output_truncated" not in old
-    truncated = node("aaaaaa", None, "Read", output_truncated=True)
-    saved = client.put(NOTE_URL, json=tree(truncated))
-    assert saved.status_code == 200, saved.text
-    assert saved.json()["nodes"][0]["output_truncated"] is True
-    reached = client.put(
-        f"{PREFIX}/{point_id}/tree",
-        json=tree(node("old001", None, "TLB", output_truncated=True), base_version=1),
+    append(
+        learner,
+        "notes/lecture",
+        branch("aaaaaa", text="Read"),
+        card_reply("aaaaaa", answer="About Read.", output_truncated=True),
     )
-    assert reached.status_code == 200, reached.text
-    assert reached.json()["nodes"][0]["output_truncated"] is True
+    assert client.get(NOTE_URL).json()["nodes"][0]["output_truncated"] is True
+    append(
+        learner,
+        f"points/{point_id}",
+        branch("new001", text="Absent"),
+        card_reply("new001", answer="About Absent.", output_truncated=True),
+    )
+    reached = client.get(f"{PREFIX}/{point_id}/tree").json()
+    assert reached["nodes"][1]["output_truncated"] is True
 
 
 def test_existing_point_cards_accept_follow_ups_and_child_anchors(learner, point_id):
-    root = node("aaaaaa", None, "TLB")
-    VibeArtifacts(learner.username).write_tree(point_id, {"version": 5, "nodes": [root]})
+    VibeArtifacts(learner.username).write_tree(point_id, {"version": 5, "nodes": [node("aaaaaa", None, "TLB")]})
     client = learner.client()
     path = f"{PREFIX}/{point_id}/tree"
     original = client.get(path).json()
     assert original["nodes"][0]["follow_ups"] == []
-    original["nodes"][0]["follow_ups"] = [follow_up()]
-    child = node("bbbbbb", "aaaaaa", "absent", anchor_turn_id="turn01")
-    saved = client.put(path, json=tree(*original["nodes"], child, base_version=5))
-    assert saved.status_code == 200, saved.text
+    append(learner, f"points/{point_id}", follow("turn01", "aaaaaa", point_id=point_id), turn_reply())
+    append(
+        learner,
+        f"points/{point_id}",
+        branch("bbbbbb", parent_id="aaaaaa", text="absent", turn_id="turn01", point_id=point_id),
+        card_reply("bbbbbb", answer="About absent."),
+    )
     reopened = client.get(path).json()
-    assert reopened["version"] == 6
+    assert reopened["version"] == 7
     assert reopened["nodes"][0]["follow_ups"] == [follow_up()]
     assert reopened["nodes"][1]["anchor_turn_id"] == "turn01"
 
@@ -115,66 +183,177 @@ def test_note_cards_are_scoped_to_their_owner_even_for_matching_task_ids(learner
     learner.put_note("lecture", "My file")
     client = learner.client()
     outsider = other_learner.client()
-    body = tree(node("aaaaaa", None, "My"))
-    assert client.put(NOTE_URL, json=body).status_code == 200
-    for actor, status in ((TestClient(app), 401), (outsider, 404)):
-        assert actor.get(NOTE_URL).status_code == status
-        assert actor.put(NOTE_URL, json=body).status_code == status
+    append(learner, "notes/lecture", branch("aaaaaa", text="My"), card_reply("aaaaaa", answer="About My."))
+    assert TestClient(app).get(NOTE_URL).status_code == 401
+    assert outsider.get(NOTE_URL).status_code == 404
+    with pytest.raises(HTTPException) as denied:
+        append(other_learner, "notes/lecture", branch("aaaaaa", text="My"), card_reply("aaaaaa"))
+    assert denied.value.status_code == 404
     other_learner.put_note("lecture", "Another file")
     assert outsider.get(NOTE_URL).json()["nodes"] == []
-    assert outsider.put(NOTE_URL, json=tree()).status_code == 200
+    append(other_learner, "notes/lecture", branch("aaaaaa", text="Theirs"), card_reply("aaaaaa", answer="About Theirs."))
     assert client.get(NOTE_URL).json()["nodes"][0]["anchor_text"] == "My"
     for invalid in ("missing", "..%2Fother", "bad%5Cname", "%20"):
         path = f"/api/vibe-study/notes/{invalid}/tree"
         assert client.get(path).status_code == 404
-        assert client.put(path, json=body).status_code == 404
+        with pytest.raises(HTTPException) as missing:
+            append(learner, f"notes/{invalid}", branch("bbbbbb", text="x"), card_reply("bbbbbb"))
+        assert missing.value.status_code == 404
 
 
-def test_a_stale_update_or_failed_write_never_loses_saved_note_branches(learner, monkeypatch):
+def test_a_failed_write_never_loses_saved_note_branches(learner, monkeypatch):
     learner.put_note("lecture", "Read me")
     client = learner.client()
-    stored = client.put(NOTE_URL, json=tree(node("aaaaaa", None, "Read")))
-    assert stored.status_code == 200, stored.text
-    assert client.put(NOTE_URL, json=tree()).status_code == 409
+    append(learner, "notes/lecture", branch("aaaaaa", text="Read", source="note"), card_reply("aaaaaa", answer="About Read."))
+    stored = client.get(NOTE_URL).json()
+    assert stored["version"] == 1
+    with open_owner(learner, "notes/lecture") as tree:
+        with pytest.raises(HTTPException) as stale:
+            tree.trash("aaaaaa", 0)
+    assert stale.value.status_code == 409
 
     def fail(*args, **kwargs):
         raise FileArtifactError("Store unavailable")
 
     monkeypatch.setattr(VibeArtifacts, "_write", fail)
-    updated = node("aaaaaa", None, "Read", follow_ups=[follow_up()])
-    assert client.put(NOTE_URL, json=tree(updated, base_version=1)).status_code == 503
-    assert client.get(NOTE_URL).json() == stored.json()
+    with pytest.raises(HTTPException) as failed:
+        append(learner, "notes/lecture", follow("turn01", "aaaaaa"), turn_reply())
+    assert failed.value.status_code == 503
+    assert client.get(NOTE_URL).json() == stored
 
 
-def test_an_invalid_follow_up_is_not_persisted(learner):
+def test_add_reply_is_idempotent_for_a_card_and_follow_up(learner):
+    learner.put_note("lecture", "Read me")
+    assert append(learner, "notes/lecture", branch("aaaaaa", text="Read"), card_reply("aaaaaa", answer="First.")) == 1
+    assert append(learner, "notes/lecture", branch("aaaaaa", text="Other"), card_reply("aaaaaa", answer="Second.")) == 1
+    assert append(learner, "notes/lecture", follow("turn01", "aaaaaa"), turn_reply(answer="First turn.")) == 2
+    assert append(learner, "notes/lecture", follow("turn01", "aaaaaa"), turn_reply(answer="Second turn.")) == 2
+
+    opened = learner.client().get(NOTE_URL).json()
+    assert opened["version"] == 2
+    assert opened["nodes"][0]["answer"] == "First."
+    assert opened["nodes"][0]["follow_ups"][0]["answer"] == "First turn."
+
+
+def test_add_reply_keeps_trashed_cards_and_refuses_a_hidden_parent(learner):
     learner.put_note("lecture", "Read me")
     client = learner.client()
-    body = tree(node("aaaaaa", None, "Read", follow_ups=[follow_up("bad/id")]))
-    assert client.put(NOTE_URL, json=body).status_code == 422
-    assert client.get(NOTE_URL).json()["version"] == 0
+    append(learner, "notes/lecture", branch("aaaaaa", text="Read"), card_reply("aaaaaa"))
+    append(learner, "notes/lecture", branch("bbbbbb", parent_id="aaaaaa", text="mapping"), card_reply("bbbbbb"))
+    assert client.delete(f"{NOTE_URL}/bbbbbb?base_version=2").status_code == 200
+
+    with pytest.raises(HTTPException) as hidden:
+        append(learner, "notes/lecture", branch("cccccc", parent_id="bbbbbb", text="deep"), card_reply("cccccc"))
+    assert hidden.value.status_code == 409
+    assert append(learner, "notes/lecture", branch("cccccc", text="another root"), card_reply("cccccc")) == 4
+    assert append(learner, "notes/lecture", branch("bbbbbb", text="again"), card_reply("bbbbbb", answer="Again.")) == 4
+
+    stored = VibeArtifacts(learner.username).read_tree("lecture", scope="note")
+    assert [item["id"] for item in stored["nodes"]] == ["aaaaaa", "bbbbbb", "cccccc"]
+    opened = client.get(NOTE_URL).json()
+    assert opened["hidden_count"] == 1
+    assert [item["id"] for item in opened["nodes"]] == ["aaaaaa", "cccccc"]
+
+
+def test_a_full_tree_still_accepts_a_follow_up(learner):
+    learner.put_note("lecture", "Read me")
+    cards = [node("n00000", None, "TLB")] + [
+        node(f"n{index:05d}", "n00000", f"term {index}") for index in range(1, 200)
+    ]
+    put_tree(learner, "notes/lecture", cards)
+
+    with pytest.raises(HTTPException) as full:
+        append(learner, "notes/lecture", branch("extra1", text="more"), card_reply("extra1"))
+    assert full.value.status_code == 409
+    assert append(learner, "notes/lecture", follow("turn01", "n00000"), turn_reply()) == 2
+    opened = learner.client().get(NOTE_URL).json()
+    assert len(opened["nodes"]) == 200
+    assert opened["nodes"][0]["follow_ups"] == [follow_up()]
+
+
+def test_a_branch_at_the_ninth_level_is_rejected(learner):
+    learner.put_note("lecture", "Read me")
+    parent = None
+    for depth in range(1, 9):
+        node_id = f"lvl{depth:03d}"
+        version = append(
+            learner,
+            "notes/lecture",
+            branch(node_id, parent_id=parent, text=f"level {depth}"),
+            card_reply(node_id, answer=f"At {depth}."),
+        )
+        parent = node_id
+    assert version == 8
+
+    with pytest.raises(HTTPException) as too_deep:
+        append(
+            learner,
+            "notes/lecture",
+            branch("lvl009", parent_id="lvl008", text="level 9"),
+            card_reply("lvl009"),
+        )
+    assert too_deep.value.status_code == 409
+    assert learner.client().get(NOTE_URL).json()["version"] == 8
+
+
+def test_the_21st_follow_up_is_rejected(learner):
+    learner.put_note("lecture", "Read me")
+    turns = [follow_up(f"turn{index:03d}") for index in range(1, 21)]
+    put_tree(learner, "notes/lecture", [node("aaaaaa", None, "Read", follow_ups=turns)])
+
+    with pytest.raises(HTTPException) as full:
+        append(learner, "notes/lecture", follow("turn021", "aaaaaa"), turn_reply("turn021"))
+    assert full.value.status_code == 409
+    opened = learner.client().get(NOTE_URL).json()
+    assert opened["version"] == 1
+    assert len(opened["nodes"][0]["follow_ups"]) == 20
+
+
+def test_thread_for_a_middle_follow_up_excludes_later_turns(learner):
+    learner.put_note("lecture", "Read me")
+    turns = [
+        follow_up(f"turn{index:03d}", question=f"Question {index}", answer=f"Answer {index}")
+        for index in range(1, 4)
+    ]
+    put_tree(
+        learner,
+        "notes/lecture",
+        [node("aaaaaa", None, "TLB", answer="Root answer.", question="Root question?", follow_ups=turns)],
+    )
+
+    with open_owner(learner, "notes/lecture") as tree:
+        thread = tree.thread_for(branch("bbbbbb", parent_id="aaaaaa", text="middle", turn_id="turn002"))
+
+    assert thread == [
+        {"anchor": "Root question?", "answer": "Root answer."},
+        {"anchor": "Question 1", "answer": "Answer 1"},
+        {"anchor": "Question 2", "answer": "Answer 2"},
+    ]
 
 
 def test_deleting_a_point_root_requires_explicit_restore_or_permanent_removal(learner, other_learner, point_id):
     client = learner.client()
     outsider = other_learner.client()
     path = f"{PREFIX}/{point_id}/tree"
-    root = node("aaaaaa", None, "TLB", follow_ups=[follow_up()])
-    assert client.put(path, json=tree(root)).status_code == 200
-    assert outsider.delete(f"{path}/aaaaaa?base_version=1").status_code == 404
+    append(learner, f"points/{point_id}", branch("aaaaaa", text="TLB", point_id=point_id), card_reply("aaaaaa"))
+    append(learner, f"points/{point_id}", follow("turn01", "aaaaaa", point_id=point_id), turn_reply())
+    assert outsider.delete(f"{path}/aaaaaa?base_version=2").status_code == 404
     assert client.delete(f"{path}/aaaaaa?base_version=0").status_code == 409
     assert client.delete(f"{path}/aaaaaa").status_code == 422
-    deleted = client.delete(f"{path}/aaaaaa?base_version=1")
+    deleted = client.delete(f"{path}/aaaaaa?base_version=2")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["nodes"] == [] and deleted.json()["root_trashed"] is True
-    assert client.delete(f"{path}/aaaaaa?base_version=2").status_code == 404
+    assert client.delete(f"{path}/aaaaaa?base_version=3").status_code == 404
     assert client.get(path).json() == {
-        "version": 2,
+        "version": 3,
         "nodes": [],
         "point_id": point_id,
         "root_trashed": True,
         "hidden_count": 1,
     }
-    assert client.put(path, json=tree(node("newroot", None, "again"), base_version=2)).status_code == 409
+    with pytest.raises(HTTPException) as trashed:
+        append(learner, f"points/{point_id}", branch("newroot", text="again"), card_reply("newroot"))
+    assert trashed.value.status_code == 409
     trash_path = f"{TRASH_URL}/study_branch/{deleted.json()['trash_id']}"
     assert outsider.post(f"{trash_path}/restore").status_code == 404
     assert outsider.delete(trash_path).status_code == 404
@@ -182,22 +361,28 @@ def test_deleting_a_point_root_requires_explicit_restore_or_permanent_removal(le
     assert client.post(f"{trash_path}/restore").status_code == 200
     assert client.post(f"{trash_path}/restore").status_code == 404
     restored = client.get(path).json()
-    assert restored["version"] == 3 and restored["nodes"][0]["follow_ups"] == [follow_up()]
+    assert restored["version"] == 4 and restored["nodes"][0]["follow_ups"] == [follow_up()]
     assert not restored.get("root_trashed")
-    deleted = client.delete(f"{path}/aaaaaa?base_version=3").json()
+    deleted = client.delete(f"{path}/aaaaaa?base_version=4").json()
     assert client.delete(f"{TRASH_URL}/study_branch/{deleted['trash_id']}").status_code == 200
     empty = client.get(path).json()
     assert empty["nodes"] == [] and empty["version"] > 0 and not empty.get("root_trashed")
-    assert client.put(path, json=tree(root, base_version=empty["version"])).status_code == 200
+    append(learner, f"points/{point_id}", branch("aaaaaa", text="TLB", point_id=point_id), card_reply("aaaaaa"))
+    append(learner, f"points/{point_id}", follow("turn01", "aaaaaa", point_id=point_id), turn_reply())
+    assert client.get(path).json()["nodes"][0]["follow_ups"] == [follow_up()]
 
 
 def test_a_trashed_point_keeps_its_tree_and_trashed_branch_until_permanent_deletion(learner, point_id):
     client = learner.client()
     path = f"{PREFIX}/{point_id}/tree"
-    root = node("aaaaaa", None, "TLB")
-    child = node("bbbbbb", "aaaaaa", "mapping")
-    assert client.put(path, json=tree(root, child)).status_code == 200
-    branch_trash_id = client.delete(f"{path}/bbbbbb?base_version=1").json()["trash_id"]
+    append(learner, f"points/{point_id}", branch("aaaaaa", text="TLB", point_id=point_id), card_reply("aaaaaa"))
+    append(
+        learner,
+        f"points/{point_id}",
+        branch("bbbbbb", parent_id="aaaaaa", text="mapping", point_id=point_id),
+        card_reply("bbbbbb", answer="About mapping."),
+    )
+    branch_trash_id = client.delete(f"{path}/bbbbbb?base_version=2").json()["trash_id"]
 
     assert client.delete(f"/api/knowledge/points/{point_id}").status_code == 200
 
@@ -211,10 +396,10 @@ def test_a_trashed_point_keeps_its_tree_and_trashed_branch_until_permanent_delet
     assert client.post(f"{TRASH_URL}/knowledge_point/{point_id}/restore").status_code == 200
     restored = client.get(path)
     assert restored.status_code == 200
-    assert [node["id"] for node in restored.json()["nodes"]] == ["aaaaaa"]
+    assert [item["id"] for item in restored.json()["nodes"]] == ["aaaaaa"]
     assert restored.json()["hidden_count"] == 1
     assert client.post(f"{TRASH_URL}/study_branch/{branch_trash_id}/restore").status_code == 200
-    assert [node["id"] for node in client.get(path).json()["nodes"]] == ["aaaaaa", "bbbbbb"]
+    assert [item["id"] for item in client.get(path).json()["nodes"]] == ["aaaaaa", "bbbbbb"]
 
     assert client.delete(f"/api/knowledge/points/{point_id}").status_code == 200
     assert client.delete(f"{TRASH_URL}/knowledge_point/{point_id}").status_code == 200
@@ -226,7 +411,8 @@ def test_a_trashed_point_keeps_its_tree_and_trashed_branch_until_permanent_delet
 def test_failed_branch_writes_leave_a_consistent_tree_and_trash(learner, monkeypatch):
     learner.put_note("lecture", "TLB")
     client = learner.client()
-    original = client.put(NOTE_URL, json=tree(node("aaaaaa", None, "TLB"))).json()
+    append(learner, "notes/lecture", branch("aaaaaa", text="TLB"), card_reply("aaaaaa"))
+    original = client.get(NOTE_URL).json()
     path = f"{NOTE_URL}/aaaaaa?base_version=1"
 
     def fail(*args, **kwargs):
@@ -251,7 +437,8 @@ def test_failed_branch_writes_leave_a_consistent_tree_and_trash(learner, monkeyp
 def test_a_missing_tree_never_drops_the_trash_marker(learner, monkeypatch):
     learner.put_note("lecture", "TLB")
     client = learner.client()
-    original = client.put(NOTE_URL, json=tree(node("aaaaaa", None, "TLB"))).json()
+    append(learner, "notes/lecture", branch("aaaaaa", text="TLB"), card_reply("aaaaaa"))
+    original = client.get(NOTE_URL).json()
     marker = client.delete(f"{NOTE_URL}/aaaaaa?base_version=1").json()["trash_id"]
     item = f"{TRASH_URL}/study_branch/{marker}"
     with monkeypatch.context() as unavailable:
@@ -259,7 +446,9 @@ def test_a_missing_tree_never_drops_the_trash_marker(learner, monkeypatch):
         assert client.delete(item).status_code == 503
         assert client.post(f"{item}/restore").status_code == 503
         assert client.get(NOTE_URL).status_code == 503
-        assert client.put(NOTE_URL, json=tree()).status_code == 503
+        with pytest.raises(HTTPException) as failed:
+            append(learner, "notes/lecture", branch("bbbbbb", text="new"), card_reply("bbbbbb"))
+        assert failed.value.status_code == 503
         assert client.delete(f"{TRASH_URL}/").status_code == 503
     assert client.get(f"{TRASH_URL}/").json()[0]["id"] == marker
     assert client.get(NOTE_URL).json()["nodes"] == []
@@ -271,13 +460,15 @@ def test_a_missing_tree_never_drops_the_trash_marker(learner, monkeypatch):
 def test_unreadable_objects_do_not_fall_back_to_cache_or_accept_an_empty_overwrite(learner, monkeypatch, failure):
     learner.put_note("lecture", "TLB")
     client = learner.client()
-    original = client.put(NOTE_URL, json=tree(node("aaaaaa", None, "TLB"))).json()
+    append(learner, "notes/lecture", branch("aaaaaa", text="TLB"), card_reply("aaaaaa"))
+    original = client.get(NOTE_URL).json()
     real_get = S3Service.get_object_bytes
 
     def faulty_get(self, key, *args, **kwargs):
         if "/note_trees/" not in key:
             return real_get(self, key, *args, **kwargs)
         if failure == "access-denied":
+
             def denied(**request):
                 raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
 
@@ -288,7 +479,9 @@ def test_unreadable_objects_do_not_fall_back_to_cache_or_accept_an_empty_overwri
     with monkeypatch.context() as unavailable:
         unavailable.setattr(S3Service, "get_object_bytes", faulty_get)
         assert client.get(NOTE_URL).status_code == 503
-        assert client.put(NOTE_URL, json=tree()).status_code == 503
+        with pytest.raises(HTTPException) as failed:
+            append(learner, "notes/lecture", branch("bbbbbb", text="new"), card_reply("bbbbbb"))
+        assert failed.value.status_code == 503
     assert client.get(NOTE_URL).json() == original
 
 
@@ -296,7 +489,6 @@ def test_endpoints_require_authentication(point_id):
     anonymous = TestClient(app)
 
     assert anonymous.get(f"{PREFIX}/{point_id}/tree").status_code == 401
-    assert anonymous.put(f"{PREFIX}/{point_id}/tree", json=tree()).status_code == 401
 
 
 def test_a_point_without_a_tree_reads_as_empty(learner, point_id):
@@ -307,11 +499,11 @@ def test_a_point_without_a_tree_reads_as_empty(learner, point_id):
 
 
 def test_another_users_point_is_not_found(learner, other_learner, point_id):
-    learner.client().put(f"{PREFIX}/{point_id}/tree", json=tree(node("aaaaaa", None, "TLB")))
+    append(learner, f"points/{point_id}", branch("aaaaaa", text="TLB", point_id=point_id), card_reply("aaaaaa"))
     intruder = other_learner.client()
 
     assert intruder.get(f"{PREFIX}/{point_id}/tree").status_code == 404
-    assert intruder.put(f"{PREFIX}/{point_id}/tree", json=tree(node("aaaaaa", None, "x"))).status_code == 404
+    assert intruder.delete(f"{PREFIX}/{point_id}/tree/aaaaaa?base_version=1").status_code == 404
     assert learner.client().get(f"{PREFIX}/{point_id}/tree").json()["version"] == 1
 
 
@@ -320,29 +512,12 @@ def test_an_unknown_or_malformed_point_id_is_not_found(learner):
 
     assert client.get(f"{PREFIX}/00000000-0000-0000-0000-000000000000/tree").status_code == 404
     assert client.get(f"{PREFIX}/not-a-uuid/tree").status_code == 404
-    assert client.put(f"{PREFIX}/not-a-uuid/tree", json=tree()).status_code == 404
 
 
-@pytest.mark.parametrize(
-    "nodes",
-    [
-        [node("aaaaaa", None, "TLB"), node("bbbbbb", "zzzzzz", "orphan")],
-        [node("aaaaaa", None, "TLB", diagram={"title": "t", "alt": "a", "svg": "<p>not svg</p>"})],
-        [node("a/../b", None, "TLB")],
-    ],
-)
-def test_malformed_trees_are_rejected(learner, point_id, nodes):
-    client = learner.client()
+def test_a_malformed_stored_tree_is_rejected(learner, point_id):
+    VibeArtifacts(learner.username).write_tree(point_id, {"version": 1, "nodes": [node("bbbbbb", "zzzzzz", "orphan")]})
 
-    assert client.put(f"{PREFIX}/{point_id}/tree", json=tree(*nodes)).status_code == 422
-    assert client.get(f"{PREFIX}/{point_id}/tree").json()["version"] == 0
-
-
-def test_a_tree_nested_too_deep_is_rejected(learner, point_id):
-    ids = [f"n{i:05d}" for i in range(12)]
-    chain = [node(ids[0], None, "TLB")] + [node(ids[i], ids[i - 1], f"deeper {i}") for i in range(1, 12)]
-
-    assert learner.client().put(f"{PREFIX}/{point_id}/tree", json=tree(*chain)).status_code == 422
+    assert learner.client().get(f"{PREFIX}/{point_id}/tree").status_code == 503
 
 
 def _stored(learner, point: str) -> bool:
@@ -350,8 +525,7 @@ def _stored(learner, point: str) -> bool:
 
 
 def _grow(learner, point: str) -> None:
-    saved = learner.client().put(f"{PREFIX}/{point}/tree", json=tree(node("aaaaaa", None, "TLB")))
-    assert saved.status_code == 200, saved.text
+    append(learner, f"points/{point}", branch("aaaaaa", text="TLB", point_id=point), card_reply("aaaaaa"))
     assert _stored(learner, point)
 
 

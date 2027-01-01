@@ -53,6 +53,8 @@ export const mindMapPanelContribution: PanelContribution = {
   labelKey: 'MindMap',
   icon: Network,
   defaultSlot: 'top',
+  // Fits a note with about a dozen knowledge points at a readable size.
+  defaultHeight: 500,
   order: 0,
   minSplitExtent: 160,
   shrinkOrder: 1,

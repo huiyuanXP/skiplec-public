@@ -449,16 +449,18 @@ def test_describe_cancel_keeps_inflight_page_for_next_job(folder, vision):
 
 
 def test_describe_worker_redelivery_resumes_after_first_checkpoint(folder, vision):
+    from app.document_parsing import image_descriptions
+
     metering._add_pages(folder, 2)
     job_id = _call(folder, DESCRIBE, model=metering.MODEL)
-    process = metering.PictureProcessingAgent._process_image_task
+    real_create = image_descriptions.BaseGPTService.create_messages
 
-    def interrupted(agent, state):
-        if state["current_image_index"] == 1:
+    def interrupted(picture_files=None, prompt=""):
+        if Path(picture_files[0]).stem == "page_002":
             raise metering.WorkerKilled
-        return process(agent, state)
+        return real_create(picture_files=picture_files, prompt=prompt)
 
-    with patch.object(metering.PictureProcessingAgent, "_process_image_task", interrupted):
+    with patch.object(image_descriptions.BaseGPTService, "create_messages", interrupted):
         with pytest.raises(metering.WorkerKilled):
             source_jobs.run_source_step(job_id)
     assert task_manager.get_task(job_id).status == TaskStatus.PROCESSING

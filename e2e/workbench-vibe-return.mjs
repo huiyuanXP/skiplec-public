@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
-import { createNote, workbenchResponse } from './workbench-fixture.mjs'
+import { createNote } from './workbench-fixture.mjs'
 import { expect } from './workbench-wait.mjs'
-import { installVibeModel, reply } from './workbench-vibe-model.mjs'
+import { vibeTurns } from './workbench-vibe-turns.mjs'
 
-const MODELS = [{ id: 'smoke-model', name: 'Smoke model' }]
 const TERM = 'MedianQA302'
 const POINT = {
   id: '00000000-0000-4000-8000-000000000302',
@@ -14,8 +13,7 @@ const POINT = {
   definition: 'The middle value in sorted order.',
   version: 'v1',
 }
-const ANSWER_A = 'Sorting the values puts the middle one in place.'
-const ANSWER_B = 'Halving the sorted list finds its two sides.'
+const ANSWER = 'Sorting the values puts the middle one in place.'
 const EMPTY_PAPERS = 'No papers yet. Upload a PDF to start reading here.'
 const PAPER_SCRIPT = /\/frontend\/pages\/PaperReader\/index\.ts/
 
@@ -31,67 +29,13 @@ function hold() {
   return held
 }
 
-/** The API of the notes and one point tree; point writes validate roots before the version, as the server does. */
-function fixtureApi(api, notes, point) {
-  api(async (input) => {
-    const { method, path, request } = input
-    if (method === 'GET' && path === '/api/html_notes/list') {
-      return { json: notes.flatMap((entry) => workbenchResponse(entry, input).json) }
-    }
-    if (method === 'GET' && path === '/api/config/endpoints') {
-      const { json } = workbenchResponse(notes[0], input)
-      const model_ids = MODELS.map((model) => model.id)
-      return { json: { ...json, endpoints: json.endpoints.map((endpoint) => ({ ...endpoint, model_ids })) } }
-    }
-    if (method === 'GET' && path === '/api/config/endpoints/smoke/models') return { json: { models: MODELS } }
-    if (method === 'POST' && path === '/api/knowledge/match') {
-      const start = request.postDataJSON().text.indexOf(TERM)
-      const matches = start < 0 ? [] : [{ point: POINT, occurrences: [{ start, end: start + TERM.length }] }]
-      return { json: { point_count: start < 0 ? 0 : 1, matches } }
-    }
-    if (method === 'GET' && path === '/api/knowledge/points/' + POINT.id) return { json: { ...POINT, answers: [] } }
-    if (method === 'POST' && path === '/api/operations/source.document_context') {
-      const content = 'A sorted middle value.'
-      return {
-        json: {
-          content,
-          items: [{ source: 'markdown', label: 'note.md', text: content, page: null, block_id: null }],
-          truncated: false,
-          next_offset: null,
-        },
-      }
-    }
-    if (method === 'GET' && path === '/api/paper_reader/list') return { json: [] }
-    if (path === `/api/vibe-study/points/${POINT.id}/tree`) {
-      if (method === 'GET') return { json: { point_id: POINT.id, ...point } }
-      const { base_version, nodes } = request.postDataJSON()
-      const parents = new Set(nodes.map((node) => node.id))
-      const invalid =
-        nodes.filter((node) => node.parent_id === null).length !== 1 ||
-        nodes.some((node) => node.parent_id !== null && !parents.has(node.parent_id))
-      if (invalid) return { status: 422, json: { detail: 'The tree has one root, listed first' } }
-      if (base_version !== point.version) {
-        return { status: 409, json: { detail: 'The study tree changed since it was loaded' } }
-      }
-      point.version = base_version + 1
-      point.nodes = nodes
-      return { json: { point_id: POINT.id, version: point.version, nodes } }
-    }
-    const entry = notes.find((candidate) => path.split('/').includes(candidate.taskId))
-    if (!entry) return workbenchResponse(notes[0], input)
-    if (method === 'GET' && path.endsWith('/retell')) return { json: { task_id: entry.taskId, entries: [] } }
-    return workbenchResponse(entry, input)
-  })
-}
-
 export default async function vibeReturn({ page, api, checkpoint }) {
   const returned = createNote('302-return')
   const left = createNote('302-left')
   const cards = createNote('302-cards')
   left.content = `# ${left.title}\n\nLeaving this note starts the papers page.\n`
   cards.content = `# ${cards.title}\n\nStudy **${TERM}** with the middle value.\n`
-  const point = { version: 0, nodes: [] }
-  fixtureApi(api, [returned, left, cards], point)
+  const vibe = vibeTurns(api, { notes: [returned, left, cards], points: [POINT] })
 
   const panelOf = (target) => target.getByRole('region', { name: 'Vibe Study', exact: true })
   const tab = (target, id) => target.getByRole('navigation', { name: 'Workspace' }).locator(`[data-app-tab="${id}"]`)
@@ -222,12 +166,10 @@ export default async function vibeReturn({ page, api, checkpoint }) {
     }
   }
 
-  async function twoTabsKeepBothFirstCards() {
+  async function twoTabsShareOneCard() {
     const other = await page.context().newPage()
     other.setDefaultTimeout(12_000)
     try {
-      const firstModel = await installVibeModel(page)
-      const secondModel = await installVibeModel(other)
       const openPoint = async (target) => {
         await target.locator('.tiptap').waitFor()
         await target.waitForFunction(
@@ -237,61 +179,75 @@ export default async function vibeReturn({ page, api, checkpoint }) {
         await target.locator('.tiptap').getByText(TERM, { exact: true }).click()
         await target.getByRole('dialog', { name: TERM }).getByRole('button', { name: 'Vibe Study' }).click()
       }
-      const panel = panelOf(page)
-      const otherPanel = panelOf(other)
       const start = async (target) => {
         await target.goto(`/html-notes?note=${cards.taskId}&panel=vibe`)
         await target.locator('.tiptap').waitFor()
+        await expect(panelOf(target), 'opened Vibe Study').toBeVisible()
       }
-      await start(page)
-      await openPoint(page)
-      await firstModel.asked(1)
-      await start(other)
-      await openPoint(other)
-      await secondModel.asked(1)
-      assert.deepEqual(point, { version: 0, nodes: [] }, 'both tabs read the empty tree before either answer is released')
+      const cardOf = (target) => panelOf(target).getByRole('article', { name: TERM, exact: true })
+      const cardIds = (target) =>
+        panelOf(target)
+          .locator('article[data-question-id]')
+          .evaluateAll((articles) => articles.map((article) => article.getAttribute('data-question-id')))
 
-      await firstModel.send(0, reply('<answer>' + ANSWER_A + '</answer>'), true)
-      await expect.poll(() => point.version, 'the first tab stores its first card').toBe(1)
-      assert.deepEqual(point.nodes.map((node) => node.answer), [ANSWER_A])
-      await secondModel.send(0, reply('<answer>' + ANSWER_B + '</answer>'), true)
-      await other.waitForFunction(
-        (answer) => document.body.textContent.includes(answer) || document.querySelector('[role="alert"]'),
-        ANSWER_A,
+      await start(page)
+      await start(other)
+      // Both tabs read the empty tree and no open turns before either asks for the concept.
+      for (const target of [page, other]) {
+        await panelOf(target).getByRole('button', { name: 'Explain this note' }).waitFor()
+      }
+      await openPoint(page)
+      await vibe.waitFor(() => vibe.created.length >= 1, 'opening the concept starts one turn')
+      const turn = vibe.created[0]
+      await openPoint(other)
+      for (const target of [page, other]) {
+        await cardOf(target).waitFor()
+        await cardOf(target).getByRole('button', { name: 'Stop' }).waitFor()
+      }
+      assert.equal(vibe.created.length, 1, 'the same operation runs once across both tabs')
+      assert.ok(
+        vibe.submissions.every((submission) => submission.turn.id === turn.id),
+        'every submission belongs to that one turn',
       )
-      await expect(panel.getByRole('alert'), 'the first tab keeps its answer without an error').toHaveCount(0)
-      await expect(panel.getByRole('button', { name: 'Retry save' }), 'the first tab needs no save retry').toHaveCount(0)
-      await expect(otherPanel.getByRole('alert'), 'the later tab merges its first card without an error').toHaveCount(0)
-      await expect(otherPanel.getByRole('button', { name: 'Retry save' }), 'the later tab needs no save retry').toHaveCount(0)
-      assert.equal(point.nodes.filter((node) => node.parent_id === null).length, 1, 'the server keeps one root')
-      assert.deepEqual(point.nodes.map((node) => node.answer).sort(), [ANSWER_A, ANSWER_B].sort())
-      assert.equal(point.version, 2, 'both answers are saved in two writes')
+      assert.ok(vibe.submissions.length <= 2, 'the other tab either joins through sync or resubmits the turn')
+
+      turn.push('<answer>' + ANSWER + '</answer>')
+      for (const target of [page, other]) await cardOf(target).getByText(ANSWER).waitFor()
       await checkpoint('vibe-return-cards-before-reload-1', page)
       await checkpoint('vibe-return-cards-before-reload-2', other)
 
-      const reopen = async (target, model) => {
+      turn.reply({ answer: ANSWER, diagram: null })
+      for (const target of [page, other]) {
+        const card = cardOf(target)
+        await card.getByText(ANSWER).waitFor()
+        await card.getByRole('button', { name: 'Delete branch' }).waitFor()
+        assert.equal(await cardIds(target).then((ids) => ids.length), 1, 'the answer is one card')
+      }
+      const firstIds = await cardIds(page)
+      const secondIds = await cardIds(other)
+      assert.deepEqual(secondIds, firstIds, 'both tabs show the same card')
+      assert.equal(vibe.tree('point', POINT.id).version, 1)
+      assert.deepEqual(
+        vibe.tree('point', POINT.id).nodes.map((node) => node.answer),
+        [ANSWER],
+      )
+
+      const reopen = async (target) => {
         await target.reload()
         await target.locator('.tiptap').waitFor()
         await openPoint(target)
         await expect(panelOf(target), 'reopened Vibe Study').toBeVisible()
         await target.getByRole('tab', { name: 'Deep dive', selected: true }).waitFor()
-        assert.equal(await model.requests(), 0, 'reopening a stored tree asks no model')
+        const card = cardOf(target)
+        await card.getByText(ANSWER).waitFor()
+        assert.equal((await cardIds(target)).length, 1, 'the reopened tree shows one card')
       }
-      await reopen(page, firstModel)
-      await reopen(other, secondModel)
-      const cardIds = async (target) =>
-        panelOf(target)
-          .locator('article[data-question-id]')
-          .evaluateAll((articles) => articles.map((article) => article.getAttribute('data-question-id')).sort())
-      for (const target of [page, other]) {
-        const shown = panelOf(target)
-        await expect(shown.getByText(ANSWER_A), 'the reopened tree shows the first answer').toBeVisible()
-        await expect(shown.getByText(ANSWER_B), 'the reopened tree shows the second answer').toBeVisible()
-      }
-      const firstIds = await cardIds(page)
-      const secondIds = await cardIds(other)
-      assert.equal(firstIds.length, 2, 'the reopened tree shows two cards')
-      assert.deepEqual(secondIds, firstIds, 'both tabs see the same card set')
+      const submissionsBeforeReload = vibe.submissions.length
+      await reopen(page)
+      await reopen(other)
+      assert.equal(vibe.created.length, 1, 'reopening a stored tree starts no turn')
+      assert.equal(vibe.submissions.length, submissionsBeforeReload, 'reopening sends no submission')
+      assert.deepEqual(await cardIds(other), await cardIds(page))
       await checkpoint('vibe-return-cards-tab-1', page)
       await checkpoint('vibe-return-cards-tab-2', other)
     } finally {
@@ -299,7 +255,7 @@ export default async function vibeReturn({ page, api, checkpoint }) {
     }
   }
 
-  for (const step of [returnKeepsPanel, leavingStaysLeft, twoTabsKeepBothFirstCards]) {
+  for (const step of [returnKeepsPanel, leavingStaysLeft, twoTabsShareOneCard]) {
     await step()
   }
 }

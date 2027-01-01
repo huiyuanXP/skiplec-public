@@ -1,1 +1,1 @@
-"""Pi Agent chat workflow and its current-document tool boundary."""
+"""Current-document context and source tools for Agent sessions."""

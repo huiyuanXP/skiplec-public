@@ -3,19 +3,19 @@ import { StudyConversation } from './StudyConversation'
 import { DeleteConfirmDialog } from '../DeleteConfirmDialog'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMissingDefaults, type PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
+import { useMissingDefaults } from '../../hooks/usePurposeModelSelection'
 import { explainError } from '@/lib/providerErrors'
 import { ArrowLeft, CornerUpLeft, Expand, GitBranch, RefreshCw, Trash2, X } from 'lucide-react'
 import { controlBandButton, controlButton } from '@/components/ui/controls'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { cn } from '@/lib/utils'
-import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
+import type { BranchAnchor, VibeRunContext } from './vibeAgents'
 import type { VibeBranchNode } from '../../services/api/vibeStudyApi'
 import { QuestionTickRail } from '../QuestionTickRail'
 import { StudyComposer } from './StudyComposer'
 import { StudySelectionToolbar } from './StudySelectionToolbar'
 import { walkTree } from './studyTree'
-import { findCard, useStudyTree, type BranchAnchor, type PendingBranch, type StudyTarget } from './useStudyTree'
+import { findCard, useStudyTree, type PendingBranch, type StudyTarget } from './useStudyTree'
 import { contentLabel } from '@/lib/contentLabel'
 
 export interface StudyRequest extends BranchAnchor {
@@ -38,8 +38,6 @@ interface DeepDiveViewProps {
   onSelect: (id?: string) => void
   onRevealPassage?: (text: string, start?: number) => void
   testRequest?: number
-  /** The chosen model identity, for retelling. */
-  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
   /** The Vibe Study model selector shown in the bottom row or the open draft. */
   modelSlot?: ReactNode
   /** The thinking effort selector that belongs with the model selector. */
@@ -72,7 +70,6 @@ export function DeepDiveView({
   readAttempt,
   onNoteBranches,
   deferCards,
-  selection,
   modelSlot,
   effortSlot,
   unavailableReason,
@@ -81,13 +78,13 @@ export function DeepDiveView({
   const missingDefaults = useMissingDefaults()
   const tree = useStudyTree(target, context, readAttempt)
   useEffect(() => {
-    if (!tree.loading && !tree.unsaved && onNoteBranches) onNoteBranches(target.id, tree.nodes)
-  }, [tree.loading, tree.unsaved, tree.nodes, target.id, onNoteBranches])
+    if (!tree.loading && onNoteBranches) onNoteBranches(target.id, tree.nodes)
+  }, [tree.loading, tree.nodes, target.id, onNoteBranches])
   const [dialogSlot, setDialogSlot] = useState<HTMLDivElement | null>(null)
   const [deletion, setDeletion] = useState<Card | null>(null)
   const lastRevision = useRef(studyRevision)
   useEffect(() => {
-    if (lastRevision.current === studyRevision || tree.unsaved || tree.pending.length || tree.deleting) return
+    if (lastRevision.current === studyRevision || tree.deleting) return
     lastRevision.current = studyRevision
     tree.reload()
   }, [studyRevision, tree])
@@ -187,13 +184,15 @@ export function DeepDiveView({
     scrollTo(active)
   }, [active, expandedId])
 
-  // Only completed cards become reloadable links.
-  const savedActive = tree.nodes.some((n) => n.id === active) && !tree.unsaved ? active : undefined
+  // The URL also names a pending card so a reload can return to its tree before the reply lands.
+  const linkedCard =
+    cards.find((card) => card.id === active) ?? (target.kind === 'point' && !tree.nodes.length ? cards[0] : undefined)
+  const linkedId = linkedCard?.id
   const publish = useRef(onSelect)
   publish.current = onSelect
   useEffect(() => {
-    if (savedActive) publish.current(savedActive)
-  }, [savedActive])
+    if (linkedId) publish.current(linkedId)
+  }, [linkedId])
 
   function scrollTo(id: string) {
     const el = Array.from(scrollRef.current?.querySelectorAll<HTMLElement>('[data-question-id]') ?? []).find(
@@ -222,7 +221,7 @@ export function DeepDiveView({
       <p {...contentLabel(request.question ?? request.anchor.text)} className="break-words font-medium">
         <ContentText text={request.question ?? request.anchor.text} />
       </p>
-      {tree.error && !tree.unsaved && !tree.loading && (
+      {tree.error && !tree.loading && (
         <p role="status" className="text-muted-foreground">
           {t('Reload to send this question.')}
         </p>
@@ -249,11 +248,6 @@ export function DeepDiveView({
     <div role="alert" className="space-y-2 rounded-xl bg-destructive/10 p-3 text-sm">
       <p className="break-words text-destructive">{explainError(tree.error, t)}</p>
       <div className="flex flex-wrap gap-1">
-        {tree.unsaved && (
-          <button type="button" className={controlButton} onClick={tree.retrySave}>
-            {t('Retry save')}
-          </button>
-        )}
         <button type="button" className={controlButton} onClick={tree.reload}>
           <RefreshCw />
           {t('Reload')}
@@ -496,7 +490,7 @@ export function DeepDiveView({
                     type="button"
                     className={controlBandButton}
                     aria-label={t('Delete branch')}
-                    disabled={tree.loading || tree.deleting || tree.unsaved || tree.pending.length > 0}
+                    disabled={tree.loading || tree.deleting || tree.pending.length > 0}
                     onClick={() => setDeletion(c)}
                   >
                     <Trash2 aria-hidden="true" />
@@ -532,7 +526,6 @@ export function DeepDiveView({
               pending={c.pending}
               target={target}
               context={context}
-              selection={selection}
               tree={tree}
               onExpand={setExpanded}
               onBranch={add}

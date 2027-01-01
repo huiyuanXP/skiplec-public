@@ -39,6 +39,7 @@ describe('plugin boundary', () => {
     expect(errors).toHaveLength(1)
     expect(errors[0].message).toContain('frontend/components/VibeStudy/plugin')
     expect(errors[0].message).toContain('frontend/platform')
+    expect(pluginBoundaryErrors("import '../agents/vibeStudy/format.ts'\n", 'frontend/App.tsx')).toHaveLength(1)
   })
 
   it('rejects plugin code importing frontend, including the @/ alias', () => {

@@ -1,12 +1,4 @@
-import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core'
-import type { TUnsafe } from 'typebox'
-import type {
-  createOperationClient,
-  OperationDefinition,
-  OperationInput,
-  OperationName,
-  OperationOutput,
-} from '../../sdk/ts/client/src/client.ts'
+import type { AgentTool } from '@mariozechner/pi-agent-core'
 
 /** Builds one tool; `context` carries caller-bound values (resource scope, file paths) the model never controls. */
 export type ToolFactory<Context> = (context: Context) => AgentTool
@@ -30,15 +22,6 @@ export function createToolRegistry<Context>(factories: Record<string, ToolFactor
         return tool
       }),
   }
-}
-
-type OperationClient = ReturnType<typeof createOperationClient>
-
-export interface OperationToolOptions<N extends OperationName, TBound extends Partial<OperationInput<N>>, TDetails> {
-  readonly name: string
-  readonly label: string
-  readonly bound: TBound
-  readonly toResult: (output: OperationOutput<N>) => AgentToolResult<TDetails>
 }
 
 type SchemaObject = Record<string, unknown>
@@ -92,25 +75,4 @@ export function operationParameters(inputSchema: Record<string, unknown>, boundK
   }
   pruneUnreferencedDefs(schema)
   return schema
-}
-
-/** Builds a tool from an Operation definition; caller-bound inputs are hidden from the model and always win. */
-export function createOperationTool<N extends OperationName, TBound extends Partial<OperationInput<N>>, TDetails>(
-  client: Pick<OperationClient, 'call'>,
-  definition: OperationDefinition<N>,
-  options: OperationToolOptions<N, TBound, TDetails>,
-): AgentTool<TUnsafe<Omit<OperationInput<N>, keyof TBound>>, TDetails> {
-  const bound = options.bound
-  const parameters = operationParameters(definition.inputSchema, Object.keys(bound))
-  return {
-    name: options.name,
-    label: options.label,
-    description: definition.description,
-    parameters: parameters as unknown as TUnsafe<Omit<OperationInput<N>, keyof TBound>>,
-    execute: async (_toolCallId, params, signal) => {
-      const input = { ...params, ...bound } as OperationInput<N>
-      const output = await client.call(definition.name, input, { signal })
-      return options.toResult(output)
-    },
-  }
 }

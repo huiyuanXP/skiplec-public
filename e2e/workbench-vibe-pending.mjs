@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { createNote, modelCatalogFor, workbenchResponse } from './workbench-fixture.mjs'
-import { installVibeModel, reply } from './workbench-vibe-model.mjs'
+import { createNote } from './workbench-fixture.mjs'
+import { vibeTurns } from './workbench-vibe-turns.mjs'
 
 const MODELS = [
   { id: 'smoke-model', name: 'Smoke model' },
@@ -18,7 +18,7 @@ const POINT = {
 }
 const QUESTION = 'Why does QA257 sort the values first?'
 const ANSWER = 'Sorting puts the middle value in the middle place.'
-const box = (x, label) =>
+const svgBox = (x, label) =>
   `<g><rect x="${x}" y="30" width="120" height="60" fill="none" stroke="currentColor"/>` +
   `<text x="${x + 60}" y="66" text-anchor="middle" font-size="20">${label}</text></g>`
 const EXPLANATION = {
@@ -27,7 +27,7 @@ const EXPLANATION = {
   diagram: {
     title: 'Address translation',
     alt: 'CPU → TLB',
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">${box(20, 'CPU')}${box(180, 'TLB')}</svg>`,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">${svgBox(20, 'CPU')}${svgBox(180, 'TLB')}</svg>`,
   },
   steps: [],
   model: MODELS[0].id,
@@ -47,83 +47,14 @@ function hold() {
   return held
 }
 
-/** The API of the notes this scenario studies. `reads` decides how a tree is read, by note or point id. */
-function studyApi(api, notes) {
-  const reads = new Map()
-  const trees = new Map()
-  const explanations = new Map()
-  const deleted = []
-  api(async (input) => {
-    const { method, path, request } = input
-    if (method === 'GET' && path === '/api/html_notes/list') {
-      const listed = notes.filter((entry) => !deleted.includes(entry.taskId))
-      return { json: listed.flatMap((entry) => workbenchResponse(entry, input).json) }
-    }
-    if (method === 'GET' && path === '/api/config/endpoints') {
-      const { json } = workbenchResponse(notes[0], input)
-      const model_ids = MODELS.map((model) => model.id)
-      return { json: { ...json, endpoints: json.endpoints.map((endpoint) => ({ ...endpoint, model_ids })) } }
-    }
-    if (method === 'GET' && path === '/api/config/endpoints/smoke/models') return { json: { models: MODELS } }
-    if (method === 'GET' && path === '/api/settings/model-catalog') {
-      const { json } = workbenchResponse(notes[0], { ...input, path: '/api/config/endpoints' })
-      const model_ids = MODELS.map((model) => model.id)
-      return { json: modelCatalogFor(json.endpoints.map((endpoint) => ({ ...endpoint, model_ids }))) }
-    }
-    if (method === 'POST' && path === '/api/knowledge/match') {
-      const start = request.postDataJSON().text.indexOf(TERM)
-      const matches = start < 0 ? [] : [{ point: POINT, occurrences: [{ start, end: start + TERM.length }] }]
-      return { json: { point_count: 1, matches } }
-    }
-    if (method === 'GET' && path === '/api/knowledge/points/' + POINT.id) return { json: { ...POINT, answers: [] } }
-    if (method === 'POST' && path === '/api/operations/source.document_context') {
-      const content = 'A TLB caches page translations.'
-      return {
-        json: {
-          content,
-          items: [{ source: 'markdown', label: 'note.md', text: content, page: null, block_id: null }],
-          truncated: false,
-          next_offset: null,
-        },
-      }
-    }
-    if (method === 'GET' && path === '/api/paper_reader/list') return { json: [] }
-    const [, kind, id] = /^\/api\/vibe-study\/(notes|points)\/([^/]+)\/tree$/.exec(path) ?? []
-    if (id) {
-      const owner = kind === 'notes' ? { task_id: id } : { point_id: id }
-      if (method === 'PUT') {
-        const { base_version, nodes } = request.postDataJSON()
-        trees.set(id, { version: base_version + 1, nodes })
-      } else {
-        const refusal = await reads.get(id)?.()
-        if (refusal) return refusal
-      }
-      return { json: { ...owner, ...(trees.get(id) ?? { version: 0, nodes: [] }) } }
-    }
-    const entry = notes.find((candidate) => path.split('/').includes(candidate.taskId))
-    if (!entry) return
-    if (method === 'DELETE' && path === '/api/html_notes/task/' + entry.taskId) {
-      deleted.push(entry.taskId)
-      return { json: { success: true, restorable: true } }
-    }
-    if (method === 'GET' && path.endsWith('/retell')) return { json: { task_id: entry.taskId, entries: [] } }
-    if (method === 'GET' && path.endsWith('/explanation') && explanations.has(entry.taskId)) {
-      return { json: explanations.get(entry.taskId) }
-    }
-    return workbenchResponse(entry, input)
-  })
-  return { reads, trees, explanations }
-}
-
 /** Requests made while Vibe Study is still waiting for something, and quick trips to another page and back. */
 export default async function vibePending({ page, api, navigate, checkpoint }) {
   const [learned, asking, drawn, trip, removed] = ['learn', 'ask', 'diagram', 'trip', 'delete'].map((name) =>
     createNote('pending-' + name),
   )
   learned.content = `# ${learned.title}\n\nLearn **${TERM}** here.\n`
-  const { reads, trees, explanations } = studyApi(api, [learned, asking, drawn, trip, removed])
-  explanations.set(drawn.taskId, EXPLANATION)
-  const model = await installVibeModel(page)
+  const vibe = vibeTurns(api, { notes: [learned, asking, drawn, trip, removed], points: [POINT], models: MODELS })
+  vibe.seedExplanation(drawn.taskId, EXPLANATION)
 
   const panel = page.getByRole('region', { name: 'Vibe Study', exact: true })
   const notesPanel = page.getByRole('region', { name: 'Notes', exact: true })
@@ -144,20 +75,23 @@ export default async function vibePending({ page, api, navigate, checkpoint }) {
     await page.waitForURL((url) => url.pathname === '/html-notes' && url.searchParams.get('note') === taskId)
     await panel.waitFor()
   }
-  /** Finishes the only run and checks that its answer is the only card kept. */
-  const finishOnlyRun = async (treeId, title) => {
+  const treeOf = (id) => (id === POINT.id ? vibe.tree('point', POINT.id) : vibe.tree('note', id))
+  /** Finishes the only turn and checks that its answer is the only card kept. */
+  const finishOnlyRun = async (treeId, title, turn, taskId) => {
     const card = panel.getByRole('article', { name: title, exact: true })
     await card.waitFor()
-    await model.send(0, reply('<answer>' + ANSWER + '</answer>'), true)
+    turn.push('<answer>' + ANSWER + '</answer>')
+    turn.reply({ answer: ANSWER, diagram: null })
     await card.getByText(ANSWER).waitFor()
     await card.getByRole('button', { name: 'Delete branch' }).waitFor()
-    assert.equal(await model.requests(), 1, 'the request runs once')
-    assert.deepEqual(trees.get(treeId)?.nodes.map((node) => node.answer), [ANSWER])
+    assert.equal(vibe.createdFor(taskId).length, 1, 'the operation runs once')
+    assert.deepEqual(treeOf(treeId).nodes.map((node) => node.answer), [ANSWER])
+    assert.equal(treeOf(treeId).version, 1)
   }
 
   async function deepLearnKeepsItsModel() {
     const read = hold()
-    reads.set(POINT.id, read.pass)
+    vibe.reads.set(POINT.id, read.pass)
     await openNote(learned)
     await page.waitForFunction(
       (term) => [...(CSS.highlights.get('knowledge-term') ?? [])].some((range) => range.toString() === term),
@@ -171,15 +105,16 @@ export default async function vibePending({ page, api, navigate, checkpoint }) {
     await page.getByRole('option', { name: 'second-model', exact: true }).click()
     await panel.getByRole('button', { name: /^second-model/ }).waitFor()
     await checkpoint('vibe-pending-model-switched')
+    const before = vibe.submissions.length
     read.release()
-    await model.asked(1)
-    assert.equal((await model.body(0)).model.id, MODELS[0].id, 'the run uses the model chosen when it was asked for')
-    await finishOnlyRun(POINT.id, TERM)
+    const turn = await vibe.asked(before + 1, 'deep learning starts one turn')
+    assert.equal(turn.model, MODELS[0].id, 'the turn uses the model chosen when it was asked for')
+    await finishOnlyRun(POINT.id, TERM, turn, learned.taskId)
     await checkpoint('vibe-pending-model-kept')
   }
 
   async function questionOutlivesFailedRead() {
-    reads.set(asking.taskId, () => ({ status: 503, json: { detail: 'Study tree unavailable' } }))
+    vibe.reads.set(asking.taskId, () => ({ status: 503, json: { detail: 'Study tree unavailable' } }))
     await openNote(asking)
     await panel.getByRole('tab', { name: 'Deep dive' }).click()
     await panel.getByRole('button', { name: 'Reload', exact: true }).waitFor()
@@ -191,31 +126,38 @@ export default async function vibePending({ page, api, navigate, checkpoint }) {
     await checkpoint('vibe-pending-question-unsent')
     assert.equal(await panel.getByText(QUESTION, { exact: true }).count(), 1, 'the unsent question stays in view')
     assert.equal(await panel.getByText('Reload to send this question.', { exact: true }).count(), 1)
-    assert.equal(await model.requests(), 0)
+    assert.equal(vibe.submissionsFor(asking.taskId).length, 0, 'no turn is created while the tree cannot be read')
+    const before = vibe.submissions.length
     await leave()
-    reads.delete(asking.taskId)
+    vibe.reads.delete(asking.taskId)
     await comeBack(asking)
-    await model.asked(1, 'the question is sent once the tree can be read')
-    assert.ok(JSON.stringify((await model.body(0)).context).includes(QUESTION), 'the run answers the question')
-    await finishOnlyRun(asking.taskId, QUESTION)
+    const turn = await vibe.asked(before + 1, 'the question is sent once the tree can be read')
+    assert.equal(turn.input.kind, 'branch')
+    assert.equal(turn.model, MODELS[0].id)
+    assert.ok(JSON.stringify(turn.input).includes(QUESTION), 'the turn answers the question')
+    await finishOnlyRun(asking.taskId, QUESTION, turn, asking.taskId)
     await checkpoint('vibe-pending-question-sent')
   }
 
   async function diagramClickOutlivesPanel() {
     const read = hold()
-    reads.set(drawn.taskId, read.pass)
+    vibe.reads.set(drawn.taskId, read.pass)
     await openNote(drawn)
     await read.arrived
     await panel.getByRole('button', { name: 'Explore TLB' }).first().click()
     await panel.getByRole('tab', { name: 'Deep dive', selected: true }).waitFor()
     await checkpoint('vibe-pending-diagram-clicked')
     await leave()
+    const before = vibe.submissions.length
     const answered = page.waitForResponse((response) => response.url().endsWith(`/notes/${drawn.taskId}/tree`))
     read.release()
     await answered
     await comeBack(drawn)
-    await model.asked(1, 'the click on the diagram runs once')
-    await finishOnlyRun(drawn.taskId, 'TLB')
+    const turn = await vibe.asked(before + 1, 'the click on the diagram runs once')
+    assert.equal(turn.input.kind, 'branch')
+    assert.equal(turn.input.anchor.text, 'TLB')
+    assert.equal(turn.input.anchor.source, 'diagram')
+    await finishOnlyRun(drawn.taskId, 'TLB', turn, drawn.taskId)
     await checkpoint('vibe-pending-diagram-answered')
   }
 
@@ -258,11 +200,12 @@ export default async function vibePending({ page, api, navigate, checkpoint }) {
 
   async function deletedNoteStopsItsRun() {
     await openNote(removed)
+    const before = vibe.submissions.length
     await panel.getByRole('button', { name: 'Explain this note' }).click()
-    await model.asked(1)
-    await model.send(0, reply('<summary>' + EXPLANATION.summary + '</summary>').slice(0, 3))
+    const turn = await vibe.asked(before + 1, 'explaining starts one turn')
+    turn.push('<summary>' + EXPLANATION.summary + '</summary>')
     await panel.getByText(EXPLANATION.summary).waitFor()
-    assert.equal(await model.aborted(0), false)
+    assert.equal(turn.status, 'running')
     await checkpoint('vibe-pending-before-delete')
     const row = notesPanel.getByRole('button', { name: removed.title, exact: true })
     await row.hover()
@@ -271,8 +214,13 @@ export default async function vibePending({ page, api, navigate, checkpoint }) {
     await page.getByRole('button', { name: 'Delete', exact: true }).click()
     await row.waitFor({ state: 'detached' })
     await checkpoint('vibe-pending-deleted')
-    assert.equal(await model.aborted(0), true, 'deleting the note stops its run')
-    assert.equal(await model.requests(), 1)
+    assert.equal(turn.status, 'stopped', 'deleting the note stops its turn')
+    assert.deepEqual(
+      vibe.stops.filter((id) => id === turn.id),
+      [turn.id],
+      'the server stopped the turn once',
+    )
+    assert.equal(vibe.createdFor(removed.taskId).length, 1)
   }
 
   for (const step of [

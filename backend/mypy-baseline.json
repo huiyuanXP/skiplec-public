@@ -74,8 +74,6 @@
     "app/media_processing/export.py|return-value|Incompatible return value type (got \"None\", expected \"str\")": 1,
     "app/note_generation/generate_note.py|arg-type|Argument \"frames_picture_info\" to \"generate_note_prompt\" has incompatible type \"tuple[str | None, str | None]\"; expected \"str | None\"": 1,
     "app/note_generation/generate_note.py|arg-type|Argument \"picture_info\" to \"generate_note_prompt\" has incompatible type \"tuple[str | None, str | None]\"; expected \"str | None\"": 1,
-    "app/note_generation/picture_agent.py|attr-defined|\"StateGraph[Any, None, Any, Any]\" has no attribute \"invoke\"": 1,
-    "app/note_generation/picture_agent.py|return-value|Incompatible return value type (got \"CompiledStateGraph[PictureProcessingState, None, PictureProcessingState, PictureProcessingState]\", expected \"StateGraph[Any, None, Any, Any]\")": 1,
     "app/notes/folder_routes.py|arg-type|Argument 1 to \"_folder_to_response\" has incompatible type \"app.persistence.note_folders.NoteFolder\"; expected \"app.core.db_models.NoteFolder\"": 2,
     "app/notes/folder_routes.py|arg-type|Argument 1 to \"order_by\" of \"GenerativeSelect\" has incompatible type \"int\"; expected \"Literal[_NoArg.NO_ARG] | str | ColumnElement[Any] | _HasClauseElement[Any] | SQLCoreOperations[Any] | ExpressionElementRole[Any] | TypedColumnsClauseRole[Any] | Callable[[], ColumnElement[Any]] | LambdaElement | None\"": 1,
     "app/notes/folder_routes.py|arg-type|Argument 2 to \"order_by\" of \"GenerativeSelect\" has incompatible type \"datetime\"; expected \"str | ColumnElement[Any] | _HasClauseElement[Any] | SQLCoreOperations[Any] | ExpressionElementRole[Any] | TypedColumnsClauseRole[Any] | Callable[[], ColumnElement[Any]] | LambdaElement\"": 1,

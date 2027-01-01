@@ -141,6 +141,8 @@ export interface NoteCreationOptions extends NoteGenerationShape {
   language: string
   /** What the note is about; sent with the parsing uploads and stored with the note. */
   topic?: string
+  /** False keeps this note from being annotated with knowledge points; on when absent. */
+  explainPoints?: boolean
   slidesModel?: string
   recordingModel?: string
   noteModel?: string

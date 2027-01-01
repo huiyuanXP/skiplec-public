@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.gateway.billing import CallAttribution
+from app.gateway.capabilities import Capability
 from app.gateway.service import GatewayChatService
 from app.llm.pricing import usage_cost
 from app.note_generation.chaptered.models import Usage
@@ -183,3 +184,43 @@ def test_usage_from_provider_accepts_missing_and_null_fields():
     assert (null_prompt.input_tokens, null_prompt.output_tokens) == (12, 3)
     assert (null_output.input_tokens, null_output.output_tokens) == (12, 0)
     assert (prompt_only.input_tokens, prompt_only.output_tokens) == (5, 0)
+
+
+@pytest.mark.parametrize(("with_image", "capability"), [(True, Capability.VISION), (False, Capability.CHAT)])
+def test_generate_response_picks_vision_or_chat_service(tmp_path, monkeypatch, with_image, capability):
+    from app.llm.base_service import BaseGPTService
+    from app.llm.gpt_handler import gpt_handler
+
+    picture = tmp_path / "slide.png"
+    picture.write_bytes(b"png")
+    messages = (
+        BaseGPTService.create_messages(picture_files=[str(picture)], prompt="Describe")
+        if with_image
+        else [{"role": "user", "content": "Describe"}]
+    )
+    service = MagicMock()
+    service.generate_response.return_value = {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+    pick = MagicMock(return_value=service)
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", pick)
+    attribution = CallAttribution("slides_parse")
+    model = "vision-model" if with_image else "chat-model"
+
+    result = gpt_handler.generate_response(
+        clerk_user_id="clerk_test",
+        provider_id="builtin",
+        messages=messages,
+        model=model,
+        attribution=attribution,
+        max_tokens=12,
+        temperature=0.3,
+    )
+
+    assert result == {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+    pick.assert_called_once_with("clerk_test", "builtin", model, capability, attribution=attribution)
+    service.generate_response.assert_called_once_with(
+        messages=messages,
+        model=model,
+        max_tokens=12,
+        temperature=0.3,
+        cancel_event=None,
+    )

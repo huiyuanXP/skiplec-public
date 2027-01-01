@@ -10,6 +10,8 @@
 | --- | --- |
 | `operations.py` | `@operation` 校验与登记声明，`describe_operations()` 导出目录，`execute_operation` 统一执行，`start_job` 供 `job.start` 调用 |
 | `note_source.py` | `UserNoteSource` 按当前用户读取 Markdown 笔记和课程笔记，供知识地图、学习、速查表与插件文档共用 |
+| `plugin_registry.py` | 保存实例内的插件信息与订阅，`enabled` 和 `hidden` 按当前账户读取开关 |
+| `plugin_events.py` | `publish` 在调用者的事务内写事件，由[插件宿主](../plugin_host/README.zh-CN.md#事件投递)投递 |
 | `plugin_documents.py` | [插件文档](#插件文档)的版本读写、链接校验、导出、废纸篓计量与清理 |
 | `plugin_document_operations.py` | 登记 `plugin_document.*`，按账户和插件身份检查归属，为 `plugin_document.put` 生成 Markdown 差异预览 |
 | `recipes.py` | 声明 `Recipe`、`Step`、`Goal` 与 `Budget`，用 `Recipe.exclusive` 指定流程是否独占，登记流程和目标，`check_catalog` 校验引用关系 |
@@ -45,22 +47,27 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
 
 ### Operation
 
-`@operation` 在模块导入时把同步函数登记为 `handler`。声明包含带命名空间的唯一 `name`、用途 `description`、输入 `input`（继承 `OperationInput`，拒绝额外字段）、输出 `output`（继承 Pydantic `BaseModel`）、权限 `scope`（如 `checkpoints:write`）、归属检查 `resolve` 和以下属性。
+`@operation` 在模块导入时把同步函数登记为 `handler`。声明包含带命名空间的唯一 `name`、用途 `description`、输入 `input`（继承 `OperationInput`，默认拒绝额外字段）、输出 `output`（继承 Pydantic `BaseModel`）、权限 `scope`（如 `checkpoints:write`）、归属检查 `resolve` 和以下属性。
 
 - `side_effect` 为 `read`、`write` 或 `destructive`，`idempotent` 为布尔值。
 - `undo` 为 `head`、`trash`、`void`、`change` 或 `none`，读操作固定为 `none`。`change` 表示写入留下可撤销的改动记录，由对应领域的撤销 Operation 处理（如 `knowledge.undo`）。
 - `mode` 为 `sync` 或 `job`，后者的输出固定为 `JobHandle`。
+- `plugin` 是声明所属插件的 ID，内核声明为空串。[宿主](../plugin_host/README.zh-CN.md#贡献与处理工具)用 `add_operation` 登记 `<插件 ID>.<工具或任务名>`，输入按插件 schema 校验。下线时 `remove_plugin` 按归属撤销登记。
 - `plugin_only` 默认为 `false`，设为 `true` 时还要求调用方带有 `OperationCaller.plugin_id`。
 
-注册时校验 `resolve` 和 `handler` 都是同步可调用对象。协程函数、重复名称、非法属性或无法生成 JSON Schema 的模型会触发 `OperationDeclarationError`，应用在启动时就会报错。`describe_operations()` 按名称排序，返回公开属性、`input_schema` 和 `output_schema`。
+内核声明在注册时校验 `resolve` 和 `handler` 都是同步可调用对象。协程函数、重复名称、非法属性或无法生成 JSON Schema 的模型会触发 `OperationDeclarationError`，应用在启动时就会报错。`describe_operations()` 按名称排序，返回公开属性、`input_schema` 和 `output_schema`。
 
-唯一对外执行入口 `execute_operation(name, payload, caller, *, group_id=None)` 进入 `_run`。`_check` 依次查找声明、检查执行模式、scope 与插件身份、校验输入、检查 workspace 和只读限制，再由 `resolve(request, caller)` 校验归属。提案档的写操作在此后返回 `PendingProposal`，其余调用执行 `handler(request, call)` 并检查输出类型，类型不符抛出 `TypeError`。`OperationCall` 提供 `caller`、已校验的 `target` 和写入上下文 `write`。
+唯一对外执行入口 `execute_operation(name, payload, caller, *, group_id=None)` 进入 `_run`。`_check` 依次查找声明、检查所属插件是否启用、检查执行模式、scope 与插件身份、校验输入、检查 workspace 和只读限制，再由 `resolve(request, caller)` 校验归属。提案档的写操作在此后返回 `PendingProposal`，其余调用执行 `handler(request, call)` 并检查输出类型，类型不符抛出 `TypeError`。`OperationCall` 提供 `caller`、已校验的 `target` 和写入上下文 `write`。
 
-`OperationCaller.session(user)` 代表登录用户，具备全部 scope，默认自动执行。令牌调用者由 [auth](../auth/README.zh-CN.md) 构造。限定 `workspaces` 集合时，`operation_workspace` 用 `@workspace_locator` 注册的定位器解析输入中的 `workspace`、`task_id`、`paper_id`、`resource_scope`、`job_id` 或 `checkpoint_id`，结果须唯一且属于该集合。`paper_id` 按当前用户的论文目录定位，文档的 `resource_scope` 按笔记任务目录或论文目录定位。写入限制由 `staged_only` 单独控制。Run 令牌绑定单个 workspace 且开启该限制，Session 令牌按写入档位执行。开启限制后，嵌套写入继承该限制，令牌只能直接写入 `staged`，直接切换、原地修改或退休 head 均抛 `ArtifactWriteForbidden`。Run 通过 [`artifact.submit`](#验收与提交) 交回产物，由内核验收并发布。
+`OperationCaller.session(user)` 代表登录用户，具备全部 scope，默认自动执行。令牌调用者由 [auth](../auth/README.zh-CN.md) 构造。限定 `workspaces` 集合时，`_check` 用 `@workspace_locator` 注册的定位器解析输入中的 `workspace`、`task_id`、`paper_id`、`resource_scope`、`job_id`、`turn_id` 或 `checkpoint_id`，结果须唯一且属于该集合。`paper_id` 按当前用户的论文目录定位，文档的 `resource_scope` 按笔记任务目录或论文目录定位。
+
+`job.start` 在内层目标上检查工作区。带 `plugin_id` 的调用方可按账户和插件归属调用自己的 Operation、`plugin_only` 能力和 `plugin_documents:*` 操作。内核通过 `job_id`、`turn_id` 定位到本插件的任务或回合时返回 `PLUGIN_OWNED`，仅内核 Operation 接受该标记。其他工作区调用仍须匹配授权范围。`agent.start` 另行核对工作区集合与写入档位。
+
+写入限制由 `staged_only` 单独控制。Run 令牌绑定单个 workspace 且开启该限制，Session 令牌按写入档位执行。开启限制后，嵌套写入继承该限制，令牌只能直接写入 `staged`，直接切换、原地修改或退休 head 均抛 `ArtifactWriteForbidden`。Run 通过 [`artifact.submit`](#验收与提交) 交回产物，由内核验收并发布。
 
 #### HTTP 调用
 
-[SDK](../../../sdk/README.zh-CN.md) 通过通用 HTTP 入口调用注册表。[MCP server](../mcp_server/README.zh-CN.md) 按令牌权限提供同一批 Operation。两个入口共用 `operation_transport.py` 处理读取故障、结果序列化和错误转换。
+[SDK](../../../sdk/README.zh-CN.md) 的外部客户端通过通用 HTTP 入口调用注册表。第一方模块使用[进程内传输](../plugin_host/README.zh-CN.md#账户与令牌)。[MCP server](../mcp_server/README.zh-CN.md) 按令牌权限提供同一批 Operation。三个入口共用 `operation_transport.py` 处理读取故障、结果序列化和错误转换。
 
 `POST /api/operations/{name}` 复用 `get_current_user`，以 `OperationCaller.session(user)` 执行。请求体直接传入声明的 JSON 对象。例如查询任务时向 `/api/operations/job.get` 发送 `{"job_id":"42"}`。后台任务向 `/api/operations/job.start` 发送 `{"operation":"note.enrich","input":{"task_id":"123"}}`。
 
@@ -71,13 +78,15 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
 | `OperationError.code` | HTTP 状态码 | 触发条件 |
 | --- | --- | --- |
 | `unknown_operation` | 404 | 注册表中找不到指定名称 |
+| `plugin_disabled` | 403 | 当前账户已停用目标插件 |
+| `plugin_error` | 502 | 插件工具返回错误或执行超时 |
 | `job_required` / `not_a_job` | 400 | 直接调用 `job` 目标 / 通过 `job.start` 启动 `sync` 目标 |
 | `forbidden` | 403 | 缺少所需 scope 或插件身份、令牌绑定的工作区无法确定或不匹配、只读调用者请求写入，或触发 `ArtifactWriteForbidden` |
 | `invalid_input` | 422 或 400 | 输入校验失败为 422，`details` 包含字段错误。业务层的 HTTP 400、422 保留原状态码 |
-| `validation_failed` | 422 | `artifact.submit` 验收失败，`details` 包含验收报告 `report` 与版本号 `version`。新内容预览时返回基准版本，暂存后返回候选版本，复用 head 时返回其版本 |
+| `validation_failed` | 422 | `plugin_document.put` 直接在 `details` 返回验收报告。`artifact.submit` 验收失败，`details` 包含验收报告 `report` 与版本号 `version`。新内容预览时返回基准版本，暂存后返回候选版本，复用 head 时返回其版本 |
 | `not_found` | 404 | `resolve` 返回 `None`，或目标不存在、属于他人 |
 | `conflict` | 409 | 版本冲突、向隐藏或已删除的插件文档写入内容、检查点版本已清理、读取的引用内容已改变或不可用 |
-| `unavailable` | 503 | `StorageReadError`、`StorageWriteError` 或 `NamedLockTimeout`，锁超时附带 `Retry-After: 1` |
+| `unavailable` | 503 | 插件通信中断、`StorageReadError`、`StorageWriteError` 或 `NamedLockTimeout`，锁超时附带 `Retry-After: 1` |
 | `failed` | 原状态码 | 其他未映射的 HTTP 异常 |
 
 `execute_operation` 原样传递 `resolve` 与 `handler` 抛出的 `OperationError`，转换 HTTP 异常时保留 `detail` 和响应头。通用 HTTP 入口对其他异常复用应用已注册的处理器，缺少处理器时记录异常并返回 500、`internal_error` 和通用提示。
@@ -92,17 +101,19 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
 
 两类调用的接入示例见[登记一条 Recipe](#登记一条-recipe)。
 
+- **流程参数**。`Recipe.params` 可指定流程参数的 Pydantic 模型。登记前，`Recipe.params` 与 `Step.output` 都须能生成 JSON Schema。`recipe.get` 的 `params_schema` 返回流程参数的 JSON Schema，未指定模型时为 `null`。
 - **步骤**。Recipe 名与 Operation 一样采用点分命名。`Step` 名须匹配 `[a-z][a-z_]*`。`inputs` 必须声明至少一个输入产物，来源为 Goal 的来源产物或前序步骤的产出。`compute(run)` 和 `plan(run)` 二选一。前者直接返回本地结果。后者按结果顺序返回 `StepCall`、`StepWork`、`SharedCall` 或已知的 `Outcome`，例如用 `skipped` 保留无需改写的原文。`per` 说明展开单位，实际调用数由 `plan` 决定。`RunOptions.concurrency` 默认是 4。
-- **模型**。`RunOptions.choose_model()` 按需返回 `(endpoint, model)`；`endpoint` 是网关来源字符串（Endpoint id 或外部 Agent 来源 `agent:<provider_id>`）。Runner 在首次计算默认调用指纹或首次提问前解析一次，并行项共享选择结果或异常。外部 Agent 来源按 Provider 握手能力运行，Provider 不可用或能力不足时网关抛带原因的错误，Runner 不切换来源。`Step.max_tokens` 默认 32 000，指定时须为正整数。`Step.max_tokens=None` 时由网关应用 Endpoint 的输出上限。
-- **提问**。`Step.output` 留空时 `accept` 接收 Markdown 字符串，指定 Pydantic 模型时接收通过校验的实例。`accept` 返回业务结果，或抛 `ReplyRejected`、`ValueError` 说明问题。`Step.attempts` 是每次提问的尝试上限，含首次，须为正整数，默认 3 次。空回复、截断（`length`、`max_tokens`）、拒答（`refusal`、`content_filter`）、解析或验收失败且还有尝试次数时，Runner 带上问题请求修订。响应里没有消息（`NoReply`）或模型返回错误（`MODEL_ERROR`）时调用直接失败，不重发。网关错误与外部 Provider 错误按 `GatewayError.resend_is_safe` 分类：明确拒绝（如 401、429）或连接未建立时按指数退避重试；已送达上游而结果未知的读超时、504、524、流中断等不自动重发，抛 `CallFailed` 交给用户重试。其余本地调用异常按指数退避重试。外部 Provider 并发已满时，网关在单次调用的截止时间内等待重试，超时仍无空位才向 Runner 抛出 `concurrency_limit`。末次回复仍不合格时抛 `ReplyRejected`，不可重试的 Provider 错误或耗尽次数的调用错误抛 `CallFailed`。
+- **模型**。`RunOptions.choose_model()` 按需返回 `(endpoint, model)`；`endpoint` 是网关来源字符串（Endpoint id 或外部 Agent 来源 `agent:<provider_id>`）。Runner 在首次计算默认调用指纹或首次提问前解析一次，并行项共享选择结果或异常。普通提问按消息内容校验 Endpoint 能力，带图片时用 `vision`，其余用 `chat`。外部 Agent 来源按 Provider 握手能力运行，Provider 不可用或能力不足时网关抛带原因的错误，Runner 不切换来源。`Step.max_tokens` 默认 32 000，指定时须为正整数。`Step.max_tokens=None` 时由网关应用 Endpoint 的输出上限。
+- **提问**。`Step.output` 留空时 `accept` 接收 Markdown 字符串，指定 Pydantic 模型时接收通过校验的实例。`accept` 返回业务结果，或抛 `ReplyRejected`、`ValueError` 说明问题。`Step.attempts` 是每次提问的尝试上限，含首次，须为正整数，默认 3 次。`Step.correct_replies` 默认为 `True`。空回复、截断（`length`、`max_tokens`）、拒答（`refusal`、`content_filter`）、解析或验收失败且还有尝试次数时，普通提问带上问题请求修订，带工具的提问从原始消息重试。设为 `False` 时，两类提问的回复首次被拒即抛 `ReplyRejected`，避免为看图等步骤重复付费。可重试的网络错误仍由 `Step.attempts` 限制尝试次数。
+- **调用失败**。响应里没有消息（`NoReply`）或模型返回错误（`MODEL_ERROR`）时调用直接失败，不重发。上游 4xx 中只有 408、409、429 可重试，其余 4xx 直接抛 `CallFailed`。其他网关错误按 `GatewayError.resend_is_safe` 判断能否重发。连接未建立时按指数退避重试；已送达上游而结果未知的读超时、504、524、流中断等不自动重发，抛 `CallFailed` 交给用户重试。其余本地调用异常按指数退避重试。外部 Provider 并发已满时，网关在单次调用的截止时间内等待重试，超时仍无空位才向 Runner 抛出 `concurrency_limit`。末次回复仍不合格时抛 `ReplyRejected`，不可重试的 Provider 错误或耗尽次数的调用错误抛 `CallFailed`。
 - **带工具的提问**。`StepCall.tools` 或 `StepWork` 的 `ask(messages, accept, tools)` 传入 `AgentTools(names, context, read, max_turns, timeout, on_event=None)`，由 `agents_bridge.run_agent_stream` 运行带工具的 Node agent。每次尝试从原始 `messages` 重新开始，`messages[0]` 作为 system，其余作为 CLI `messages`；payload 包含 `system`、`messages`、`tools`、`model`、`effort`（空值为 `"off"`）、`max_turns`、`tool_context`，其中 `context(attempt)` 接收从 1 起的累计尝试序号。`read(attempt, output, error)` 返回交给 `accept` 的回复，结果不经 `_parse`；没有可用结果时抛出传入的错误。失败运行的用量从 `exc.output["usage"]` 计入。每次调用经 `self.timeout(tools.timeout)` 取超时，经 `self.agent_env()` 取网关环境；每次尝试创建独立的网关观察者绑定，记录本次尝试中最近一次网关错误和是否发起过模型调用，并发步骤互不串。
-- **Agent 失败归类**。已取消时调用一次 `read` 保留草稿后抛 `CancelledError`；回环网关因 Endpoint 删除或停用返回 404、或因 Endpoint 配置缺失返回 `endpoint_not_configured` 时，观察者记下原因，Runner 先调用 `read` 保留草稿再抛出对应的 `GatewayNotFoundError` 或 `EndpointNotConfiguredError`；截止时间已到抛 `RunDeadlineExceeded`；`balance_refusal(clerk_user_id)` 返回 `InsufficientBalanceError` 时抛出该错误；本次尝试记录到网关错误时按该错误的 `resend_is_safe` 决定退避重试或直接抛 `CallFailed`；没有网关错误记录时，本次尝试未发起模型调用才按完整可重试规则（含超时、连接与进程中断文字）判断，发起过模型调用则只认明确拒绝（429、5xx、限流、过载）规则；其余抛 `CallFailed`。`on_event`、`read`、`accept` 抛出的其他异常原样传播。外部 Agent 来源遇到带工具的提问时抛 `CallFailed("This step needs the built-in pi Provider")`。
+- **Agent 失败归类**。已取消时调用一次 `read` 保留草稿后抛 `CancelledError`；回环网关因 Endpoint 删除或停用返回 404、或因 Endpoint 配置缺失返回 `endpoint_not_configured` 时，观察者记下原因，Runner 先调用 `read` 保留草稿再抛出对应的 `GatewayNotFoundError` 或 `EndpointNotConfiguredError`；截止时间已到抛 `RunDeadlineExceeded`；`balance_refusal(clerk_user_id)` 返回 `InsufficientBalanceError` 时抛出该错误；本次尝试记录到网关错误时沿用普通提问的重发规则；没有网关错误记录时，本次尝试未发起模型调用才按完整可重试规则（含超时、连接与进程中断文字）判断，发起过模型调用则只认明确拒绝（429、5xx、限流、过载）规则；其余抛 `CallFailed`。`on_event`、`read`、`accept` 抛出的其他异常原样传播。外部 Agent 来源遇到带工具的提问时抛 `CallFailed("This step needs the built-in pi Provider")`。
 - **截止时间**。`RunOptions.deadline` 是 `time.monotonic()` 时刻。`run.timeout(limit)` 返回 `min(limit, 剩余时间)`，已到期抛 `RunDeadlineExceeded`。每次模型调用的超时取 `timeout()` 并作为网关 `timeout` 参数，同时把绝对截止时间传给网关 `deadline`；`deadline` 为 `None` 时沿用现有参数。退避等待不超过剩余时间，等待流程锁、步骤之间和等待并行项时检查截止时间，到期抛出 `RunDeadlineExceeded`。等待流程锁和并行项时每秒检查 `should_stop`。`run.failed_at` 记录终止运行的 `(步骤名, 项 key)`：某项抛异常时为该项，等待中到期时为第一个未完成项，步骤之间到期时为 `(刚完成的步骤名, "")`。
 - **部分执行**。`execute(inputs, given=None, until=None)` 把 `given` 记为 `reused=True` 的结果并从最后给定步骤之后开始，执行到 `until`（含）并返回其值；未知名称或没有剩余步骤抛 `ValueError`。同一个 run 可多次 `execute`，`outcomes`、`usage` 和 `timings` 累积；`timings` 记录各步骤起止 `time.time()`。
 - **环境**。`run.agent_env()` 首次调用时用 `app.gateway.core.prepare_chat` 校验 Endpoint 与模型，再经 `app.gateway.agent_server.agent_env` 取得网关回环环境，attribution 为 `CallAttribution(recipe.purpose, task_id=...)`；之后复用并在线程安全保护下按令牌年龄刷新。带工具的提问每次尝试按同一份准备结果创建独立令牌和观察者。自部署版绑定 `prepared.provider_id`，并通过运行内的拒绝观察者识别 Endpoint 失效。
 - **中止**。Endpoint 不存在或已停用、存储读写错误、选模型失败、截止时间和取消直接向外传播。网关返回 `AgentProviderError` 的 `cancelled` 时，若本次运行已设置取消事件或 `should_stop()` 为真，Runner 抛出 `CancelledError`；其他 Provider 错误按 `AgentProviderError` 处理。
 - **结果**。`run.outcomes[step]` 保留各项状态、用量、错误、`cause`（`failed` 项的原始异常；`CallFailed` 取其 `__cause__`，其余取自身）和 `latency_s`（本项从开始到得出结果的秒数，复用断点时由 `Checkpoint.load` 填写）。`Outcome.rejected` 标记回复未通过验收，`Outcome.replies` 统计本项收到的回复次数，含被拒的回复。`run.values(step)` 按计划顺序返回结果，`run.value(step)` 取单项。读到失败项时抛 `StepFailed`，包含首个失败项的标签或键及错误。`plan` 或 `compute` 抛出该异常时，Runner 将该步标为失败，后续步骤仍可检查已有结果。`execute(inputs)` 返回末步结果。
-- **读取**。`goal.get` 和 `recipe.get` 均需 `artifacts:read`。绑定工作区的令牌须传入绑定的 `workspace`，省略或越界返回 403。未绑定的调用方可省略该字段，传入时校验归属。`goal.get` 省略 `name` 时按名称排序，指定时 `goals` 列表仅含该目标。`recipe.get` 必须指定 `name`。未知名称返回 404。
+- **读取**。`goal.get` 和 `recipe.get` 均需 `artifacts:read`。绑定工作区的令牌须传入绑定的 `workspace`，省略或越界返回 403。未绑定的调用方可省略该字段，传入时校验归属。`goal.get` 省略 `name` 时按名称排序，指定时 `goals` 列表仅含该目标。`recipe.get` 必须指定 `name`。插件的 Goal 和 Recipe 按账户开关过滤，未知或已停用的名称返回 404。
 
 #### 流程锁内的 StepCall 与 StepWork
 
@@ -160,7 +171,7 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
   - `notes/note_history.py` 在首次访问时把 `note_history/` 快照一次性迁移为 `superseded` 的 `note.final` 版本与 OpRecord（`workspace_migrations` 标记 `note_history_to_checkpoints`），再删除快照文件。原快照 `created_at` 是正文被替换的时间，也是保留期起点。
 - **workspace_migrations**：`(workspace, name)` 主键与 `migrated_at`，供各模块记录只执行一次的数据迁移；`delete_workspaces` 与账户删除按 workspace 前缀清理标记行。
 - **废纸篓 kind 注册表**：`app.kernel.trash_registry` 提供 `register_trash_kind(TrashKindSpec)` 与 `register_trash_purge(kind, handler)`；`TrashKindSpec` 描述 `name`、存放表、id 列、名称列、`keeps_updated_at`、共享 marker 表的 `kind_value`、`marker` 与 `artifact`。现有 `note` / `plugin_document` / `folder` / `paper_folder` / `course` / `study_branch` / `conversation` / `endpoint` / `knowledge_merge` / `knowledge_relation` / `knowledge_point` / `cheatsheet` / `explanation` / `translation` / `material` / `paper` 由 `app.notes.trash_kinds.register_builtin_trash_kinds` 在启动时注册，彻底删除处理由 `app.notes.trash.register_builtin_trash_purges` 注册（`paper` 经 `paper_reader.trash_service.purge_paper` 清除论文自己的文件与行，保留同 id 笔记；`knowledge_merge` 的条目是 `knowledge_changes` 的 `kind = 'merge'` 记录，恢复时撤销合并，彻底删除记录行后，若来源知识点已不在任何知识点行中则清除它的学习树，讲解文件只在没有知识点行使用该 key 时清除）；`trash_store` 与 `/trash` 路由按注册表动态列出与校验，未知 kind 返回 422。`note` 的彻底删除由认领的 `note_trash` 行标记：清扫 `purge_note` 可重复执行并报告本轮移除数量，认领满 24 小时且一轮清扫没有移除内容后才删行，规则见 [notes](../notes/README.zh-CN.md#废纸篓)。
-- **过期判定**：`stale_artifacts(task_folder, *kinds)` 按每个 head 的 `input_lineage` 与当前输入 head 推出过期的 `(kind, key)`，不存储过期标记。引用的输入缺失、或当前 head 的 id 变了且内容 sha256 不同时该 head 过期；内容 sha256 相同（同内容换来源）不算过期；引用的自身旧版本沿前一版本递归判断；当前 head 是 `input_lineage` 带 `migration` 的 schema 迁移版本时，沿它引用的上一版本比较 id 与内容 sha256；`artifact_ref` 的引用带内容 sha256 供比较。来源变化而产物内容相同时再次登记会写新版本并刷新血缘；重做阶段前清除完成标记，中断的半成品不被复用（见 [document_parsing](../document_parsing/README.zh-CN.md#录音管线)）。
+- **过期判定**：`stale_artifacts(task_folder, *kinds)` 按每个 head 的 `input_lineage` 与当前输入 head 推出过期的 `(kind, key)`，不存储过期标记。引用的输入缺失、或当前 head 的 id 变了且内容 sha256 不同时该 head 过期；内容 sha256 相同（同内容换来源）不算过期；引用的自身旧版本沿前一版本递归判断；当前 head 是 `input_lineage` 带 `migration` 的 schema 迁移版本时，沿它引用的上一版本比较 id 与内容 sha256；`artifact_ref` 的引用带内容 sha256 供比较。来源变化而产物内容相同时再次登记会写新版本并刷新血缘；重做阶段前清除完成标记，中断的半成品不被复用（见[解析断点](../document_parsing/README.zh-CN.md#解析断点)）。
 - **写入与失败边界**：`put_*` 与 `put_*_batch` 在一次索引事务里分配版本、插入产物行与 OpRecord，写入 `accepted` 时把旧 head 标为 `superseded` 并移动 head，同一 workspace 的写入以 advisory lock 串行。`put_text` / `put_json` 可传入 `guard(transaction)`，SQLAlchemy 与 Data API 都在锁内分配版本前调用它，使归属检查、索引更新和产物写入共用事务。Data API 读用单条语句。流程登记时 schema 校验失败在写入前抛 `ArtifactSchemaError`；内容或索引失败抛 `ArtifactStoreError`。上传流程中页图、帧列表、帧图与音频引用的可选登记经 `best_effort_record` 执行，失败时记录 warning。材料和笔记单步 Operation 写入目标产物失败时，同步调用抛错，后台任务标为 `failed`。`note_store` 的正文保存与 `note.final` 登记同成同败，登记失败时恢复原正文与版本并抛 `NoteWriteError`；`note_store` 读路径每个进程只检查一次旧笔记 head。
   - 流水线保存解析或付费结果后，`register_outputs` 通过 `UniversalFileHandler` 将整批结果与 UTC 写入时间存入 `.artifacts/pending/<kind>/<encoded key>.json`，对象存储模式要求同步成功。记录写不下时记 warning 并照常登记，登记成功即算完成；只有同一结果的记录没写下且登记也失败（或因依赖的前一项失败而没有登记）时，处理完其余结果后抛 `StorageWriteError`，原登记异常作 `__cause__`。登记时按顺序解析输入 head，失败项及依赖它的后续项保留待登记记录，独立项继续登记。登记成功后删除记录，清理失败记 warning。
   - 读取来源、提纲或章节 head 前，`settle_outputs` 按写入时间补登记指定种类及其依赖的待登记输入。更新的同键 head（含回溯）取代旧记录。补登记失败保留记录并抛带原始原因的 `StorageWriteError`，损坏的记录抛 `StorageReadError`。旧任务扫描跳过待登记的键。只读检查用有效记录覆盖同键 head，保留存储原状。回滚用 `discard_outputs` 清除相应记录，删除失败上抛。
@@ -179,6 +190,7 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
 
 #### 保存与恢复旧版
 
+- `plugin_document.put` 在保存前用已登记的 Draft 2020-12 schema 检查 `data`，再执行该类型的验收器。未登记的检查项跳过。schema 不匹配返回 422 `invalid_input`，验收不通过返回 422 `validation_failed`，`details` 直接包含报告。执行检查时抛错返回 503 `unavailable` 和 `Retry-After: 1`。以上失败都发生在写入版本之前。
 - `plugin_document.put` 提交内容和完整的 `links`，新建时传 `base_version=0`，更新时传当前版本号。`plugin_document.rewind` 传当前 `base_version` 和要采用的 `version`，用该版内容写入新版本。
 - 内容和链接集合与可见的当前版本相同时，即使重试带着旧 `base_version`，也直接返回当前版本。仅改动链接也会写入新版本。
 - 新增链接的目标须属于当前用户且在用。笔记先由 `UserNoteSource` 核对正文，写入事务再检查笔记的废纸篓标记、知识点和课程的归属与删除状态。目标不存在、属于他人或已删除时返回 404。保留的链接可以指向废纸篓中的对象。
@@ -193,7 +205,7 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
 
 ### 验收与提交
 
-验收器检查一个候选产物（`Candidate`）的内容和来源，返回 `ValidationReport`。同一批次通过 `ValidationContext` 复用来源信息。每种产物类型只登记一个验收器。
+验收器检查一个候选产物（`Candidate`）的内容和来源，返回 `ValidationReport`。同一批次通过 `ValidationContext` 复用来源信息。每种产物类型只登记一个验收器。插件文档的验收器由[宿主](../plugin_host/README.zh-CN.md#贡献与处理工具)动态登记，在 `plugin_document.put` 时调用。内置验收器按下面步骤登记。
 
 1. 在领域模块用 `@validator("kind")` 装饰接收 `Candidate` 的函数，用 `report_of(issues, metrics)` 汇总结果。新增基础产物时把类型加入 `validation.py` 的 `BASIC_KINDS`。
 2. 在 [validator_catalog.py](../validator_catalog.py) 加一行模块导入。[目录测试](../../tests/test_validator_catalog.py) 核对所有基础产物都有验收器。

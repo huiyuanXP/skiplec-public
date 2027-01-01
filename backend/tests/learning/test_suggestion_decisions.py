@@ -226,6 +226,27 @@ def test_match_separates_waiting_suggestions_and_ignore_is_reversible(item):
     assert match(client, text, TASK) == first
 
 
+def test_match_returns_definitions_for_waiting_suggestions_beyond_the_first_page(
+    users, service, suggestion_store
+):
+    user = users[0]
+    items = [suggestion(user, f"Term {index:03d}") for index in range(257)]
+    first = min(items, key=lambda item: item.id)
+    beyond = max(items, key=lambda item: item.id)
+    items = [
+        replace(item, definition="Last definition") if item.id == beyond.id else item for item in items
+    ]
+    settle(suggestion_store, user, *items)
+
+    result = service.match_text(user, f"{first.term} {beyond.term}")
+
+    assert result.suggestion_count == len(items)
+    found = {match.suggestion.term: match for match in result.suggestions}
+    assert set(found) == {first.term, beyond.term}
+    assert found[first.term].suggestion.definition == first.definition
+    assert found[beyond.term].suggestion.definition == "Last definition"
+
+
 def test_accept_carries_names_and_source_and_keeps_the_same_mastery(item, caller, suggestion_store):
     user = item.clerk_user_id
     client = _client(user)

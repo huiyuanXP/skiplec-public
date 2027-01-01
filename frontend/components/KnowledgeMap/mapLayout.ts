@@ -1,12 +1,11 @@
 import type { RelationKind, RelationSource } from '../../services/api/knowledgeApi'
-import type { CourseMap, GlobalMap, MapEdge, NoteMap, NoteMapPoint } from '../../services/api/knowledgeMapApi'
+import type { CourseMap, GlobalMap, MapEdge, NoteMapPoint } from '../../services/api/knowledgeMapApi'
 
 /**
- * Pure layouts for the three knowledge maps. Each returns positioned nodes and edge paths;
- * `GraphCanvas` draws them. Node ids are the ids the API and the URL (`node=`) use.
+ * Course and global layouts for `GraphCanvas`. Node ids match the API and the URL (`node=`).
  */
 
-export type NodeTone = 'root' | 'section' | 'new' | 'reviewed' | 'unmet' | 'note' | 'course' | 'user'
+export type NodeTone = 'new' | 'note' | 'course' | 'user'
 
 export interface LayoutNode {
   id: string
@@ -20,7 +19,7 @@ export interface LayoutNode {
   mastery?: number
   /** A point that is unmastered or due for review. */
   needsAttention?: boolean
-  /** Short extra text on the node (an occurrence count, a note count). */
+  /** A point or note count. */
   badge?: string
 }
 
@@ -28,7 +27,7 @@ export interface LayoutEdge {
   id: string
   from: string
   to: string
-  /** `tree` is structure (outline, lanes); the others are relations, oriented as `RelationKind` defines. */
+  /** Tree edges show hierarchy. Relation edges follow the direction defined by `RelationKind`. */
   kind: 'tree' | RelationKind
   d: string
   /** Who drew a relation between two knowledge points; course prerequisites carry none. */
@@ -42,20 +41,19 @@ export interface GraphLayout {
   edges: LayoutEdge[]
 }
 
-const PAD = 16
+export const PAD = 16
 const NODE_W = 150
 const NODE_H = 30
-const ROW_GAP = 10
-const COL_GAP = 44
+export const COL_GAP = 44
 const LABEL_UNITS = 22
 
 /**
  * Sideways shift of each kind of relation, so several relations of one pair run side by side and
  * the end markers of different kinds never meet at a node.
  */
-const LANE: Record<RelationKind, number> = { prerequisite: 0, contains: -9, similar: 9 }
+export const LANE: Record<RelationKind, number> = { prerequisite: 0, contains: -9, similar: 9 }
 
-function relationEdge(edge: MapEdge, d: string): LayoutEdge {
+export function relationEdge(edge: MapEdge, d: string): LayoutEdge {
   return {
     id: `${edge.kind}:${edge.from_id}>${edge.to_id}`,
     from: edge.from_id,
@@ -76,7 +74,7 @@ export function noteNodeId(taskId: string): string {
   return `note:${taskId}`
 }
 
-function isWide(char: string): boolean {
+export function isWide(char: string): boolean {
   return /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠￠-￦]/.test(char)
 }
 
@@ -94,25 +92,6 @@ export function truncateLabel(text: string, maxUnits = LABEL_UNITS): string {
 
 function f(value: number): string {
   return String(Math.round(value * 10) / 10)
-}
-
-/** A smooth horizontal connector from the right edge of `a` to the left edge of `b`. */
-function elbow(a: LayoutNode, b: LayoutNode): string {
-  const x1 = a.x + a.width
-  const y1 = a.y + a.height / 2
-  const x2 = b.x
-  const y2 = b.y + b.height / 2
-  const mid = (x1 + x2) / 2
-  return `M${f(x1)} ${f(y1)} C${f(mid)} ${f(y1)} ${f(mid)} ${f(y2)} ${f(x2)} ${f(y2)}`
-}
-
-/** A bracket on the right of two nodes in one column: out of `a`, back into `b`, both shifted down. */
-function bracket(a: LayoutNode, b: LayoutNode, bulge: number, shift: number): string {
-  const x1 = a.x + a.width
-  const y1 = a.y + a.height / 2 + shift
-  const x2 = b.x + b.width
-  const y2 = b.y + b.height / 2 + shift
-  return `M${f(x1)} ${f(y1)} C${f(x1 + bulge)} ${f(y1)} ${f(x2 + bulge)} ${f(y2)} ${f(x2)} ${f(y2)}`
 }
 
 /**
@@ -167,145 +146,12 @@ function straight(a: LayoutNode, b: LayoutNode): string {
   return `M${f(from.x)} ${f(from.y)} L${f(to.x)} ${f(to.y)}`
 }
 
-function pointNode(point: { id: string; term: string; mastery: number; needs_attention: boolean }, tone: NodeTone) {
-  return {
-    id: point.id,
-    label: point.term,
-    tone,
-    width: NODE_W,
-    height: NODE_H,
-    mastery: point.mastery,
-    needsAttention: point.needs_attention,
-  }
-}
+/** Extra reach of each relation arc on the mind map. */
+export const BULGE: Record<RelationKind, number> = { prerequisite: 0, contains: 12, similar: 24 }
 
-// --- note map: root -> sections -> points, relations as brackets ---
-
-/** How much further out each kind of bracket bulges than a prerequisite of the same pair. */
-const BULGE: Record<RelationKind, number> = { prerequisite: 0, contains: 12, similar: 24 }
-
-interface OutlineSection {
-  id: string
-  title: string
-  column: number
-  points: NoteMapPoint[]
-  children: OutlineSection[]
-}
-
-export function layoutNoteMap(map: NoteMap, labels: { prerequisites: string }): GraphLayout {
-  const root: OutlineSection = {
-    id: noteNodeId(map.task_id),
-    title: map.title,
-    column: 0,
-    points: [],
-    children: [],
-  }
-  // Parents resolve to the nearest preceding heading, and points belong to the first heading with their slug.
-  const first = new Map<string | null, OutlineSection>()
-  const latest = new Map<string | null, OutlineSection>()
-  let maxDepth = 0
-  for (const [index, section] of map.sections.entries()) {
-    const parent = latest.get(section.parent_id) ?? root
-    const repeated = first.has(section.id)
-    const branch: OutlineSection = {
-      id: repeated ? `sec@${index}:${section.id}` : sectionNodeId(section.id),
-      title: section.title,
-      column: parent.column + 1,
-      points: [],
-      children: [],
-    }
-    parent.children.push(branch)
-    if (!repeated) first.set(section.id, branch)
-    latest.set(section.id, branch)
-    maxDepth = Math.max(maxDepth, branch.column)
-  }
-
-  const outside: NoteMapPoint[] = []
-  for (const point of map.points) {
-    if (point.in_note) {
-      const home = first.get(point.occurrences[0]?.section_id ?? null) ?? root
-      home.points.push(point)
-    } else {
-      outside.push(point)
-    }
-  }
-  if (outside.length > 0) {
-    root.children.push({
-      id: PREREQUISITES_GROUP_ID,
-      title: labels.prerequisites,
-      column: 1,
-      points: outside,
-      children: [],
-    })
-  }
-
-  const columnX = (column: number): number => PAD + column * (NODE_W + COL_GAP)
-  const pointX = columnX(Math.max(1, maxDepth) + 1)
-  let row = 0
-  const nextRowY = (): number => PAD + row++ * (NODE_H + ROW_GAP)
-  const nodes: LayoutNode[] = []
-  const edges: LayoutEdge[] = []
-  const place = (section: OutlineSection): LayoutNode => {
-    const node: LayoutNode = {
-      id: section.id,
-      label: section.title,
-      tone: section === root ? 'root' : 'section',
-      x: columnX(section.column),
-      y: PAD,
-      width: NODE_W,
-      height: NODE_H,
-    }
-    nodes.push(node)
-    const children: LayoutNode[] = section.points.map((point) => ({
-      ...pointNode(point, point.status),
-      x: pointX,
-      y: nextRowY(),
-      badge: countBadge(point),
-    }))
-    nodes.push(...children)
-    for (const child of section.children) children.push(place(child))
-    if (children.length > 0) node.y = centerY(children)
-    else if (section !== root) node.y = nextRowY()
-    for (const child of children) {
-      edges.push({
-        id: `tree:${node.id}>${child.id}`,
-        from: node.id,
-        to: child.id,
-        kind: 'tree',
-        d: elbow(node, child),
-      })
-    }
-    return node
-  }
-  place(root)
-
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
-  // One slot per pair of points, so brackets of different pairs bulge to different depths.
-  const slots = new Map<string, number>()
-  for (const edge of map.edges) {
-    const from = nodeById.get(edge.from_id)
-    const to = nodeById.get(edge.to_id)
-    if (!from || !to) continue
-    const pair = [edge.from_id, edge.to_id].sort().join('|')
-    const slot = slots.get(pair) ?? slots.size + 1
-    slots.set(pair, slot)
-    edges.push(relationEdge(edge, bracket(from, to, 22 + (slot % 4) * 8 + BULGE[edge.kind], LANE[edge.kind])))
-  }
-
-  const bottom = Math.max(...nodes.map((node) => node.y + node.height))
-  const width = (map.points.length > 0 ? pointX + 48 : columnX(maxDepth)) + NODE_W + PAD
-  return { width, height: bottom + PAD, nodes, edges }
-}
-
-function countBadge(point: NoteMapPoint): string | undefined {
+export function countBadge(point: NoteMapPoint): string | undefined {
   const total = point.occurrences.reduce((sum, occurrence) => sum + occurrence.count, 0)
   return total > 1 ? `×${total}` : undefined
-}
-
-function centerY(children: LayoutNode[]): number {
-  const first = children[0]
-  const last = children[children.length - 1]
-  return (first.y + last.y) / 2
 }
 
 // --- course map: one lane per note in learning order ---
@@ -344,7 +190,13 @@ export function layoutCourseMap(map: CourseMap): GraphLayout {
     points.forEach((point, index) => {
       const spread = new Set(point.occurrences.map((occurrence) => occurrence.task_id)).size
       nodes.push({
-        ...pointNode(point, 'new'),
+        id: point.id,
+        label: point.term,
+        tone: 'new',
+        width: NODE_W,
+        height: NODE_H,
+        mastery: point.mastery,
+        needsAttention: point.needs_attention,
         x: PAD + LANE_HEAD_W + COL_GAP + (index % LANE_COLUMNS) * POINT_STEP,
         y: y + Math.floor(index / LANE_COLUMNS) * (NODE_H + POINT_ROW_GAP),
         badge: spread > 1 ? `×${spread}` : undefined,

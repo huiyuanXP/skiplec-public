@@ -160,19 +160,21 @@ interface SideWant {
 /**
  * Extents of every slot in px (width for left and right, height for top). A slot uses the size the
  * user dragged to, else a default that depends on the panel it shows (the PDF reader is wider than
- * the note list or Chat). When the visible side slots would leave the note column under
- * `NOTE_MIN_WIDTH` inside `containerWidth`, they shrink until it fits: PDF first, then Chat, then
- * Notes, each down to its minimum. Below the sum of the minimums the note column gives way.
+ * the note list or Chat, and the mind map opens taller than other top panels). When the visible
+ * side slots would leave the note column under `NOTE_MIN_WIDTH` inside `containerWidth`, they
+ * shrink until it fits: PDF first, then Chat, then Notes, each down to its minimum. Below the sum
+ * of the minimums the note column gives way.
  */
 export function allocateExtents(
   layout: WorkbenchLayout,
   containerWidth: number,
   panels: readonly PanelLayoutMeta[],
 ): Record<SlotId, number> {
+  const topHeights = visiblePanels(layout, 'top').map((panel) => metaOf(panels, panel)?.defaultHeight ?? DEFAULT_SLOT_SIZE.top)
   const extents: Record<SlotId, number> = {
     left: layout.slots.left.size ?? DEFAULT_SLOT_SIZE.left,
     right: layout.slots.right.size ?? DEFAULT_SLOT_SIZE.right,
-    top: layout.slots.top.size ?? DEFAULT_SLOT_SIZE.top,
+    top: layout.slots.top.size ?? Math.max(DEFAULT_SLOT_SIZE.top, ...topHeights),
   }
 
   const wants: SideWant[] = []

@@ -96,7 +96,7 @@ export class ApiError extends Error {
     code?: string,
   ) {
     const modelRejection = readModelRejection(detail)
-    const unknownEndpoint = statusCode === 404 && /^(?:Proxy error: 404 )?Unknown endpoint:/.test(message)
+    const unknownEndpoint = statusCode === 404 && message.startsWith('Unknown endpoint:')
     if (modelRejection) {
       const { code, endpointId: endpoint, model } = modelRejection
       const key = MODEL_REJECTION_MESSAGES[code]

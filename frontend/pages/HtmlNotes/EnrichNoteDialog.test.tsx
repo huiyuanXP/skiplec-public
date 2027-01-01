@@ -274,6 +274,17 @@ it('does not check transcription setup in the hosted edition', () => {
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
+it('hides the knowledge suggestion notice when the note turns suggestions off', () => {
+  const view = render(<EnrichNoteDialog isOpen onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(screen.getByTestId('knowledge-suggestion-note')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Model' })).toBeEnabled()
+  view.unmount()
+
+  render(<EnrichNoteDialog isOpen suggestPoints={false} onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(screen.queryByTestId('knowledge-suggestion-note')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Model' })).toBeEnabled()
+})
+
 it('says which model organizes knowledge suggestions when an external Agent writes the note', () => {
   defaults.mockReturnValue({
     defaults: {

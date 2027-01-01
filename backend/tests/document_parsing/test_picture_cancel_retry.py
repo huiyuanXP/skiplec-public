@@ -1,14 +1,16 @@
 """A cancelled picture run and its retry behind it pay for each page once.
 
-Both runs go through the real folder pipeline; only the model service and task
-metadata are replaced.
+Both runs go through the real slides and recording recipes; only the model service
+and endpoint lookup are replaced.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,12 +18,16 @@ from unittest.mock import patch
 import pytest
 
 from app.core.config import settings
-from app.document_parsing import sidenote_handler
+from app.document_parsing.image_descriptions import Selection, image_options
+from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
+from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+from app.document_parsing.task_specs import ScreenshotSpec, SlidesSpec
 from app.gateway.errors import UpstreamError
+from app.kernel import recipe_runner
 from app.kernel.artifacts import get_artifact_store, read_json_artifact, workspace_for_task_folder
-from app.note_generation import picture_agent
+from app.llm import gpt_handler as gpt_module
 from app.note_generation.step_inputs import load_note_sources
-from app.shared.path_helper import StorageReadError, StorageWriteError, UniversalFileHandler
+from app.shared.path_helper import StorageWriteError
 
 PAGES = ("page_001", "page_002", "page_003")
 BLOCKING_PAGE = "page_003"
@@ -31,6 +37,18 @@ def _splitter(filename: str) -> tuple[int, str] | None:
     if filename.endswith(".png"):
         return int(filename.removeprefix("page_").removesuffix(".png")), filename
     return None
+
+
+def _image_page(messages: list[dict]) -> str:
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            for part in content:
+                if part.get("type") == "image_url":
+                    url = part["image_url"]["url"]
+                    image_bytes = base64.b64decode(url.split(",", 1)[1])
+                    return image_bytes.decode().removeprefix("image bytes for ")
+    raise AssertionError("the request carried no image")
 
 
 class FakeModel:
@@ -64,7 +82,7 @@ class FakeModel:
             self.paid[page] = content
         return {
             "choices": [{"message": {"role": "assistant", "content": content}}],
-            "usage": {"total_tokens": 7},
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
         }
 
 
@@ -73,36 +91,22 @@ class FakeChatService:
         self.model = model
         self.provider_id = "builtin"
 
-    def create_messages(self, *, picture_files, prompt):
-        return [{"role": "user", "content": Path(picture_files[0]).stem}]
-
-    def generate_response(self, *, messages, model):
-        return self.model.describe(messages[0]["content"])
-
-
-class FakeTaskManager:
-    def get_task(self, task_id: str):
-        return SimpleNamespace(clerk_user_id="clerk_owner")
-
-    def update_task_status(self, task_id: str, status, **kwargs):
-        return True
+    def generate_response(self, *, messages, model, **_kwargs):
+        return self.model.describe(_image_page(messages))
 
 
 @pytest.fixture
 def pipeline(monkeypatch):
     monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
     monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_RETRIES", 2)
-    monkeypatch.setattr(picture_agent.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
-        sidenote_handler.gpt_handler,
+        gpt_module,
         "get_endpoint_config",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            endpoint_id="builtin", driver="openai_chat", api_key="", base_url="http://llm.invalid"
-        ),
+        lambda *_args, **_kwargs: SimpleNamespace(endpoint_id="builtin"),
     )
 
     def install(model: FakeModel) -> None:
-        monkeypatch.setattr(picture_agent, "get_chat_service", lambda *_args, **_kwargs: FakeChatService(model))
+        monkeypatch.setattr(gpt_module, "get_chat_service", lambda *_args, **_kwargs: FakeChatService(model))
 
     return install
 
@@ -128,15 +132,16 @@ def folder(data_tmp_path):
 
 @pytest.fixture
 def stage_entries(monkeypatch):
-    """Released each time a run reaches the paid-stage lock."""
+    """Released once for each run that reaches the paid-stage lock."""
     entries = threading.Semaphore(0)
-    real_lock = sidenote_handler.paid_stage_lock
+    real_lock = recipe_runner.paid_stage_lock
 
     def observed(*args, **kwargs):
-        entries.release()
+        if not kwargs.get("wait", True):
+            entries.release()
         return real_lock(*args, **kwargs)
 
-    monkeypatch.setattr(sidenote_handler, "paid_stage_lock", observed)
+    monkeypatch.setattr(recipe_runner, "paid_stage_lock", observed)
     return entries
 
 
@@ -144,26 +149,41 @@ def _wait_for_both_runs(entries: threading.Semaphore) -> None:
     assert entries.acquire(timeout=10) and entries.acquire(timeout=10)
 
 
+def _describe(image_folder: Path, should_cancel=lambda: False):
+    options = replace(
+        image_options(
+            clerk_user_id="clerk_owner",
+            task_id="task-1",
+            model="vision-model",
+            provider="builtin",
+            should_stop=should_cancel,
+        ),
+        retry_wait=0,
+    )
+    task = image_folder.parent
+    selection = Selection(str(image_folder), _splitter, None)
+    if image_folder.name == "slides_img":
+        return run_slides(
+            SlidesInputs(str(task), [], [], SlidesSpec()),
+            options,
+            given={"select": selection},
+        )
+    return run_screenshots(
+        RecordingInputs(str(task / "lecture.mp4"), ScreenshotSpec()),
+        options,
+        given={"select": selection},
+    )
+
+
 def _start_run(image_folder: Path, should_cancel):
-    results: list[tuple] = []
+    results: list = []
     errors: list[BaseException] = []
     started = threading.Event()
 
     def run() -> None:
         started.set()
         try:
-            results.append(
-                sidenote_handler.generate_picture_descriptions_for_folder(
-                    str(image_folder),
-                    _splitter,
-                    model="vision-model",
-                    provider="builtin",
-                    task_id="task-1",
-                    clerk_user_id="clerk_owner",
-                    task_mgr=FakeTaskManager(),
-                    should_cancel=should_cancel,
-                )
-            )
+            results.append(_describe(image_folder, should_cancel))
         except BaseException as exc:
             errors.append(exc)
 
@@ -197,22 +217,12 @@ def test_page_analysis_recovers_descriptions(pipeline, folder, folder_name, kind
     workspace = workspace_for_task_folder(str(images.parent))
     old = store.put_json(workspace, kind, "all_pages", {"page_001": {"detailed_markdown": "old"}})
 
-    def describe():
-        return sidenote_handler.generate_picture_descriptions_for_folder(
-            str(images),
-            _splitter,
-            "vision-model",
-            "builtin",
-            "task-1",
-            "clerk_owner",
-            task_mgr=FakeTaskManager(),
-        )
-
     if failure == "registration":
         with patch.object(store, "put_json", side_effect=OSError("store down")) as register:
-            _, tokens, failed, _ = describe()
+            result = _describe(images)
         register.assert_called_once()
-        assert tokens == 7 * len(PAGES) and failed == []
+        assert result.total_tokens == 7 * len(PAGES) and result.failed_images == []
+        assert result.artifact is None
         assert store.head(workspace, kind, "all_pages").version == old.version
     else:
         with (
@@ -220,25 +230,16 @@ def test_page_analysis_recovers_descriptions(pipeline, folder, folder_name, kind
             patch.object(store, "put_json", side_effect=OSError("store down")),
             pytest.raises(StorageWriteError),
         ):
-            describe()
+            _describe(images)
         assert store.head(workspace, kind, "all_pages").version == old.version
-        _, tokens, failed, _ = describe()
-        assert tokens == 0 and failed == []
+        result = _describe(images)
+        assert result.total_tokens == 0 and result.failed_images == []
     sources = load_note_sources(str(images.parent))
     assert (sources.slides if folder_name == "slides_img" else sources.frames) == model.paid
     assert model.attempts == {page: 1 for page in PAGES}
     head, pages = read_json_artifact(str(images.parent), kind, "all_pages")
     assert head.version == old.version + 1
     assert {key: page["detailed_markdown"] for key, page in pages.items()} == model.paid
-
-
-@pytest.mark.parametrize(("content", "error"), [(None, StorageReadError), ("{", ValueError), ("[]", ValueError)])
-def test_page_analysis_registration_requires_readable_object(data_tmp_path, content, error):
-    images = data_tmp_path / "slides_img"
-    if content is not None:
-        assert UniversalFileHandler.write_file(str(images / "all_pages.json"), content, require_s3_sync=True)
-    with pytest.raises(error):
-        sidenote_handler._register_page_analysis(str(images))
 
 
 def test_cancel_and_retry_describes_each_page_once(pipeline, folder, stage_entries):
@@ -260,9 +261,9 @@ def test_cancel_and_retry_describes_each_page_once(pipeline, folder, stage_entri
 
     assert len(old_errors) == 1 and isinstance(old_errors[0], asyncio.CancelledError)
     assert new_errors == []
-    _image_folder, tokens, failed, _warnings = new_results[0]
-    assert failed == []
-    assert tokens == 0
+    descriptions = new_results[0]
+    assert descriptions.failed_images == []
+    assert descriptions.total_tokens == 0
     assert model.successes == {page: 1 for page in PAGES}
     assert model.attempts == {page: 1 for page in PAGES}
     pages = _all_pages(image_folder)
@@ -293,9 +294,9 @@ def test_a_cancelled_failed_call_is_not_retried_and_the_retry_calls_it_again(pip
     assert not new_thread.is_alive()
 
     assert new_errors == []
-    _image_folder, tokens, failed, _warnings = new_results[0]
-    assert failed == []
-    assert tokens == 7
+    descriptions = new_results[0]
+    assert descriptions.failed_images == []
+    assert descriptions.total_tokens == 7
     assert model.attempts[BLOCKING_PAGE] == 2
     assert model.successes == {page: 1 for page in PAGES}
     pages = _all_pages(image_folder)

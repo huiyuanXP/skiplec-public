@@ -1,53 +1,93 @@
-"""Vibe Study API for note explanations and study branches on notes and knowledge points.
-
-Mounted at `/api/vibe-study`. Explanations and branches are generated in the browser through
-the pi Agent and its billed provider proxy (`/api/chat/pi`); these routes store and return what
-it produced. Retellings are judged here, against the stored content.
-Every route is scoped to the authenticated user: a note or knowledge point that belongs to
-someone else answers 404, exactly like one that does not exist.
-"""
+"""Authenticated Vibe Study turns and their saved explanations, branches and retellings."""
 
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 
+from app.agent_sessions import store
+from app.agent_sessions.kinds import register_kind
+from app.auth.database_errors import database_resuming
 from app.auth.dependencies import CurrentUser, get_current_user
 from app.kernel.artifacts import FileArtifactError
 from app.learning.knowledge_backend import get_knowledge_service
 from app.learning.service import KnowledgeService
-from app.llm.purpose_registry import PurposeDefinition, register_purpose
 from app.notes import trash
-from app.vibe_study import deleted_explanations
-from app.vibe_study.artifacts import VibeArtifacts, locked_explanation
+from app.notes.share_helpers import find_note_metadata_for_tasks
+from app.notes.trash_store import get_trash_store
+from app.persistence.outage import is_database_outage
+from app.vibe_study import deleted_explanations, requests
+from app.vibe_study.artifacts import VibeArtifacts
 from app.vibe_study.branches import note_text, open_tree, owned_point
-from app.vibe_study.retell import judge_retell, list_entries
+from app.vibe_study.retell import list_entries
 from app.vibe_study.schemas import (
     EXPLANATION_FIELDS,
     RETELL_TARGET,
     BranchDeletion,
-    ExplanationBody,
     ExplanationDeletion,
     ExplanationResponse,
     ExplanationVersion,
-    NoteTreeBody,
     NoteTreeResponse,
     RetellListResponse,
     RetellMode,
-    RetellRequest,
-    RetellResult,
-    TreeBody,
+    StudyTurn,
+    StudyTurnList,
+    StudyTurnRequest,
     TreeResponse,
     snapshot_explanation,
 )
+from app.vibe_study.turns import KIND, VibeStudyTurnKind
 
-register_purpose(PurposeDefinition("vibe_study", needs="tools"))
+register_kind(VibeStudyTurnKind())
 
 router = APIRouter(route_class=trash.NoteRoute)
+
+
+@router.get("/turns")
+def list_turns(current_user: CurrentUser = Depends(get_current_user)) -> StudyTurnList:
+    uid = current_user.clerk_user_id
+    try:
+        turns = store.open_turns(uid, KIND)
+        tasks = {turn.request["task_id"] for turn in turns}
+        tasks -= get_trash_store().trashed_note_ids(uid, list(tasks))
+        live = find_note_metadata_for_tasks(current_user.username, tasks)
+    except Exception as exc:
+        if is_database_outage(exc):
+            raise database_resuming() from exc
+        raise
+    return StudyTurnList(turns=[requests.study_turn(turn) for turn in turns if turn.request["task_id"] in live])
+
+
+@router.post("/notes/{task_id}/turns", status_code=201)
+def start_turn(
+    task_id: str,
+    body: StudyTurnRequest,
+    response: Response,
+    current_user: CurrentUser = Depends(get_current_user),
+    service: KnowledgeService = Depends(get_knowledge_service),
+) -> StudyTurn:
+    turn, created = requests.begin(current_user, service, task_id, body)
+    if not created:
+        response.status_code = 200
+    return requests.study_turn(turn)
+
+
+@router.post("/turns/{turn_id}/save")
+def save_turn(turn_id: str, current_user: CurrentUser = Depends(get_current_user)) -> StudyTurn:
+    return requests.save_again(current_user, turn_id)
+
+
+@router.delete("/turns/{turn_id}", status_code=204)
+def drop_turn(turn_id: str, current_user: CurrentUser = Depends(get_current_user)) -> None:
+    requests.drop(current_user, turn_id)
+
+
+@router.delete("/turns", status_code=204)
+def stop_turns(current_user: CurrentUser = Depends(get_current_user)) -> None:
+    requests.stop_turns(current_user.clerk_user_id)
 
 
 def get_artifacts(current_user: CurrentUser = Depends(get_current_user)) -> VibeArtifacts:
@@ -90,13 +130,6 @@ def _explanation_response(stored: dict[str, Any], digest: str) -> ExplanationRes
     )
 
 
-def _has_generation(stored: dict[str, Any], generation_id: str) -> bool:
-    if stored.get("generation_id") == generation_id:
-        return True
-    previous = stored.get("previous")
-    return isinstance(previous, dict) and previous.get("generation_id") == generation_id
-
-
 @router.get("/notes/{task_id}/explanation", response_model=ExplanationResponse)
 def get_explanation(
     task_id: str,
@@ -112,52 +145,6 @@ def get_explanation(
     if stored is None:
         raise HTTPException(status_code=404, detail="No explanation stored for this note")
     return _explanation_response(stored, _note_digest(text))
-
-
-@router.put("/notes/{task_id}/explanation", response_model=ExplanationResponse)
-def put_explanation(
-    task_id: str,
-    body: ExplanationBody,
-    current_user: CurrentUser = Depends(get_current_user),
-    artifacts: VibeArtifacts = Depends(get_artifacts),
-) -> ExplanationResponse:
-    """Replace the note's explanation, keeping the one it replaces as `previous`."""
-    with locked_explanation(current_user.username, task_id):
-        text = note_text(current_user.username, task_id)
-        digest = _note_digest(text)
-        try:
-            existing = artifacts.read_explanation(task_id)
-        except FileArtifactError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        if body.generation_id is not None and existing is not None and _has_generation(existing, body.generation_id):
-            return _explanation_response(existing, digest)
-        if "base_created_at" in body.model_fields_set:
-            current_created_at = existing.get("created_at") if existing is not None else None
-            if body.base_created_at != current_created_at:
-                raise HTTPException(
-                    status_code=409,
-                    detail={"code": "EXPLANATION_CHANGED", "created_at": current_created_at},
-                )
-        created_at = datetime.now(UTC).isoformat()
-        stored = body.model_dump(exclude={"base_created_at"})
-        for optional in ("note_sha256", "generation_id"):
-            if stored.get(optional) is None:
-                stored.pop(optional, None)
-        document: dict[str, Any] = {**stored, "created_at": created_at}
-        previous: dict[str, Any] | None = None
-        if existing is not None:
-            if existing.get("output_truncated") is True:
-                kept = existing.get("previous")
-                previous = snapshot_explanation(kept) if isinstance(kept, dict) else None
-            else:
-                previous = snapshot_explanation(existing)
-        if previous is not None:
-            document["previous"] = previous
-        try:
-            artifacts.write_explanation(task_id, document)
-        except FileArtifactError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return _explanation_response(document, digest)
 
 
 @router.delete("/notes/{task_id}/explanation", response_model=ExplanationDeletion)
@@ -190,17 +177,6 @@ def get_note_tree(
         return NoteTreeResponse(task_id=task_id, version=tree.version, nodes=tree.visible, hidden_count=tree.hidden_count)
 
 
-@router.put("/notes/{task_id}/tree")
-def put_note_tree(
-    task_id: str,
-    body: NoteTreeBody,
-    current_user: CurrentUser = Depends(get_current_user),
-) -> NoteTreeResponse:
-    with open_tree(current_user.username, current_user.clerk_user_id, "note", task_id) as tree:
-        tree.save(body)
-        return NoteTreeResponse(task_id=task_id, version=tree.version, nodes=tree.visible, hidden_count=tree.hidden_count)
-
-
 @router.delete("/notes/{task_id}/tree/{node_id}")
 def delete_note_branch(
     task_id: str,
@@ -220,22 +196,6 @@ def get_tree(
 ) -> TreeResponse:
     canonical = owned_point(current_user.clerk_user_id, service, point_id).id
     with open_tree(current_user.username, current_user.clerk_user_id, "point", canonical) as tree:
-        return TreeResponse(
-            point_id=canonical, version=tree.version, nodes=tree.visible,
-            root_trashed=tree.root_trashed, hidden_count=tree.hidden_count,
-        )
-
-
-@router.put("/points/{point_id}/tree")
-def put_tree(
-    point_id: str,
-    body: TreeBody,
-    current_user: CurrentUser = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> TreeResponse:
-    canonical = owned_point(current_user.clerk_user_id, service, point_id).id
-    with open_tree(current_user.username, current_user.clerk_user_id, "point", canonical) as tree:
-        tree.save(body)
         return TreeResponse(
             point_id=canonical, version=tree.version, nodes=tree.visible,
             root_trashed=tree.root_trashed, hidden_count=tree.hidden_count,
@@ -277,15 +237,3 @@ def list_retells(
             raise HTTPException(status_code=422, detail="Invalid retelling target") from exc
     entries = list_entries(current_user, artifacts, service, task_id, mode, target)
     return RetellListResponse(task_id=task_id, entries=entries)
-
-
-@router.post("/notes/{task_id}/retell", response_model=RetellResult, status_code=201)
-def create_retell(
-    task_id: str,
-    body: RetellRequest,
-    current_user: CurrentUser = Depends(get_current_user),
-    artifacts: VibeArtifacts = Depends(get_artifacts),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> RetellResult:
-    """Judge a retelling against the stored content, save it and record it as evidence."""
-    return judge_retell(current_user, artifacts, service, task_id, body)

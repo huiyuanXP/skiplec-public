@@ -1,26 +1,26 @@
 """Screenshot pipeline: extraction checkpoint, dedup, and describing only the kept frames."""
 
+import base64
 import io
 import json
-import os
 import random
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image
 
-from app.document_parsing import screenshot_pipeline
+from app.core.config import settings
+from app.document_parsing.helpers import frame_splitter
+from app.document_parsing.image_descriptions import Selection, image_options
+from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
 from app.document_parsing.screenshot_pipeline import (
     FRAMES_MARKER,
-    ScreenshotResult,
-    ScreenshotSpec,
-    describe_screenshots,
     extract_screenshots,
 )
 from app.document_parsing.sidenote_handler import dedup_frames
+from app.document_parsing.task_specs import DEFAULT_FRAME_INTERVAL_SECONDS, ScreenshotSpec
 from app.kernel.artifact_legacy import record_frame_lists
 from app.kernel.artifacts import (
     get_artifact_store,
@@ -28,72 +28,75 @@ from app.kernel.artifacts import (
     stale_artifacts,
     workspace_for_task_folder,
 )
-from app.note_generation.picture_agent import PictureProcessingAgent
+from app.llm.gpt_handler import gpt_handler
 from app.shared.logger import console_handler
 from app.shared.path_helper import StorageReadError, StorageWriteError, UniversalFileHandler
 
 
-def _noise_jpeg(path, seed):
+def _noise_jpeg(path, seed, quality=95):
     rng = random.Random(seed)
     image = Image.new("L", (64, 64))
     image.putdata([rng.randrange(256) for _ in range(64 * 64)])
-    image.convert("RGB").save(path, format="JPEG", quality=95)
+    image.convert("RGB").save(path, format="JPEG", quality=quality)
 
 
-class FakeVisionAgent(PictureProcessingAgent):
+class FakeVisionModel:
     """The vision LLM boundary: records which frames it was asked to describe."""
 
-    described: list[list[str]]
-    tokens = 42
+    provider_id = "builtin"
 
-    def __init__(self, **_kwargs):
-        pass
+    def __init__(self, root: Path):
+        self.root = root
+        self.described: list[str] = []
+        self.tokens = 42
 
-    def process_folder(
-        self,
-        folder,
-        splitter=None,
-        progress_start=0,
-        progress_end=100,
-        selected_files=None,
-        commit_lock=None,
-        after_overall_saved=None,
-        page_key_transform=None,
-        describe_keys=None,
-        checkpoint_dir=None,
-    ):
-        selected = set(selected_files) if selected_files is not None else None
-        files = sorted(f for f in os.listdir(folder) if f.endswith(".jpg") and (selected is None or f in selected))
-        FakeVisionAgent.described.append(files)
-        pages = {Path(name).stem: {"detailed_markdown": f"text of {name}"} for name in files}
-        self._write_overall_results(str(Path(folder) / "all_pages.json"), pages, commit_lock, after_overall_saved)
-        return pages, FakeVisionAgent.tokens, []
+    def _name(self, data: bytes) -> str:
+        matches = [
+            path
+            for path in self.root.rglob("*")
+            if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"} and path.read_bytes() == data
+        ]
+        return min(matches, key=lambda path: path.name).name if matches else "?"
+
+    def generate_response(self, *, messages, model, **kwargs):
+        names = []
+        for message in messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if part.get("type") == "image_url":
+                    url = part["image_url"]["url"]
+                    data = base64.b64decode(url.split(",", 1)[1])
+                    name = self._name(data)
+                    names.append(name)
+                    self.described.append(name)
+        text = f"text of {names[0]}" if names else "text"
+        return {
+            "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": self.tokens - 2, "completion_tokens": 2},
+        }
 
 
 @pytest.fixture
-def agent(monkeypatch):
-    FakeVisionAgent.described = []
+def agent(monkeypatch, data_tmp_path):
+    model = FakeVisionModel(Path(data_tmp_path))
+    monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", lambda *_args, **_kwargs: model)
     monkeypatch.setattr(
-        "app.llm.gpt_handler.gpt_handler.get_endpoint_config",
-        lambda uid, provider, model: SimpleNamespace(endpoint_id="builtin", driver="openai_chat", api_key="", base_url="https://test.invalid"),
+        gpt_handler,
+        "get_endpoint_config",
+        lambda *_args, **_kwargs: SimpleNamespace(endpoint_id="builtin"),
     )
-    monkeypatch.setattr("app.note_generation.picture_agent.PictureProcessingAgent", FakeVisionAgent)
-    return FakeVisionAgent
+    return model
 
 
 def _describe(frame_dir, spec=ScreenshotSpec()):
-    return describe_screenshots(
-        str(frame_dir),
-        spec,
-        model="m",
-        provider="builtin",
-        task_id="t1",
-        clerk_user_id="owner",
-        task_mgr=MagicMock(get_task=MagicMock(return_value=SimpleNamespace(clerk_user_id="owner"))),
-        username=None,
-        progress_start=40,
-        progress_end=85,
-    )
+    folder = Path(frame_dir)
+    frames = sorted(str(path) for path in folder.glob("frame_*.jpg"))
+    inputs = RecordingInputs(str(folder.parent / "lecture.mp4"), spec)
+    options = image_options(clerk_user_id="owner", task_id="t1", model="m", provider="builtin")
+    return run_screenshots(inputs, options, given={"extract": (frames, True)})
 
 
 @pytest.fixture
@@ -110,14 +113,17 @@ def test_only_non_duplicate_frames_are_described_and_all_frame_files_stay(frame_
 
     result = _describe(frame_dir)
 
-    assert agent.described == [["frame_00_00.jpg", "frame_01_00.jpg"]]
+    assert agent.described == ["frame_00_00.jpg", "frame_01_00.jpg"]
     assert sorted(p.name for p in frame_dir.glob("frame_*.jpg")) == [
         "frame_00_00.jpg",
         "frame_00_30.jpg",
         "frame_01_00.jpg",
         "frame_01_30.jpg",
     ]
-    assert result == ScreenshotResult(frame_dir=str(frame_dir), total_tokens=42, failed_images=[], warnings=[])
+    assert result.folder == str(frame_dir)
+    assert result.total_tokens == 2 * 42
+    assert result.failed_images == []
+    assert result.warnings == []
 
 
 def test_the_spec_threshold_decides_what_counts_as_a_repeat(frame_dir, agent):
@@ -126,7 +132,7 @@ def test_the_spec_threshold_decides_what_counts_as_a_repeat(frame_dir, agent):
 
     _describe(frame_dir, ScreenshotSpec(similarity_threshold=64))  # every frame is within 64 bits of the first
 
-    assert agent.described == [["frame_00_00.jpg"]]
+    assert agent.described == ["frame_00_00.jpg"]
 
 
 def test_duplicate_files_stay_but_only_selected_are_described_and_indexed(frame_dir, agent):
@@ -136,14 +142,14 @@ def test_duplicate_files_stay_but_only_selected_are_described_and_indexed(frame_
 
     result = _describe(frame_dir)
 
-    assert result.total_tokens == 42
+    assert result.total_tokens == 2 * 42
     assert sorted(path.name for path in frame_dir.glob("frame_*.jpg")) == [
         "frame_00_00.jpg",
         "frame_00_30.jpg",
         "frame_01_00.jpg",
         "frame_01_30.jpg",
     ]
-    assert agent.described == [["frame_00_00.jpg", "frame_01_00.jpg"]]
+    assert agent.described == ["frame_00_00.jpg", "frame_01_00.jpg"]
     all_pages = json.loads((frame_dir / "all_pages.json").read_text(encoding="utf-8"))
     assert list(all_pages) == ["frame_00_00", "frame_01_00"]
     index = build_source_index(str(frame_dir.parent))
@@ -154,7 +160,13 @@ def test_an_empty_frame_folder_calls_no_model(tmp_path, agent):
     result = _describe(tmp_path)
 
     assert agent.described == []
-    assert result == ScreenshotResult()
+    assert result.folder is None
+    assert result.artifact is None
+    assert result.total_tokens == 0
+    assert result.failed_images == []
+    assert result.warnings == []
+    assert not (tmp_path / "all_pages.json").exists()
+    assert not (tmp_path / "frames").exists()
 
 
 def _video(path: Path, content: bytes = b"video") -> str:
@@ -364,7 +376,7 @@ def test_a_truncated_video_keeps_old_frames_marker_and_descriptions_then_a_full_
 
 def test_the_defaults_are_the_product_flow():
     assert ScreenshotSpec() == ScreenshotSpec(frame_interval_seconds=30, similarity_threshold=5)
-    assert screenshot_pipeline.DEFAULT_FRAME_INTERVAL_SECONDS == 30
+    assert DEFAULT_FRAME_INTERVAL_SECONDS == 30
 
 
 def test_frames_that_cannot_be_listed_are_an_error(data_tmp_path, agent, failing_storage):
@@ -375,8 +387,10 @@ def test_frames_that_cannot_be_listed_are_an_error(data_tmp_path, agent, failing
     assert UniversalFileHandler.upload_file(str(frames / "frame_00_00.jpg"))
     (frames / "frame_00_00.jpg").unlink()
 
+    inputs = RecordingInputs(str(frames.parent / "lecture.mp4"), ScreenshotSpec())
+    options = image_options(clerk_user_id="owner", task_id="t1", model="m", provider="builtin")
     with failing_storage("ListObjectsV2", "frames/"), pytest.raises(StorageReadError):
-        _describe(frames)
+        run_screenshots(inputs, options, given={"select": Selection(str(frames), frame_splitter, names=None)})
 
     assert agent.described == []
 
@@ -449,5 +463,5 @@ def test_a_failed_dedup_changes_no_paid_description_count_on_retry(frame_dir, ag
 
     monkeypatch.setattr(sidenote_handler, "filter_similar_images", real_filter)
     result = _describe(frame_dir)
-    assert agent.described == [["frame_00_00.jpg", "frame_01_00.jpg"]]
-    assert result.total_tokens == 42
+    assert agent.described == ["frame_00_00.jpg", "frame_01_00.jpg"]
+    assert result.total_tokens == 2 * 42

@@ -1,18 +1,27 @@
 """Fixtures for Vibe Study tests: the cheat-sheet suite's real users, notes, knowledge points and storage.
 
-Retellings are judged by a model; only the gateway's chat service is replaced.
+Retellings are judged directly through the storage functions, with the model reply supplied here.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
 
 import pytest
 
+from app.learning.service import KnowledgeService
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.user_paths import resolve_user_task_folder
+from app.vibe_study.artifacts import VibeArtifacts
+from app.vibe_study.explanations import store_explanation
+from app.vibe_study.retell import RetellDraft, Subject, draft_retell, resolve_subject, store_retell
+from app.vibe_study.schemas import (
+    ExplanationBody,
+    RetellInput,
+    RetellResult,
+    StoredTree,
+)
 from tests.cheatsheet.conftest import (
     Learner,
     Teacher,
@@ -20,7 +29,6 @@ from tests.cheatsheet.conftest import (
     learner,
     learners,
     other_learner,
-    set_balance,
     teacher,
 )
 
@@ -51,42 +59,9 @@ def judgement(correct: bool = True, **overrides) -> str:
     return json.dumps(reply)
 
 
-class FakeChat:
-    """The gateway chat service: records each call and answers with `reply`."""
-
-    def __init__(self) -> None:
-        self.reply = judgement()
-        self.failure: Exception | None = None
-        self.during: Callable[[], None] | None = None
-        self.calls: list[dict] = []
-        self.opened: list[tuple] = []
-        self.attributions: list = []
-
-    def get_chat_service(self, clerk_user_id, provider_id, model, capability, *, attribution):
-        self.opened.append((clerk_user_id, provider_id, model))
-        self.attributions.append(attribution)
-        return self
-
-    def generate_response(self, **kwargs) -> dict:
-        self.calls.append(kwargs)
-        if self.during:
-            self.during()
-        if self.failure:
-            raise self.failure
-        return {"choices": [{"message": {"content": self.reply}}]}
-
-    @property
-    def prompt(self) -> str:
-        return self.calls[-1]["messages"][1]["content"]
-
-
 @pytest.fixture
-def chat(monkeypatch, learners) -> FakeChat:
-    fake = FakeChat()
-    monkeypatch.setattr("app.gateway.service.get_chat_service", fake.get_chat_service)
-    for user in learners:
-        set_balance(user.clerk_user_id, 100)
-    return fake
+def service(knowledge) -> KnowledgeService:
+    return KnowledgeService(knowledge)
 
 
 def put_named_note(user: Learner, task_id: str = TASK, name: str = "Memory") -> None:
@@ -95,20 +70,25 @@ def put_named_note(user: Learner, task_id: str = TASK, name: str = "Memory") -> 
     assert UniversalFileHandler.write_file(path, "# Heading\n\nThe TLB caches translations.\n", require_s3_sync=True)
 
 
-def put_explanation(user: Learner, task_id: str = TASK, summary: str = SUMMARY) -> str:
+def save_explanation(user: Learner, task_id: str = TASK, summary: str = SUMMARY, **overrides) -> dict:
+    """Store a whiteboard explanation and return the stored document, with its `created_at`."""
+    fields = {
+        "mode": "steps",
+        "summary": summary,
+        "diagram": {"title": "Lookup", "alt": "CPU to TLB", "svg": SVG},
+        "steps": STEPS,
+        "model": "test-model",
+    }
+    fields.update(overrides)
+    store_explanation(user.username, user.clerk_user_id, task_id, ExplanationBody(**fields))
+    stored = VibeArtifacts(user.username).read_explanation(task_id)
+    assert stored is not None
+    return stored
+
+
+def put_explanation(user: Learner, task_id: str = TASK, summary: str = SUMMARY, **overrides) -> str:
     """Store a whiteboard explanation and return its `created_at`."""
-    response = user.client().put(
-        f"/api/vibe-study/notes/{task_id}/explanation",
-        json={
-            "mode": "steps",
-            "summary": summary,
-            "diagram": {"title": "Lookup", "alt": "CPU to TLB", "svg": SVG},
-            "steps": STEPS,
-            "model": "test-model",
-        },
-    )
-    assert response.status_code == 200, response.text
-    return response.json()["created_at"]
+    return save_explanation(user, task_id, summary, **overrides)["created_at"]
 
 
 def card(card_id: str = "cardaaaa", **overrides) -> dict:
@@ -133,20 +113,79 @@ def card(card_id: str = "cardaaaa", **overrides) -> dict:
     return body
 
 
-def put_tree(user: Learner, owner: str, nodes: list[dict]) -> None:
-    """`owner` is `notes/<task_id>` or `points/<point_id>`."""
-    response = user.client().put(f"/api/vibe-study/{owner}/tree", json={"base_version": 0, "nodes": nodes})
-    assert response.status_code == 200, response.text
+def put_tree(user: Learner, owner: str, nodes: list[dict]) -> int:
+    """Write `owner`'s study tree straight to storage; `owner` is `notes/<task_id>` or `points/<point_id>`."""
+    folder, key = owner.split("/", 1)
+    scope = "note" if folder == "notes" else "point"
+    artifacts = VibeArtifacts(user.username)
+    stored = artifacts.read_tree(key, scope=scope)
+    version = (stored["version"] if stored else 0) + 1
+    tree = StoredTree(note_scoped=scope == "note", version=version, nodes=nodes)
+    artifacts.write_tree(
+        key, {"version": tree.version, "nodes": [node.model_dump() for node in tree.nodes]}, scope=scope
+    )
+    return tree.version
 
 
-def retell(target: dict, **overrides) -> dict:
-    body = {
-        "mode": "retell",
-        "target": target,
-        "retelling": RETELLING,
-        "language": "en",
-        "provider": "builtin",
-        "model": "test-model",
-    }
-    body.update(overrides)
-    return body
+def retell_input(target: dict, /, **overrides) -> RetellInput:
+    """A retell input with the standard retelling and language; overrides change its fields."""
+    fields = {"kind": "retell", "mode": "retell", "target": target, "retelling": RETELLING, "language": "en"}
+    fields.update(overrides)
+    return RetellInput(**fields)
+
+
+def retell_subject(user: Learner, service: KnowledgeService, target: dict, *, task_id: str = TASK) -> Subject | None:
+    """The stored content a retell target names, or None when it was replaced or removed."""
+    request = retell_input(target)
+    return resolve_subject(user.current_user, VibeArtifacts(user.username), service, task_id, request.target)
+
+
+def draft_for(
+    user: Learner,
+    service: KnowledgeService,
+    target: dict,
+    *,
+    reply: str | None = None,
+    entry_id: str = "entryaaa1",
+    mode: str = "retell",
+    language: str = "en",
+    retelling: str = RETELLING,
+    task_id: str = TASK,
+) -> RetellDraft | None:
+    """The judged draft of a retell target, or None when the target was replaced or removed."""
+    request = retell_input(target, mode=mode, language=language, retelling=retelling)
+    subject = resolve_subject(
+        user.current_user, VibeArtifacts(user.username), service, task_id, request.target
+    )
+    if subject is None:
+        return None
+    stem = subject.stem(request.mode, request.language)
+    return draft_retell(subject, stem, request, reply if reply is not None else judgement(), entry_id=entry_id)
+
+
+def retell_now(
+    user: Learner,
+    service: KnowledgeService,
+    target: dict,
+    *,
+    reply: str | None = None,
+    entry_id: str = "entryaaa1",
+    mode: str = "retell",
+    language: str = "en",
+    retelling: str = RETELLING,
+    task_id: str = TASK,
+) -> RetellResult:
+    """Judge `target` with `reply` and store the retelling and its knowledge evidence."""
+    draft = draft_for(
+        user,
+        service,
+        target,
+        reply=reply,
+        entry_id=entry_id,
+        mode=mode,
+        language=language,
+        retelling=retelling,
+        task_id=task_id,
+    )
+    assert draft is not None, "The retell target was replaced or removed"
+    return store_retell(user.current_user, VibeArtifacts(user.username), service, task_id, draft)

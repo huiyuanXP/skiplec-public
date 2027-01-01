@@ -6,7 +6,7 @@ import { AuthProvider, useAuth } from './AuthContext'
 import { DisplayNameDialog } from '../components/DisplayNameDialog'
 import { Login } from '../pages/Login/Login'
 import { ApiError } from '../services/api/client'
-import { accountSession } from '../lib/accountSession'
+import { accountSession, onSignOut } from '../lib/accountSession'
 
 const mocks = vi.hoisted(() => ({
   signedIn: false,
@@ -166,6 +166,22 @@ describe('Clerk first-login handoff', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Log out' })) })
     expect(mocks.setToolbarPreferencesUser).toHaveBeenLastCalledWith(null)
     expect(accountSession.getSnapshot()).toBeNull()
+  })
+
+  it('tells plugins to stop before clearing the auth token on logout', async () => {
+    startRetrySession()
+    render(<Harness />)
+    await act(async () => {})
+    const tokenSeen: Array<string | null | undefined> = []
+    const stop = onSignOut(() => tokenSeen.push(mocks.setAuthToken.mock.calls.at(-1)?.[0]))
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Log out' })) })
+      expect(tokenSeen).toHaveLength(1)
+      expect(tokenSeen[0]).not.toBeNull()
+      expect(mocks.setAuthToken).toHaveBeenLastCalledWith(null)
+    } finally {
+      stop()
+    }
   })
 
   it('clears the toolbar preference owner when a switched session cannot authenticate', async () => {

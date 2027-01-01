@@ -9,7 +9,7 @@ from typing import Any
 from app.chat.schemas import Message
 from app.gateway import catalog as gateway_catalog
 from app.gateway.billing import CallAttribution
-from app.gateway.capabilities import Capability
+from app.gateway.capabilities import Capability, messages_capability
 from app.gateway.service import get_chat_service, get_chat_service_for_config
 from app.llm.base_service import BaseGPTService
 from app.llm.endpoint_config_service import (
@@ -90,7 +90,10 @@ class GPTHandler:
         cancel_event: threading.Event | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        service = self.get_service_for_user(clerk_user_id, provider_id, model, attribution=attribution)
+        capability = messages_capability([message for message in messages if isinstance(message, dict)])
+        service = self.get_service_for_user(
+            clerk_user_id, provider_id, model, capability=capability, attribution=attribution
+        )
         return service.generate_response(
             messages=messages,
             model=model,

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -26,6 +26,7 @@ from app.knowledge_map.models import (
     LearnedIn,
     NoteMap,
     NotePoint,
+    NoteSuggestion,
     Occurrence,
     PointNote,
     PointNotes,
@@ -40,6 +41,8 @@ from app.learning.models import KnowledgePoint, MatchPoint
 from app.learning.relations import RelationKind, RelationRow, RelationState, accepted_edges
 from app.learning.scheduling import ReviewState, needs_attention
 from app.learning.service import PointNames
+from app.learning.suggestion_tasks import suggestions_enabled
+from app.learning.suggestions import DefinitionSource
 from app.persistence.courses import CourseRecord
 
 # Reading is bounded: every note is an object-store read.
@@ -52,6 +55,8 @@ class MapKnowledge(Protocol):
     """The slice of `KnowledgeStore` the maps read."""
 
     def get_point(self, clerk_user_id: str, point_id: str) -> KnowledgePoint | None: ...
+
+    def get_points(self, clerk_user_id: str, point_ids: Sequence[str]) -> list[KnowledgePoint]: ...
 
     def list_match_points(self, clerk_user_id: str) -> list[MatchPoint]: ...
 
@@ -78,28 +83,28 @@ class _Scan:
     title_heading: Heading | None
     # point id -> section id (None = before the first heading, or under the title) -> count
     counts: dict[str, Counter[str | None]]
-    # point ids in order of first occurrence
     order: list[str]
+    reader_counts: dict[str, Counter[str | None]]
 
 
-def _scan(task_id: str, text: str, names: PointNames) -> _Scan:
+def _scan(task_id: str, text: str, names: PointNames, reader_names: PointNames | None = None) -> _Scan:
     headings = parse_headings(text)
     title = next((heading for heading in headings if heading.level == 1), None)
-    counts: dict[str, Counter[str | None]] = {}
-    order: list[str] = []
     visible, starts, sources = visible_text(text)
-    occurrences = names.find(task_id, visible)
-    if not occurrences:
-        return _Scan(headings, title, counts, order)
-    for occurrence in occurrences:
-        # ATX headings start a block, so the block's source line identifies the section.
-        heading = section_at(headings, sources[bisect_right(starts, occurrence.start) - 1])
-        section_id = None if heading is None or heading == title else heading.id
-        if occurrence.key not in counts:
-            counts[occurrence.key] = Counter()
-            order.append(occurrence.key)
-        counts[occurrence.key][section_id] += 1
-    return _Scan(headings, title, counts, order)
+
+    def count(matcher: PointNames) -> dict[str, Counter[str | None]]:
+        counts: dict[str, Counter[str | None]] = {}
+        for occurrence in matcher.find(task_id, visible):
+            # ATX headings start a block, so the block's source line identifies the section.
+            heading = section_at(headings, sources[bisect_right(starts, occurrence.start) - 1])
+            section_id = None if heading is None or heading == title else heading.id
+            if occurrence.key not in counts:
+                counts[occurrence.key] = Counter()
+            counts[occurrence.key][section_id] += 1
+        return counts
+
+    counts = count(names)
+    return _Scan(headings, title, counts, list(counts), count(reader_names) if reader_names else {})
 
 
 def _edge(row: RelationRow) -> Edge:
@@ -158,8 +163,13 @@ class KnowledgeMapService:
         points = {point.id: point for point in self._knowledge.list_match_points(self._user)}
         relations = self._relations.list_rows(self._user, RelationState.ACCEPTED)
         prerequisites = accepted_edges(relations, RelationKind.PREREQUISITE)
-        names = PointNames(points.values(), knowledge_backend.get_suggestion_store().meanings(self._user))
-        scan = _scan(task_id, note.text, names)
+        store = knowledge_backend.get_suggestion_store()
+        meanings = store.meanings(self._user)
+        waiting = store.list_match_suggestions(self._user, task_id)
+        # A longer suggestion can win a match in the reader while the map still needs the confirmed point.
+        names = PointNames(points.values(), meanings)
+        reader_names = PointNames(points.values(), meanings, waiting) if waiting else None
+        scan = _scan(task_id, note.text, names, reader_names)
 
         # Direct prerequisites of the note's points join the map, so the links to earlier lessons show.
         related = sorted(
@@ -171,17 +181,22 @@ class KnowledgeMapService:
             },
             key=lambda point_id: points[point_id].term_key,
         )
-        learned, truncated = self._learned_earlier(task_id, course_id, refs, set(scan.order) | set(related), names)
+        point_ids = [*scan.order, *related]
+        learned, truncated = self._learned_earlier(task_id, course_id, refs, set(point_ids), names)
 
         sections = self._sections(scan)
         nodes: list[NotePoint] = []
-        for point_id in [*scan.order, *related]:
+        for point in self._knowledge.get_points(self._user, point_ids):
+            point_id = point.id
             in_note = point_id in scan.counts
             earlier = learned.get(point_id)
             status: PointStatus = "reviewed" if earlier else ("new" if in_note else "unmet")
             nodes.append(
                 NotePoint(
                     **self._point(points[point_id]),
+                    definition=point.definition,
+                    definition_source=DefinitionSource(point.definition_source),
+                    source_url=point.source_url,
                     in_note=in_note,
                     status=status,
                     occurrences=_occurrences(task_id, scan.counts[point_id]) if in_note else [],
@@ -189,12 +204,29 @@ class KnowledgeMapService:
                 )
             )
         present = {node.id for node in nodes}
+        suggestion_ids = [key for key in scan.reader_counts if key not in points]
+        details = store.get_waiting(self._user, suggestion_ids) if suggestion_ids else {}
         return NoteMap(
             task_id=task_id,
             title=note.title,
             course_id=course_id,
             sections=sections,
             points=nodes,
+            suggestions=[
+                NoteSuggestion(
+                    id=item.id,
+                    term=item.term,
+                    kind=item.kind,
+                    definition=item.definition,
+                    aliases=list(item.aliases),
+                    source_url=item.source_url,
+                    definition_source=item.definition_source,
+                    occurrences=_occurrences(task_id, scan.reader_counts[key]),
+                )
+                for key in suggestion_ids
+                if (item := details.get(key)) is not None
+            ],
+            suggestions_enabled=suggestions_enabled(self._user, task_id),
             # A prerequisite edge explains a point of this note; the other kinds only link points
             # that are already on the map.
             edges=[

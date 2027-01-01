@@ -20,8 +20,9 @@ from app.notes.trash_store import _transaction
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.s3_service import S3Service
 from app.shared.user_paths import get_user_app_path
+from app.vibe_study.artifacts import VibeArtifacts
 from app.vibe_study.branches import open_tree
-from app.vibe_study.schemas import BranchNode, NoteTreeBody
+from app.vibe_study.schemas import BranchNode
 from tests.conftest import create_user, delete_user
 
 
@@ -171,8 +172,12 @@ def nested_branches(account: tuple[str, str]) -> Iterator[tuple[Artifact, dict[s
         child = BranchNode(
             id="child1", parent_id=parent.id, anchor_text="子", answer="x" * 1200, model="test", created_at="today"
         )
+        VibeArtifacts(owner).write_tree(
+            "task1",
+            {"version": 1, "nodes": [parent.model_dump(), child.model_dump()]},
+            scope="note",
+        )
         with open_tree(owner, clerk, "note", "task1") as tree:
-            tree.save(NoteTreeBody(base_version=0, nodes=[parent, child]))
             first = tree.trash(child.id, tree.version)
             second = tree.trash(parent.id, tree.version)
         # The retention order uses whole seconds, even for deletions in one transaction.

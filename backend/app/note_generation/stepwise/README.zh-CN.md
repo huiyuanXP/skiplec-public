@@ -35,9 +35,9 @@
 
 ## 逐图草稿
 
-[task_folders.py](../../shared/task_folders.py) 定义暂存目录 `.stepwise` 和草稿目录 `.regenerate`。`note_folder` 从来源任务的暂存路径找到笔记目录。每张课件页或截图描述完成时，`PictureProcessingAgent` 先把含 `input_sha256` 的 JSON 写入笔记的 `.regenerate/slides_img/` 或 `.regenerate/frames/`，再写入暂存目录。即使 worker 被终止，已写入的草稿也能供下一次运行使用。
+[task_folders.py](../../shared/task_folders.py) 定义暂存目录 `.stepwise` 和草稿目录 `.regenerate`。`note_folder` 从来源任务的暂存路径找到笔记目录。每张课件页或截图描述完成时，[图片描述步骤](../../document_parsing/README.zh-CN.md#图片描述与发布)先把含 `input_sha256` 的 JSON 写入笔记的 `.regenerate/slides_img/` 或 `.regenerate/frames/`，再写入暂存目录。即使 worker 被终止，已写入的草稿也能供下一次运行使用。
 
-- 上次 `run.json` 中该步骤仍为 `regenerate` 时，继续运行会先查逐图草稿。图片内容与提示词匹配时把草稿写回暂存目录，否则再查暂存目录的逐图检查点。PDF 或截图分析过期时，`_copy_page_checkpoints` 从正式目录带入逐图检查点。切换渲染器后，按[页图和来源核对规则](../../document_parsing/README.zh-CN.md#取消后重试与付费调用)分别处理正式页图和更换课件后保存的草稿。存储读写失败会停止派发，重试时重新核对。草稿和暂存检查点都未命中才调用模型。
+- 上次 `run.json` 中该步骤仍为 `regenerate` 时，继续运行会先查逐图草稿。图片内容与提示词匹配时把草稿写回暂存目录，否则再查暂存目录的逐图检查点。PDF 或截图分析过期时，`_copy_page_checkpoints` 从正式目录带入逐图检查点。切换渲染器后，按[页图和来源核对规则](../../document_parsing/README.zh-CN.md#解析断点)分别处理正式页图和更换课件后保存的草稿。存储读写失败会停止派发，重试时重新核对。草稿和暂存检查点都未命中才调用模型。
 - 来源提交成功后将该步骤记为 `keep` 并清理对应草稿。主动重做已完成步骤时，派发前用 `draft.clear(..., strict=True)` 清除该来源的旧草稿，清理失败就停止派发。来源未变时会重新描述所有选中图片。
 
 ## 验证
@@ -50,4 +50,4 @@ pytest tests/notes/test_stepwise_regenerate_api.py tests/notes/test_stepwise_pag
 
 [`test_stepwise_page_drafts.py`](../../../tests/notes/test_stepwise_page_drafts.py) 用真实的 PDF 转图、图片描述处理和网关账本验证中断、取消与换图后的付费调用次数。
 
-`test_stepwise_regenerate_api.py` 验证接口、来源步骤与失败回滚，`test_stepwise_draft.py` 验证草稿复用，[过期来源测试](../../../tests/notes/test_stepwise_stale_sources.py)验证 `stale` 标记，`test_stream_database_outage.py` 验证保存期间的数据库中断与替换 `note.md` 的提交点。相关行为另见 [picture agent 测试](../../../tests/note_generation/test_picture_agent.py)、[图片记账测试](../../../tests/document_parsing/test_image_metering.py)、[stream deadline socket](../../../tests/gateway/test_stream_deadline_socket.py) 和 [chaptered/README.md](../chaptered/README.zh-CN.md#替换-pdf-后的引用哈希)。
+`test_stepwise_regenerate_api.py` 验证接口、来源步骤与失败回滚，`test_stepwise_draft.py` 验证草稿复用，[过期来源测试](../../../tests/notes/test_stepwise_stale_sources.py)验证 `stale` 标记，`test_stream_database_outage.py` 验证保存期间的数据库中断与替换 `note.md` 的提交点。相关行为另见 [图片描述测试](../../../tests/document_parsing/test_image_descriptions.py)、[图片记账测试](../../../tests/document_parsing/test_image_metering.py)、[stream deadline socket](../../../tests/gateway/test_stream_deadline_socket.py) 和 [chaptered/README.md](../chaptered/README.zh-CN.md#替换-pdf-后的引用哈希)。

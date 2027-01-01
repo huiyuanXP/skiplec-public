@@ -1,6 +1,199 @@
 {
   "operations": [
     {
+      "name": "agent.cancel",
+      "description": "Stop a plugin turn and retain its partial response.",
+      "scope": "agents:run",
+      "side_effect": "write",
+      "idempotent": true,
+      "plugin_only": false,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "TurnRequest",
+        "type": "object"
+      }
+    },
+    {
+      "name": "agent.get",
+      "description": "Read a plugin turn and the next page of events after a sequence number.",
+      "scope": "agents:read",
+      "side_effect": "read",
+      "idempotent": true,
+      "plugin_only": false,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "after": {
+            "default": 0,
+            "minimum": 0,
+            "title": "After",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "GetAgent",
+        "type": "object"
+      }
+    },
+    {
+      "name": "agent.start",
+      "description": "Start one Agent turn under a plugin purpose.",
+      "scope": "agents:run",
+      "side_effect": "write",
+      "idempotent": false,
+      "plugin_only": true,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "$defs": {
+          "Message": {
+            "additionalProperties": false,
+            "properties": {
+              "role": {
+                "enum": [
+                  "system",
+                  "user",
+                  "assistant"
+                ],
+                "title": "Role",
+                "type": "string"
+              },
+              "content": {
+                "title": "Content",
+                "type": "string"
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ],
+            "title": "Message",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/$defs/Message"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "system": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "System"
+          },
+          "workspaces": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Workspaces",
+            "type": "array"
+          },
+          "write_tier": {
+            "default": "read",
+            "enum": [
+              "read",
+              "propose",
+              "auto"
+            ],
+            "title": "Write Tier",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^:\\x00]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "context": {
+            "additionalProperties": true,
+            "title": "Context",
+            "type": "object"
+          }
+        },
+        "required": [
+          "purpose",
+          "messages"
+        ],
+        "title": "StartAgent",
+        "type": "object"
+      }
+    },
+    {
       "name": "artifact.diff",
       "description": "Review text or JSON changes between two versions, defaulting the target to the current head.",
       "scope": "artifacts:read",
@@ -1571,7 +1764,7 @@
     },
     {
       "name": "knowledge.suggest_from_note",
-      "description": "Propose knowledge points from a note's text. changed=true after the note was generated or edited starts a scan; changed=false only continues a note that already has a scan row.",
+      "description": "Propose knowledge points from a note's text. enable=true turns on automatic annotation for this note and starts a scan. state=off means automatic annotation is disabled for this note. With annotation enabled, changed=true starts a scan after generation or an edit. changed=false resumes an existing scan.",
       "scope": "knowledge:write",
       "side_effect": "write",
       "idempotent": true,
@@ -1581,17 +1774,22 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "changed": {
+            "default": false,
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "enable": {
+            "default": false,
+            "title": "Enable",
+            "type": "boolean"
+          },
           "task_id": {
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[^\\x00]*$",
             "title": "Task Id",
             "type": "string"
-          },
-          "changed": {
-            "default": false,
-            "title": "Changed",
-            "type": "boolean"
           }
         },
         "required": [
@@ -1753,6 +1951,131 @@
           "answer_id"
         ],
         "title": "VoidAnswer",
+        "type": "object"
+      }
+    },
+    {
+      "name": "model.invoke",
+      "description": "Generate one reply for a plugin purpose and optionally validate its JSON object.",
+      "scope": "models:invoke",
+      "side_effect": "write",
+      "idempotent": false,
+      "plugin_only": true,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "$defs": {
+          "Message": {
+            "additionalProperties": false,
+            "properties": {
+              "role": {
+                "enum": [
+                  "system",
+                  "user",
+                  "assistant"
+                ],
+                "title": "Role",
+                "type": "string"
+              },
+              "content": {
+                "title": "Content",
+                "type": "string"
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ],
+            "title": "Message",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/$defs/Message"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "max_tokens": {
+            "default": 8192,
+            "exclusiveMinimum": 0,
+            "maximum": 65536,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output Schema"
+          },
+          "timeout_seconds": {
+            "default": 50.0,
+            "exclusiveMinimum": 0,
+            "maximum": 900,
+            "title": "Timeout Seconds",
+            "type": "number"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "purpose",
+          "messages"
+        ],
+        "title": "InvokeModel",
         "type": "object"
       }
     },
@@ -2988,6 +3311,75 @@
       }
     },
     {
+      "name": "plugin.list",
+      "description": "List installed plugins, their contributions and this account's settings and delivery errors.",
+      "scope": "plugins:read",
+      "side_effect": "read",
+      "idempotent": true,
+      "plugin_only": false,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "ListPlugins",
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugin.retry_events",
+      "description": "Requeue failed events for a plugin on this account.",
+      "scope": "plugins:write",
+      "side_effect": "write",
+      "idempotent": true,
+      "plugin_only": false,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin_id": {
+            "title": "Plugin Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_id"
+        ],
+        "title": "PluginRequest",
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugin.set_enabled",
+      "description": "Enable or disable a plugin for this account. Disabling stops its turns and jobs.",
+      "scope": "plugins:write",
+      "side_effect": "write",
+      "idempotent": true,
+      "plugin_only": false,
+      "undo": "none",
+      "mode": "sync",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin_id": {
+            "title": "Plugin Id",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plugin_id",
+          "enabled"
+        ],
+        "title": "SetEnabled",
+        "type": "object"
+      }
+    },
+    {
       "name": "plugin_document.delete",
       "description": "Move a plugin document to the trash.",
       "scope": "plugin_documents:write",
@@ -3445,7 +3837,7 @@
     },
     {
       "name": "recipe.get",
-      "description": "Get the ordered steps, prompts, available tools and output formats for a recommended recipe.",
+      "description": "Get the parameter schema, ordered steps, prompts, tools and output formats for a recommended recipe.",
       "scope": "artifacts:read",
       "side_effect": "read",
       "idempotent": true,
@@ -3500,6 +3892,7 @@
           },
           "similarity_threshold": {
             "default": 5,
+            "description": "Maximum perceptual hash distance for an image to count as a repeat of the last kept image.",
             "minimum": 0,
             "title": "Similarity Threshold",
             "type": "integer"
@@ -3746,6 +4139,13 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "similarity_threshold": {
+            "default": 5,
+            "description": "Maximum perceptual hash distance for an image to count as a repeat of the last kept image.",
+            "minimum": 0,
+            "title": "Similarity Threshold",
+            "type": "integer"
+          },
           "task_id": {
             "title": "Task Id",
             "type": "string"
@@ -3760,12 +4160,6 @@
             "default": "",
             "title": "Provider",
             "type": "string"
-          },
-          "similarity_threshold": {
-            "default": 5,
-            "minimum": 0,
-            "title": "Similarity Threshold",
-            "type": "integer"
           }
         },
         "required": [
@@ -4589,6 +4983,9 @@
     "title": "Operations",
     "type": "object",
     "required": [
+      "agent.cancel",
+      "agent.get",
+      "agent.start",
       "artifact.diff",
       "artifact.get",
       "artifact.history",
@@ -4621,6 +5018,7 @@
       "knowledge.undo",
       "knowledge.update",
       "knowledge.void_answer",
+      "model.invoke",
       "note.apply_edit",
       "note.build_source_index",
       "note.chapter_skeleton",
@@ -4641,6 +5039,9 @@
       "paper.reorder_folders",
       "paper.translate_blocks",
       "paper.update_folder",
+      "plugin.list",
+      "plugin.retry_events",
+      "plugin.set_enabled",
       "plugin_document.delete",
       "plugin_document.export",
       "plugin_document.get",
@@ -4675,6 +5076,54 @@
     ],
     "additionalProperties": false,
     "properties": {
+      "agent.cancel": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/TurnRequest"
+          },
+          "output": {
+            "$ref": "#/$defs/AgentTurn"
+          }
+        }
+      },
+      "agent.get": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/GetAgent"
+          },
+          "output": {
+            "$ref": "#/$defs/AgentResult"
+          }
+        }
+      },
+      "agent.start": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/StartAgent"
+          },
+          "output": {
+            "$ref": "#/$defs/AgentTurn"
+          }
+        }
+      },
       "artifact.diff": {
         "type": "object",
         "required": [
@@ -5187,6 +5636,22 @@
           }
         }
       },
+      "model.invoke": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/InvokeModel"
+          },
+          "output": {
+            "$ref": "#/$defs/ModelReply"
+          }
+        }
+      },
       "note.apply_edit": {
         "type": "object",
         "required": [
@@ -5504,6 +5969,54 @@
           },
           "output": {
             "$ref": "#/$defs/PaperFolderResponse"
+          }
+        }
+      },
+      "plugin.list": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/ListPlugins"
+          },
+          "output": {
+            "$ref": "#/$defs/PluginList"
+          }
+        }
+      },
+      "plugin.retry_events": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/PluginRequest"
+          },
+          "output": {
+            "$ref": "#/$defs/RetriedEvents"
+          }
+        }
+      },
+      "plugin.set_enabled": {
+        "type": "object",
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/$defs/SetEnabled"
+          },
+          "output": {
+            "$ref": "#/$defs/PluginView"
           }
         }
       },
@@ -6005,6 +6518,95 @@
       }
     },
     "$defs": {
+      "AgentResult": {
+        "properties": {
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "stopped",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "output_truncated": {
+            "default": false,
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "events": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "content",
+          "output_truncated",
+          "error",
+          "error_kind",
+          "events",
+          "next"
+        ],
+        "title": "AgentResult",
+        "type": "object"
+      },
+      "AgentTurn": {
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "stopped",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id",
+          "session_id",
+          "status"
+        ],
+        "title": "AgentTurn",
+        "type": "object"
+      },
       "AnswerResponse": {
         "properties": {
           "id": {
@@ -7423,6 +8025,7 @@
           },
           "similarity_threshold": {
             "default": 5,
+            "description": "Maximum perceptual hash distance for an image to count as a repeat of the last kept image.",
             "minimum": 0,
             "type": "integer"
           }
@@ -7518,6 +8121,12 @@
       "DescribePages": {
         "additionalProperties": false,
         "properties": {
+          "similarity_threshold": {
+            "default": 5,
+            "description": "Maximum perceptual hash distance for an image to count as a repeat of the last kept image.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "task_id": {
             "type": "string"
           },
@@ -7529,11 +8138,6 @@
           "provider": {
             "default": "",
             "type": "string"
-          },
-          "similarity_threshold": {
-            "default": 5,
-            "minimum": 0,
-            "type": "integer"
           }
         },
         "required": [
@@ -7896,6 +8500,26 @@
         "title": "FolderListResponse",
         "type": "object"
       },
+      "GetAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "after": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "GetAgent",
+        "type": "object"
+      },
       "GetArtifact": {
         "additionalProperties": false,
         "properties": {
@@ -8218,6 +8842,87 @@
           "retried_count"
         ],
         "title": "ImageRetryResult",
+        "type": "object"
+      },
+      "InvokeModel": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "type": "string"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/$defs/Message"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_tokens": {
+            "default": 8192,
+            "exclusiveMinimum": 0,
+            "maximum": 65536,
+            "type": "integer"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "timeout_seconds": {
+            "default": 50.0,
+            "exclusiveMinimum": 0,
+            "maximum": 900,
+            "type": "number"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "purpose",
+          "messages"
+        ],
+        "title": "InvokeModel",
         "type": "object"
       },
       "JobCancellation": {
@@ -8561,6 +9266,12 @@
           }
         },
         "title": "ListPluginDocuments",
+        "type": "object"
+      },
+      "ListPlugins": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "ListPlugins",
         "type": "object"
       },
       "ListPoints": {
@@ -8973,6 +9684,68 @@
           "report"
         ],
         "title": "MergeResult",
+        "type": "object"
+      },
+      "Message": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "system",
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "Message",
+        "type": "object"
+      },
+      "ModelReply": {
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "type": "integer"
+          },
+          "completion_tokens": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text",
+          "data",
+          "model",
+          "provider",
+          "prompt_tokens",
+          "completion_tokens"
+        ],
+        "title": "ModelReply",
         "type": "object"
       },
       "NoteArtifact": {
@@ -9887,6 +10660,143 @@
         "title": "PluginDocumentVersions",
         "type": "object"
       },
+      "PluginList": {
+        "properties": {
+          "plugins": {
+            "items": {
+              "$ref": "#/$defs/PluginView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plugins"
+        ],
+        "title": "PluginList",
+        "type": "object"
+      },
+      "PluginPurpose": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "usage_label": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "usage_label"
+        ],
+        "title": "PluginPurpose",
+        "type": "object"
+      },
+      "PluginRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_id"
+        ],
+        "title": "PluginRequest",
+        "type": "object"
+      },
+      "PluginView": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "text": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "offline",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "default_enabled": {
+            "type": "boolean"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "purposes": {
+            "items": {
+              "$ref": "#/$defs/PluginPurpose"
+            },
+            "type": "array"
+          },
+          "failed_events": {
+            "type": "integer"
+          },
+          "last_event_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "text",
+          "status",
+          "error",
+          "enabled",
+          "default_enabled",
+          "permissions",
+          "operations",
+          "purposes",
+          "failed_events",
+          "last_event_error"
+        ],
+        "title": "PluginView",
+        "type": "object"
+      },
       "PointChangeSummary": {
         "properties": {
           "change_id": {
@@ -10660,6 +11570,17 @@
           "description": {
             "type": "string"
           },
+          "params_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "steps": {
             "items": {
               "$ref": "#/$defs/RecipeStep"
@@ -10670,6 +11591,7 @@
         "required": [
           "name",
           "description",
+          "params_schema",
           "steps"
         ],
         "title": "RecipeDetail",
@@ -11150,6 +12072,18 @@
         "title": "RestorePoints",
         "type": "object"
       },
+      "RetriedEvents": {
+        "properties": {
+          "retried": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retried"
+        ],
+        "title": "RetriedEvents",
+        "type": "object"
+      },
       "RetryImages": {
         "additionalProperties": false,
         "properties": {
@@ -11555,6 +12489,23 @@
         "title": "SectionSkeleton",
         "type": "object"
       },
+      "SetEnabled": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plugin_id",
+          "enabled"
+        ],
+        "title": "SetEnabled",
+        "type": "object"
+      },
       "SourceContent": {
         "properties": {
           "task_id": {
@@ -11790,6 +12741,96 @@
         "title": "SourceResponse",
         "type": "object"
       },
+      "StartAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "type": "string"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/$defs/Message"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "system": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "workspaces": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "write_tier": {
+            "default": "read",
+            "enum": [
+              "read",
+              "propose",
+              "auto"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[^:\\x00]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "context": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "purpose",
+          "messages"
+        ],
+        "title": "StartAgent",
+        "type": "object"
+      },
       "StartJob": {
         "additionalProperties": false,
         "properties": {
@@ -11926,15 +12967,19 @@
       "SuggestFromNote": {
         "additionalProperties": false,
         "properties": {
+          "changed": {
+            "default": false,
+            "type": "boolean"
+          },
+          "enable": {
+            "default": false,
+            "type": "boolean"
+          },
           "task_id": {
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[^\\x00]*$",
             "type": "string"
-          },
-          "changed": {
-            "default": false,
-            "type": "boolean"
           }
         },
         "required": [
@@ -12111,7 +13156,8 @@
           "state": {
             "enum": [
               "idle",
-              "running"
+              "running",
+              "off"
             ],
             "type": "string"
           },
@@ -12219,6 +13265,7 @@
           "cheatsheet_generation",
           "relation_extraction",
           "term_extraction",
+          "plugin",
           "account_export",
           "paper_parse",
           "note",
@@ -12329,6 +13376,21 @@
           "text"
         ],
         "title": "TranscriptSegment",
+        "type": "object"
+      },
+      "TurnRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "TurnRequest",
         "type": "object"
       },
       "UndoChange": {

@@ -194,11 +194,17 @@ def _discard_copy(username: str, new_id: str, written: list[str]) -> None:
     sync_projection(delete_note, username, new_id)
 
 
-def _cleanup_failed_copy(username: str, new_id: str, written: list[str]) -> None:
+def _cleanup_failed_copy(current_user: CurrentUser, new_id: str, written: list[str]) -> None:
     try:
-        _discard_copy(username, new_id, written)
+        _discard_copy(current_user.username, new_id, written)
     except Exception:
         logger.warning("Could not remove the partial copy %s", new_id, exc_info=True)
+    try:
+        from app.learning.knowledge_backend import get_suggestion_store
+
+        get_suggestion_store().delete_scan(current_user.clerk_user_id, new_id)
+    except Exception:
+        logger.warning("Could not remove the scan for partial copy %s", new_id, exc_info=True)
 
 
 def _register_copy(current_user: CurrentUser, new_id: str, source_id: str, title: str, source: dict) -> None:
@@ -240,6 +246,8 @@ def duplicate_note(
     The copy lives in the same folder and course, gets its own search index entry, and starts at
     note version 1. A failure part-way removes everything written so far.
     """
+    from app.learning.suggestion_tasks import disable_suggestions, suggestions_enabled
+
     _validated_task_id(task_id)
     username = current_user.username
     files = _task_files(username, task_id)
@@ -272,12 +280,14 @@ def duplicate_note(
     written: list[str] = []
     try:
         _copy_task_files(username, task_id, new_id, copied, written)
+        if not suggestions_enabled(current_user.clerk_user_id, task_id):
+            disable_suggestions(current_user.clerk_user_id, new_id)
         written.append(new_file_name)
         save_imported_note(username, new_id, new_file_name, new_content)
         _register_copy(current_user, new_id, task_id, title, source)
     except NamedLockTimeout as exc:
         logger.warning("Timed out waiting for note lock while duplicating note %s", task_id)
-        _cleanup_failed_copy(username, new_id, written)
+        _cleanup_failed_copy(current_user, new_id, written)
         raise HTTPException(
             status_code=503,
             detail="Another save is in progress for this note; retry shortly",
@@ -286,7 +296,7 @@ def duplicate_note(
     except Exception as exc:
         capture_error(exc, context="note-duplicate")
         logger.error("Failed to duplicate note %s: %s", task_id, exc)
-        _cleanup_failed_copy(username, new_id, written)
+        _cleanup_failed_copy(current_user, new_id, written)
         raise HTTPException(status_code=500, detail="Failed to duplicate note") from exc
 
     return NoteItem(

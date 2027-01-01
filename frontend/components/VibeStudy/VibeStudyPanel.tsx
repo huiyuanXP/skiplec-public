@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitBranch, Sparkles } from 'lucide-react'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -8,18 +8,18 @@ import { measuredCollapseMeasureClass, useMeasuredCollapse } from '@/hooks/useMe
 import { cn } from '@/lib/utils'
 import { controlBandButton, controlSegmentButton } from '@/components/ui/controls'
 import { PanelHeader } from '@/components/Workbench/PanelHeader'
-import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
+import type { BranchAnchor, VibeRunContext } from './vibeAgents'
 import type { ChatResourceScope } from '../../services/api'
 import type { VibeBranchNode } from '../../services/api/vibeStudyApi'
 import type { PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
-import { newNodeId } from '../../agents/vibeStudy/format'
+import { newNodeId } from '../../../agents/vibeStudy/format.ts'
 import { DeepDiveView, type StudyRequest } from './DeepDiveView'
-import type { BranchAnchor, StudyTarget } from './useStudyTree'
+import type { StudyTarget } from './useStudyTree'
 import { ExplainView } from './ExplainView'
 import { DefaultModelNotice } from '../DefaultModelNotice'
 import { ThinkingSelector } from '../ThinkingSelector'
 import { UserModelSelector } from '../UserModelSelector'
-import { noteScoped } from './vibeDocuments'
+import { noteScoped } from './vibeSessions'
 import { useObservable, useVibeRuntime } from './vibeRuntime'
 import { contentLabel } from '@/lib/contentLabel'
 
@@ -39,7 +39,6 @@ interface VibeStudyPanelProps {
   selection: PurposeModelSelection
   /** Why the selected model cannot serve Vibe Study; null when it can. */
   unavailableReason?: string | null
-  driver?: VibeRunContext['driver']
   deepLearn: DeepLearnRequest | null
   studySelection?: StudyRequest | null
   onRequestHandled?: () => void
@@ -59,6 +58,8 @@ function destination(value?: string) {
 
 export function VibeStudyPanel(props: VibeStudyPanelProps): JSX.Element {
   const { t } = useTranslation()
+  const { sync } = useVibeRuntime()
+  useLayoutEffect(sync, [sync, props.scope?.task_id])
   if (!props.scope)
     return (
       <div className="min-h-0 flex-1 overflow-y-auto px-4">
@@ -74,7 +75,6 @@ function Workspace({
   noteMarkdown,
   selection,
   unavailableReason = null,
-  driver,
   deepLearn,
   studySelection,
   onRequestHandled,
@@ -128,11 +128,10 @@ function Workspace({
             scope,
             model: selection.model,
             provider: selection.provider,
-            driver,
             thinking: selection.thinking,
           }
         : null,
-    [scope, selection.model, selection.provider, selection.thinking, driver, unavailableReason],
+    [scope, selection.model, selection.provider, selection.thinking, unavailableReason],
   )
   const contextRef = useRef(context)
   contextRef.current = context
@@ -330,7 +329,6 @@ function Workspace({
           noteMarkdown={noteMarkdown}
           context={context}
           readAttempt={readAttempt}
-          selection={selection}
           modelSlot={modelSelector}
           effortSlot={effortSelector}
           unavailableReason={unavailableReason}
@@ -372,7 +370,6 @@ function Workspace({
             <DeepDiveView
               target={{ kind: 'note', id: scope.task_id, title: noteTitle, taskId: scope.task_id }}
               context={context}
-              selection={selection}
               modelSlot={modelSelector}
               effortSlot={effortSelector}
               unavailableReason={unavailableReason}
@@ -396,7 +393,6 @@ function Workspace({
               key={point.id}
               target={{ ...point, taskId: scope.task_id }}
               context={context}
-              selection={selection}
               modelSlot={modelSelector}
               effortSlot={effortSelector}
               unavailableReason={unavailableReason}

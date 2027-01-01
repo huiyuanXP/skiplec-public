@@ -24,6 +24,7 @@ from app.gateway.errors import GatewayError
 from app.gateway.protocols import StreamAbort
 from app.kernel import operations as ops
 from app.main import app
+from app.persistence.sql_transaction import SqlTransaction
 
 PREFIX = "/api/agent/turns"
 REAL_CLI = node_process.CLI
@@ -38,6 +39,15 @@ lines.once('line', line => {
     if (model.id === 'limit') return send({event:'error',kind:'turn_limit'})
     if (model.id === 'empty') return send({event:'result'})
     if (model.id === 'thinking') return send({event:'result',stop_reason:'length'})
+    if (model.id === 'continue-first' || model.id === 'continue-second') {
+        const draft = model.id === 'continue-first' ? '第一稿' : '第二稿'
+        text(draft)
+        send({event:'step',step:{id:'n',kind:'note',text:draft}})
+        send({event:'step',step:{id:'t',kind:'tool',status:'running'}})
+        send({event:'step',step:{id:'t',kind:'tool',status:'done'}})
+        text(draft)
+        return send({event:'result',stop_reason:'stop'})
+    }
     text('草稿')
     if (model.id === 'hold') return
     if (model.id === 'kill') return setTimeout(() => process.kill(process.pid, 'SIGKILL'), 30)
@@ -510,6 +520,37 @@ def test_stop_aborts_real_gateway_stream_and_blocks_more_calls(kind, monkeypatch
     prepare.assert_called_once()
 
 
+def test_shutdown_leaves_an_unclaimed_plugin_turn_queued(kind, monkeypatch):
+    turn, _ = store.start(
+        turn_id="handoff",
+        session_id="handoff",
+        conversation_id=None,
+        clerk_user_id=kind.user,
+        kind="plugin",
+        provider="pi",
+        request={"plugin_id": "sample-kit"},
+        owner=None,
+    )
+    query = SqlTransaction.query
+    triggered = []
+
+    def query_then_drain(tx, sql, parameters=None):
+        rows = query(tx, sql, parameters)
+        if not triggered and "UPDATE agent_turns SET owner = :owner" in sql:
+            triggered.append(True)
+            runtime.begin_drain()
+        return rows
+
+    monkeypatch.setattr(SqlTransaction, "query", query_then_drain)
+    with runtime.lifespan():
+        runtime.dispatch_turn(turn)
+        assert runtime.draining()
+        current = store.get(turn.id)
+        assert (current.status, current.owner) == ("queued", None)
+        assert current == turn
+    assert triggered
+
+
 def test_duplicate_run_prepares_the_model_once(kind):
     turn = start(kind)
     runtime.run_turn(turn.id, turn.owner)
@@ -520,3 +561,100 @@ def test_duplicate_run_prepares_the_model_once(kind):
     store.claim(already_running.id, already_running.owner)
     runtime.run_turn(already_running.id, already_running.owner)
     assert kind.prepared == ["t"]
+
+
+def test_continuation_resets_and_keeps_save_error(kind, monkeypatch, client):
+    gateway_calls = []
+    finish_calls = []
+
+    def agent_env(clerk_user_id, provider_id=None, *, attribution, observer=None):
+        index = len(gateway_calls)
+        gateway_calls.append(clerk_user_id)
+        observer.finished(
+            {"prompt_tokens": 5 + 2 * index, "completion_tokens": 1 + index},
+            0.25 + 0.25 * index,
+            None,
+        )
+        return {"GATEWAY_BASE_URL": "http://gateway", "GATEWAY_API_KEY": "key"}
+
+    def finish(turn, plan, outcome, live):
+        finish_calls.append(plan)
+        if len(finish_calls) == 1:
+            return replace(plan, model="continue-second", context={"round": 2})
+        return replace(outcome, save_error="disk full")
+
+    monkeypatch.setattr(agent_server, "agent_env", agent_env)
+    monkeypatch.setattr(kind, "finish", finish)
+    turn = start(kind, "continue-first")
+    runtime.run_turn(turn.id, turn.owner)
+    assert kind.prepared == [turn.id]
+    assert len(finish_calls) == 2 and finish_calls[1].context == {"round": 2}
+    assert len(kind.saved) == 1 and len(gateway_calls) == 2
+    saved = kind.saved[0]
+    assert saved.status == "completed" and saved.save_error == "disk full"
+    assert saved.content == "第二稿"
+    assert saved.usage == {"prompt_tokens": 12, "completion_tokens": 3, "cost": 0.75}
+    stored = store.get(turn.id)
+    assert stored.result["content"] == "第二稿"
+    assert stored.result["save_error"] == "disk full"
+    events = read(client)
+    resets = [item for item in events if item.get("event", {}).get("type") == "reset"]
+    assert len(resets) == 1
+    prefix = f"{resets[0]['seq']}:"
+    assert {step["id"] for step in saved.steps} == {"n", "t", prefix + "n", prefix + "t"}
+    assert [step["text"] for step in saved.steps if step["kind"] == "note"] == ["第一稿", "第二稿"]
+    assert events[-1]["result"]["save_error"] == "disk full"
+
+
+def test_stop_during_finish_does_not_start_the_next_plan(kind, monkeypatch):
+    gateway_calls = []
+    acquired = []
+    finishes = []
+    acquire = node_process.acquire
+
+    def track_acquire():
+        node = acquire()
+        acquired.append(node)
+        return node
+
+    def agent_env(clerk_user_id, provider_id=None, *, attribution, observer=None):
+        gateway_calls.append(clerk_user_id)
+        return {"GATEWAY_BASE_URL": "http://gateway", "GATEWAY_API_KEY": "key"}
+
+    def finish(turn, plan, outcome, live):
+        finishes.append(plan)
+        if len(finishes) == 1:
+            # Another worker's user stop lands while finish is still running.
+            assert store.settle(turn.id, "stopped", {}, by="user")
+            return replace(plan, model="continue-second", context={"round": 2})
+        return outcome
+
+    monkeypatch.setattr(node_process, "acquire", track_acquire)
+    monkeypatch.setattr(agent_server, "agent_env", agent_env)
+    monkeypatch.setattr(kind, "finish", finish)
+    turn = start(kind)
+    runtime.run_turn(turn.id, turn.owner)
+    assert store.get(turn.id).status == "stopped"
+    assert len(gateway_calls) == 1 and len(acquired) == 1 and len(finishes) == 1
+
+
+def test_stopping_continuation_terminates_its_node_child(kind, monkeypatch):
+    acquired = []
+    acquire = node_process.acquire
+
+    def track_acquire():
+        node = acquire()
+        acquired.append(node)
+        return node
+
+    def finish(turn, plan, outcome, live):
+        return replace(plan, model="hold", context={"round": 2})
+
+    monkeypatch.setattr(node_process, "acquire", track_acquire)
+    monkeypatch.setattr(kind, "finish", finish)
+    turn = start(kind)
+    runtime.dispatch_turn(turn)
+    wait_for(lambda: len(acquired) == 2)
+    assert runtime.stop_turn(turn.id, kind.user).status == "stopped"
+    wait_for(lambda: acquired[1].process.poll() is not None)
+    wait_for(lambda: turn.id not in runtime._owned)

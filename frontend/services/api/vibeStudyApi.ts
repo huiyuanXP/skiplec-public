@@ -1,30 +1,9 @@
-import { ApiError, type ApiClient } from './client'
+import type { VibeDiagram, VibeExplanationBody } from '../../../agents/vibeStudy/format.ts'
+import type { TurnStatus } from '../agentTurns'
+import { API_BASE_URL, ApiError, authFetch, type ApiClient } from './client'
+import type { ChatResourceScope, ProviderName } from './types'
 
-export type VibeExplanationMode = 'draw' | 'steps'
-
-export interface VibeDiagram {
-  title: string
-  alt: string
-  /** Model output: untrusted until `sanitizeSvg` has run. */
-  svg: string
-}
-
-/** An explanation sent to the API or read back; generated writes carry at most seven steps. */
-export interface VibeExplanationBody {
-  mode: VibeExplanationMode
-  summary: string
-  diagram: VibeDiagram | null
-  steps: Array<{ say: string; term?: string | null }>
-  model: string
-  /** The reply was cut by the output limit; the saved content is incomplete. */
-  output_truncated?: boolean
-  /** SHA-256 of the note text read at generation start; the server compares it with the saved note. */
-  note_sha256?: string
-  /** The browser generation attempt that produced this body. */
-  generation_id?: string
-  /** Creation time of the explanation this save replaces, when known. */
-  base_created_at?: string | null
-}
+export type { VibeDiagram, VibeExplanationBody }
 
 export interface VibeExplanationVersion extends VibeExplanationBody {
   created_at: string
@@ -77,25 +56,10 @@ export type VibeRetellTarget =
   | { kind: 'note_branch'; reply_id: string }
   | { kind: 'point_branch'; point_id: string; reply_id: string }
 
-export interface VibeRetellRequest {
-  mode: VibeRetellMode
-  target: VibeRetellTarget
-  retelling: string
-  /** The language of the question the learner was shown. */
-  language: 'zh' | 'en'
-  provider: string | null
-  model: string
-}
-
 /** What the server did on the learner's knowledge points; `count` answers were written. */
 export interface VibeRetellRecording {
   kind: 'recorded' | 'already' | 'none' | 'failed'
   count: number
-}
-
-export interface VibeRetellResult {
-  entry: VibeRetellEntry
-  recording: VibeRetellRecording
 }
 
 export type VibeAnchorSource = 'note' | 'explanation' | 'diagram' | 'question'
@@ -126,7 +90,6 @@ export interface VibeBranchNode extends VibeReply {
 }
 
 interface StudySnapshot {
-  /** A write includes the version the learner saw. */
   version: number
   nodes: VibeBranchNode[]
   hidden_count?: number
@@ -141,8 +104,84 @@ export interface VibeTree extends StudySnapshot {
   point_id: string
 }
 
+export type StudyInput =
+  | { kind: 'explain' }
+  | {
+      kind: 'branch'
+      point_id: string | null
+      reply_id: string
+      parent_id: string | null
+      anchor: {
+        text: string
+        source: VibeAnchorSource | null
+        start: number | null
+        turn_id: string | null
+        reference: string | null
+      }
+      question: string | null
+    }
+  | { kind: 'follow'; point_id: string | null; reply_id: string; card_id: string; question: string }
+  | {
+      kind: 'retell'
+      mode: VibeRetellMode
+      target: VibeRetellTarget
+      retelling: string
+      language: 'zh' | 'en'
+    }
+
+export interface BranchResult {
+  answer: string
+  diagram: VibeDiagram | null
+  output_truncated?: boolean
+}
+
+export interface StudyTurn {
+  id: string
+  task_id: string
+  status: TurnStatus
+  lost: boolean
+  model: string
+  provider: ProviderName | null
+  input: StudyInput
+  error: string | null
+  error_kind: string | null
+  save_error: string | null
+  output: VibeExplanationBody | BranchResult | { entry: VibeRetellEntry; recording: VibeRetellRecording | null } | null
+}
+
+interface StartStudyTurn {
+  turn_id: string
+  scope: ChatResourceScope
+  provider: ProviderName | null
+  model: string
+  thinking: string | null
+  input: StudyInput
+}
+
+const TURNS = '/vibe-study/turns'
+
 export function registerVibeStudyApi(api: ApiClient) {
   return {
+    listVibeTurns(): Promise<{ turns: StudyTurn[] }> {
+      return api.get(TURNS)
+    },
+
+    startVibeTurn(taskId: string, body: StartStudyTurn, options: { signal?: AbortSignal } = {}): Promise<StudyTurn> {
+      return api.post(`/vibe-study/notes/${encodeURIComponent(taskId)}/turns`, body, options)
+    },
+
+    saveVibeTurn(id: string): Promise<StudyTurn> {
+      return api.post(`${TURNS}/${encodeURIComponent(id)}/save`)
+    },
+
+    async dropVibeTurn(id: string): Promise<void> {
+      await authFetch(`${API_BASE_URL}${TURNS}/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true })
+    },
+
+    async stopVibeTurns(): Promise<void> {
+      await authFetch(`${API_BASE_URL}${TURNS}`, { method: 'DELETE', keepalive: true })
+    },
+
     /** The stored explanation of a note, or null when the note has no stored explanation. */
     async getVibeExplanation(taskId: string): Promise<VibeExplanation | null> {
       try {
@@ -159,10 +198,6 @@ export function registerVibeStudyApi(api: ApiClient) {
       }
     },
 
-    putVibeExplanation(taskId: string, body: VibeExplanationBody): Promise<VibeExplanation> {
-      return api.put(`/vibe-study/notes/${encodeURIComponent(taskId)}/explanation`, body)
-    },
-
     /** Moves the explanation to Trash; `delete_id` addresses it for a restore. */
     deleteVibeExplanation(taskId: string): Promise<{ success: boolean; delete_id: string }> {
       return api.deleteRequest(`/vibe-study/notes/${encodeURIComponent(taskId)}/explanation`)
@@ -176,11 +211,6 @@ export function registerVibeStudyApi(api: ApiClient) {
     ): Promise<{ task_id: string; entries: VibeRetellEntry[] }> {
       const params = new URLSearchParams({ ...(mode && { mode }), ...target }).toString()
       return api.get(`/vibe-study/notes/${encodeURIComponent(taskId)}/retell${params ? `?${params}` : ''}`)
-    },
-
-    /** The server judges the retelling, saves it and records it; a 409 means the target changed. */
-    judgeVibeRetell(taskId: string, body: VibeRetellRequest, options: RequestInit = {}): Promise<VibeRetellResult> {
-      return api.post(`/vibe-study/notes/${encodeURIComponent(taskId)}/retell`, body, options)
     },
 
     deleteStudyBranch(
@@ -199,17 +229,8 @@ export function registerVibeStudyApi(api: ApiClient) {
       return api.get(`/vibe-study/notes/${encodeURIComponent(taskId)}/tree`)
     },
 
-    putVibeNoteTree(taskId: string, baseVersion: number, nodes: VibeBranchNode[]): Promise<VibeNoteTree> {
-      return api.put(`/vibe-study/notes/${encodeURIComponent(taskId)}/tree`, { base_version: baseVersion, nodes })
-    },
-
     getVibeTree(pointId: string): Promise<VibeTree> {
       return api.get(`/vibe-study/points/${encodeURIComponent(pointId)}/tree`)
-    },
-
-    /** Saves the whole tree; a 409 means another tab saved after `baseVersion`. */
-    putVibeTree(pointId: string, baseVersion: number, nodes: VibeBranchNode[]): Promise<VibeTree> {
-      return api.put(`/vibe-study/points/${encodeURIComponent(pointId)}/tree`, { base_version: baseVersion, nodes })
     },
   }
 }

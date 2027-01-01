@@ -24,6 +24,7 @@ from app.core.db_models import (
     KnowledgeReviewRow,
     QuizQuestionRow,
 )
+from app.kernel import plugin_events
 from app.kernel.artifacts import OpContext
 from app.kernel.retention import RETENTION_WINDOW
 from app.learning.grading import question_fingerprint
@@ -719,24 +720,21 @@ class SqlAlchemyKnowledgeStore:
         if not unique:
             return []
         with self._session_factory() as session:
-            live = session.exec(
-                select(col(KnowledgePointRow.id)).where(
+            rows = session.execute(
+                update_rows(KnowledgePointRow)
+                .where(
                     col(KnowledgePointRow.clerk_user_id) == clerk_user_id,
                     col(KnowledgePointRow.id).in_(unique),
                     col(KnowledgePointRow.deleted_at).is_(None),
                 )
-            ).all()
-            live_ids = set(live)
-            deleted = [point_id for point_id in unique if point_id in live_ids]
+                .values(deleted_at=_naive_utc(datetime.now(UTC)))
+                .returning(col(KnowledgePointRow.id))
+            )
+            changed = set(rows.scalars())
+            deleted = [point_id for point_id in unique if point_id in changed]
             if deleted:
-                session.execute(
-                    update_rows(KnowledgePointRow)
-                    .where(
-                        col(KnowledgePointRow.clerk_user_id) == clerk_user_id,
-                        col(KnowledgePointRow.id).in_(deleted),
-                        col(KnowledgePointRow.deleted_at).is_(None),
-                    )
-                    .values(deleted_at=_naive_utc(datetime.now(UTC)))
+                plugin_events.publish(
+                    SqlTransaction(session.connection()), clerk_user_id, "knowledge.deleted", {"point_ids": deleted}
                 )
                 session.commit()
             return deleted
@@ -800,8 +798,9 @@ class SqlAlchemyKnowledgeStore:
             assert source is not None
             change = plan(locked)
             session.flush()
+            transaction = SqlTransaction(session.connection())
             change_id = record_merge(
-                SqlTransaction(session.connection()),
+                transaction,
                 clerk_user_id,
                 target_id,
                 source_id,
@@ -856,10 +855,13 @@ class SqlAlchemyKnowledgeStore:
                 target.source_task_id = source.source_task_id
             if adopt_explanation:
                 target.explanation_key = source.explanation_key
-            repoint_meanings(SqlTransaction(session.connection()), clerk_user_id, source_id, target_id)
+            repoint_meanings(transaction, clerk_user_id, source_id, target_id)
             session.execute(delete_rows(KnowledgePointRow).where(col(KnowledgePointRow.id) == source_id))
             target.updated_at = _naive_utc(datetime.now(UTC))  # type: ignore[assignment]
             session.add(target)
+            plugin_events.publish(
+                transaction, clerk_user_id, "knowledge.merged", {"source_id": source_id, "target_id": target_id}
+            )
             session.commit()
             session.refresh(target)
             return PointEdit(_point(target), change_id)

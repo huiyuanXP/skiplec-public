@@ -173,6 +173,7 @@ function saveNote(note, request) {
 
 export function workbenchResponse(note, { method, path, request }) {
   if (method === 'POST' && path === '/api/agent/turns/warm') return { status: 204 }
+  if (method === 'DELETE' && path === '/api/vibe-study/turns') return { status: 204 }
   const task = '/api/html_notes/task/' + note.taskId
   if (method === 'PUT' && path === task + '/note') return saveNote(note, request)
   if (method === 'GET' && path === task + '/history') {
@@ -381,6 +382,8 @@ export function workbenchResponse(note, { method, path, request }) {
     case task + '/file/slides_img/all_pages.json':
     case task + '/file/frames/all_pages.json':
       return { json: {} }
+    case '/api/vibe-study/turns':
+      return { json: { turns: [] } }
     case '/api/vibe-study/notes/' + note.taskId + '/tree':
       return { json: { task_id: note.taskId, nodes: [], version: 0 } }
     case '/api/vibe-study/notes/' + note.taskId + '/explanation':

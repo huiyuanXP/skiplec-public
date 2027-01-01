@@ -26,10 +26,26 @@ describe('knowledge API', () => {
     const client = fakeClient()
     const api = registerKnowledgeApi(client as never)
     const signal = new AbortController().signal
-    await api.scanNoteSuggestions('a/b', true, signal)
+    await api.scanNoteSuggestions('a/b', { changed: true }, signal)
     expect(client.post).toHaveBeenCalledWith('/knowledge/notes/a%2Fb/suggestions', { changed: true }, { signal })
     await api.decideKnowledgeSuggestion('s/1', 'restore')
     expect(client.post).toHaveBeenCalledWith('/knowledge/suggestions/s%2F1/decision', { decision: 'restore' })
+  })
+
+  it('sends enable only when turning automatic annotation on', async () => {
+    const client = fakeClient()
+    const api = registerKnowledgeApi(client as never)
+    const signal = new AbortController().signal
+
+    await api.scanNoteSuggestions('n1', { changed: true, enable: false }, signal)
+    await api.scanNoteSuggestions('n1', { changed: false, enable: true }, signal)
+
+    expect(client.post).toHaveBeenNthCalledWith(
+      1, '/knowledge/notes/n1/suggestions', { changed: true }, { signal },
+    )
+    expect(client.post).toHaveBeenNthCalledWith(
+      2, '/knowledge/notes/n1/suggestions', { changed: false, enable: true }, { signal },
+    )
   })
 
   it('reads one point by encoded id', async () => {

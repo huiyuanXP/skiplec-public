@@ -1,4 +1,4 @@
-"""Keep one complete tree in storage. Trash markers hide subtrees until restore or purge."""
+"""Append turn answers to a complete study tree and hide trashed subtrees until restore or purge."""
 
 from __future__ import annotations
 
@@ -24,7 +24,20 @@ from app.vibe_study.artifacts import (
     locked_retells,
 )
 from app.vibe_study.deleted_explanations import purge_all_of_note
-from app.vibe_study.schemas import BranchDeletion, BranchNode, NoteTreeBody, TreeBody
+from app.vibe_study.schemas import (
+    MAX_DEPTH,
+    MAX_FOLLOW_UPS,
+    MAX_NODES,
+    BranchDeletion,
+    BranchInput,
+    BranchNode,
+    CardAnswer,
+    FollowInput,
+    FollowUp,
+    StoredTree,
+)
+
+THREAD_ANSWER_CHARS = 1500
 
 
 def note_text(username: str, task_id: str) -> str:
@@ -73,15 +86,14 @@ class StudyTree:
         self.clerk_user_id = clerk_user_id
         self.scope = scope
         self.key = key
-        self.schema = NoteTreeBody if scope == "note" else TreeBody
         stored = artifacts.read_tree(key, scope=scope)
         if stored is None:
             stored = {"version": 0, "nodes": []}
         try:
-            snapshot = self.schema(base_version=stored["version"], nodes=stored["nodes"])
+            snapshot = StoredTree(note_scoped=scope == "note", version=stored["version"], nodes=stored["nodes"])
         except (KeyError, TypeError, ValidationError) as exc:
             raise FileArtifactError("Invalid stored study tree") from exc
-        self.version = snapshot.base_version
+        self.version = snapshot.version
         self.nodes = snapshot.nodes
         rows = tx.query(
             f"""SELECT id, node_id FROM study_branch_trash WHERE clerk_user_id = :user
@@ -115,21 +127,78 @@ class StudyTree:
         self.version += 1
         self.nodes = nodes
 
-    def save(self, body: TreeBody) -> None:
-        self._require_version(body.base_version)
-        incoming = {node.id: node for node in body.nodes}
-        visible = {node.id for node in self.visible}
-        existing = {node.id for node in self.nodes}
-        if not visible.issubset(incoming) or (existing - visible).intersection(incoming):
-            raise HTTPException(status_code=409, detail="Use the trash to delete or restore a study branch")
-        # Preserve hidden cards and their positions while adding new cards and follow-ups.
-        merged = [incoming.get(node.id, node) for node in self.nodes]
-        merged.extend(node for node in body.nodes if node.id not in existing)
+    def _lineage(self, card_id: str | None) -> list[BranchNode]:
+        if self.root_trashed:
+            raise HTTPException(status_code=409, detail="Restore this branch from Trash to continue.")
+        by_id = {node.id: node for node in self.visible}
+        path: list[BranchNode] = []
+        while card_id is not None:
+            card = by_id.get(card_id)
+            if card is None:
+                raise HTTPException(status_code=409, detail="The card this request belongs to was deleted.")
+            path.append(card)
+            card_id = card.parent_id
+        path.reverse()
+        return path
+
+    def thread_for(self, request: BranchInput | FollowInput) -> list[dict[str, str]]:
+        """Include only exchanges leading to the selected answer, through the last reply for a follow-up."""
+        if isinstance(request, FollowInput):
+            path = self._lineage(request.card_id)
+            stop = None
+        else:
+            path = self._lineage(request.parent_id)
+            stop = request.anchor.turn_id or request.parent_id
+
+        thread: list[dict[str, str]] = []
+        for index, card in enumerate(path):
+            thread.append({"anchor": card.question or card.anchor_text, "answer": card.answer[:THREAD_ANSWER_CHARS]})
+            end = (path[index + 1].anchor_turn_id or card.id) if index + 1 < len(path) else stop
+            if end == card.id:
+                continue
+            for turn in card.follow_ups:
+                thread.append({"anchor": turn.question, "answer": turn.answer[:THREAD_ANSWER_CHARS]})
+                if turn.id == end:
+                    break
+        return thread
+
+    def with_reply(self, request: BranchInput | FollowInput, reply: CardAnswer) -> list[BranchNode]:
+        """Validate an addition against the entire tree, including cards retained in Trash."""
+        if isinstance(request, FollowInput):
+            card = self._lineage(request.card_id)[-1]
+            if len(card.follow_ups) >= MAX_FOLLOW_UPS:
+                raise HTTPException(status_code=409, detail="This card is full. Select text to branch.")
+            turn = FollowUp(**reply.model_dump(), question=request.question)
+            updated = card.model_copy(update={"follow_ups": [*card.follow_ups, turn]})
+            nodes = [updated if node.id == card.id else node for node in self.nodes]
+        else:
+            parent_id = request.parent_id
+            if parent_id is None and self.scope == "point" and self.nodes:
+                parent_id = self.nodes[0].id
+            path = self._lineage(parent_id)
+            if len(self.nodes) >= MAX_NODES:
+                raise HTTPException(status_code=409, detail="This note has reached its branch limit.")
+            if len(path) >= MAX_DEPTH:
+                raise HTTPException(status_code=409, detail=f"Branches nest at most {MAX_DEPTH} levels")
+            node = BranchNode(
+                **reply.model_dump(),
+                parent_id=parent_id,
+                anchor_text=request.anchor.text,
+                anchor_source=request.anchor.source,
+                anchor_start=request.anchor.start,
+                anchor_turn_id=request.anchor.turn_id,
+                question=request.question,
+            )
+            nodes = [*self.nodes, node]
         try:
-            self.schema(base_version=self.version, nodes=merged)
+            return StoredTree(note_scoped=self.scope == "note", version=self.version, nodes=nodes).nodes
         except ValidationError as exc:
             raise HTTPException(status_code=409, detail="The update conflicts with stored study branches") from exc
-        self._write(merged)
+
+    def add_reply(self, request: BranchInput | FollowInput, reply: CardAnswer) -> None:
+        if any(node.id == reply.id or any(turn.id == reply.id for turn in node.follow_ups) for node in self.nodes):
+            return
+        self._write(self.with_reply(request, reply))
 
     def trash(self, node_id: str, base_version: int) -> BranchDeletion:
         self._require_version(base_version)

@@ -4,6 +4,22 @@ from abc import ABC, abstractmethod
 from typing import Any, Literal, NotRequired, TypedDict, overload
 
 
+class AgentResult(TypedDict):
+    status: Literal["queued", "running", "completed", "stopped", "failed"]
+    content: str
+    output_truncated: bool
+    error: str | None
+    error_kind: str | None
+    events: list[dict[str, Any]]
+    next: int
+
+
+class AgentTurn(TypedDict):
+    turn_id: str
+    session_id: str
+    status: Literal["queued", "running", "completed", "stopped", "failed"]
+
+
 class AppliedEdit(TypedDict):
     version: int
     saved_at: str
@@ -169,10 +185,10 @@ class DescribeFrames(TypedDict):
 
 
 class DescribePages(TypedDict):
+    similarity_threshold: NotRequired[int]
     task_id: str
     model: str
     provider: NotRequired[str]
-    similarity_threshold: NotRequired[int]
 
 
 class DiffArtifacts(TypedDict):
@@ -239,6 +255,11 @@ class ExportResponse(TypedDict):
 class ExtractFrames(TypedDict):
     task_id: str
     interval_seconds: NotRequired[int]
+
+
+class GetAgent(TypedDict):
+    turn_id: str
+    after: NotRequired[int]
 
 
 class GetArtifact(TypedDict):
@@ -370,6 +391,10 @@ class ListPluginDocuments(TypedDict):
     link: NotRequired[str | None]
 
 
+class ListPlugins(TypedDict):
+    pass
+
+
 class ListProposals(TypedDict):
     status: NotRequired[Literal["pending", "applying", "applied", "rejected", "failed"] | None]
     limit: NotRequired[int]
@@ -395,6 +420,20 @@ class MatchedPointResponse(TypedDict):
 class MergePoints(TypedDict):
     source_id: str
     point_id: str
+
+
+class Message(TypedDict):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+class ModelReply(TypedDict):
+    text: str
+    data: dict[str, Any] | None
+    model: str
+    provider: str
+    prompt_tokens: int
+    completion_tokens: int
 
 
 class NoteArtifact(TypedDict):
@@ -563,6 +602,30 @@ class PluginDocumentVersion(TypedDict):
 class PluginDocumentVersions(TypedDict):
     versions: list[PluginDocumentVersion]
     has_more: bool
+
+
+class PluginPurpose(TypedDict):
+    id: str
+    usage_label: dict[str, str]
+
+
+class PluginRequest(TypedDict):
+    plugin_id: str
+
+
+class PluginView(TypedDict):
+    id: str
+    version: str
+    text: dict[str, dict[str, str]]
+    status: Literal["ready", "offline", "failed"]
+    error: str | None
+    enabled: bool
+    default_enabled: bool
+    permissions: list[str]
+    operations: list[str]
+    purposes: list[PluginPurpose]
+    failed_events: int
+    last_event_error: str | None
 
 
 class PointChangeSummary(TypedDict):
@@ -749,6 +812,10 @@ class RestorePoints(TypedDict):
     ids: list[str]
 
 
+class RetriedEvents(TypedDict):
+    retried: int
+
+
 class RetryImages(TypedDict):
     job_id: str
     image_keys: list[str]
@@ -816,6 +883,11 @@ class SectionSkeleton(TypedDict):
     body: str
 
 
+class SetEnabled(TypedDict):
+    plugin_id: str
+    enabled: bool
+
+
 class SourceImage(TypedDict):
     label: str
     mime_type: str
@@ -834,6 +906,18 @@ class SourceMaterialResponse(TypedDict):
     name: str
     kind: Literal["slides", "media"]
     role: Literal["slides", "media", "subtitle"]
+
+
+class StartAgent(TypedDict):
+    purpose: str
+    messages: list[Message]
+    model: NotRequired[str | None]
+    provider: NotRequired[str | None]
+    system: NotRequired[str | None]
+    workspaces: NotRequired[list[str]]
+    write_tier: NotRequired[Literal["read", "propose", "auto"]]
+    session_id: NotRequired[str | None]
+    context: NotRequired[dict[str, Any]]
 
 
 class StartJob(TypedDict):
@@ -860,8 +944,9 @@ class SubmitArtifact(TypedDict):
 
 
 class SuggestFromNote(TypedDict):
-    task_id: str
     changed: NotRequired[bool]
+    enable: NotRequired[bool]
+    task_id: str
 
 
 class SuggestedPrompt(TypedDict):
@@ -891,7 +976,7 @@ class SuggestionResponse(TypedDict):
 
 
 class SuggestionScanResponse(TypedDict):
-    state: Literal["idle", "running"]
+    state: Literal["idle", "running", "off"]
     job_id: str | None
     error: str | None
 
@@ -933,6 +1018,7 @@ type TaskType = Literal[
     "cheatsheet_generation",
     "relation_extraction",
     "term_extraction",
+    "plugin",
     "account_export",
     "paper_parse",
     "note",
@@ -958,6 +1044,10 @@ class TranscriptSegment(TypedDict):
     start: float
     end: float
     text: str
+
+
+class TurnRequest(TypedDict):
+    turn_id: str
 
 
 class UndoChange(TypedDict):
@@ -1204,6 +1294,17 @@ class FolderListResponse(TypedDict):
     folders: list[PaperFolderResponse]
 
 
+class InvokeModel(TypedDict):
+    purpose: str
+    messages: list[Message]
+    model: NotRequired[str | None]
+    provider: NotRequired[str | None]
+    max_tokens: NotRequired[int]
+    output_schema: NotRequired[dict[str, Any] | None]
+    timeout_seconds: NotRequired[float]
+    task_id: NotRequired[str | None]
+
+
 class JobView(TypedDict):
     task_id: str
     type: TaskType
@@ -1305,6 +1406,10 @@ class PluginDocumentList(TypedDict):
     total: int
 
 
+class PluginList(TypedDict):
+    plugins: list[PluginView]
+
+
 class PointDetailResponse(TypedDict):
     id: str
     term: str
@@ -1341,6 +1446,7 @@ class ProposeEdit(TypedDict):
 class RecipeDetail(TypedDict):
     name: str
     description: str
+    params_schema: dict[str, Any] | None
     steps: list[RecipeStep]
 
 
@@ -1471,6 +1577,12 @@ JOB_OPERATIONS: frozenset[str] = frozenset(
 
 class OperationCalls(ABC):
     @overload
+    def call(self, name: Literal["agent.cancel"], input: TurnRequest) -> AgentTurn: ...
+    @overload
+    def call(self, name: Literal["agent.get"], input: GetAgent) -> AgentResult: ...
+    @overload
+    def call(self, name: Literal["agent.start"], input: StartAgent) -> AgentTurn: ...
+    @overload
     def call(self, name: Literal["artifact.diff"], input: DiffArtifacts) -> ArtifactDiff: ...
     @overload
     def call(self, name: Literal["artifact.get"], input: GetArtifact) -> ArtifactContent: ...
@@ -1539,6 +1651,8 @@ class OperationCalls(ABC):
     @overload
     def call(self, name: Literal["knowledge.void_answer"], input: VoidAnswer) -> VoidAnswerResponse: ...
     @overload
+    def call(self, name: Literal["model.invoke"], input: InvokeModel) -> ModelReply: ...
+    @overload
     def call(self, name: Literal["note.apply_edit"], input: ApplyEdit) -> AppliedEdit: ...
     @overload
     def call(self, name: Literal["note.build_source_index"], input: NoteStep) -> SourceIndexResult: ...
@@ -1582,6 +1696,12 @@ class OperationCalls(ABC):
     ) -> PaperReaderTranslationResponse: ...
     @overload
     def call(self, name: Literal["paper.update_folder"], input: UpdatePaperFolderRequest) -> PaperFolderResponse: ...
+    @overload
+    def call(self, name: Literal["plugin.list"], input: ListPlugins) -> PluginList: ...
+    @overload
+    def call(self, name: Literal["plugin.retry_events"], input: PluginRequest) -> RetriedEvents: ...
+    @overload
+    def call(self, name: Literal["plugin.set_enabled"], input: SetEnabled) -> PluginView: ...
     @overload
     def call(self, name: Literal["plugin_document.delete"], input: DocumentId) -> PluginDocumentDeleted: ...
     @overload

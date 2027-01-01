@@ -2,19 +2,19 @@
 
 English · [简体中文](README.zh-CN.md)
 
-The TypeScript and Python clients share the contract of the [kernel operation registry](../backend/app/kernel/README.md#operation). Both clients use `call(name, input)` and infer the input and return types from the name. Clients use the current session identity through `POST /api/operations/{name}`. Personal tokens and run tokens are used for the `/api/mcp` entry point of the [Skiplec MCP server](../backend/app/mcp_server/README.md).
+The TypeScript and Python clients share the contract of the [kernel operation registry](../backend/app/kernel/README.md#operation). Both clients use `call(name, input)` and infer the input and return types from the name. External clients use the current session identity through `POST /api/operations/{name}`. Personal tokens and run tokens are used for the `/api/mcp` entry point of the [Skiplec MCP server](../backend/app/mcp_server/README.md).
 
 The [TypeScript client](ts/client/LICENSE) and [Python client](python/LICENSE) ship with the [project license](../LICENSE) (`LicenseRef-MITNC-1.1-CommonsClause`). `ui-slots` and `ui-renderer` keep the DeepSeek Harness [MIT license](ts/LICENSE).
 
 ## Regeneration
 
-With Node dependencies installed at the repository root and Docker running, run `pnpm sdk:generate`. The [generation script](../scripts/generate-sdk.sh) exports the contract from the registry and generates the Python code in the `backend-test` container, then generates the TypeScript code from the same contract with vite-node. Inputs use the validation schema, and fields with defaults can be omitted. Outputs use the serialization schema and include the defaults the server returns.
+With Node dependencies installed at the repository root and Docker running, run `pnpm sdk:generate`. The [generation script](../scripts/generate-sdk.sh) exports the contract from the static kernel registry and generates the Python code in the `backend-test` container, then generates the TypeScript code from the same contract with vite-node. Inputs use the validation schema, and fields with defaults can be omitted. Outputs use the serialization schema and include the defaults the server returns.
 
 | Directory or file | Generated content | Handwritten content |
 | --- | --- | --- |
 | `sdk/operations.json` | Operation catalog, input schemas and type definitions shared by both clients | Declarations live in the backend domain modules; export logic is in [export_sdk.py](../backend/scripts/export_sdk.py) |
 | `sdk/ts/client/src/` | `operations.gen.ts` provides types and the background job set; `definitions.gen.ts` provides names, descriptions and tool argument schemas | `client.ts` handles requests and errors; `index.ts` re-exports. The in-repo alias is `@skiplec/client` |
-| `sdk/python/skiplec_sdk/` | `operations_gen.py` provides TypedDicts, the background job set and `call` overloads | `client.py` handles requests and errors; `__init__.py` exports `OperationClient` and `OperationError` |
+| `sdk/python/skiplec_sdk/` | `operations_gen.py` provides TypedDicts, the background job set and `call` overloads | `client.py` handles requests and errors; `__init__.py` exports `OperationClient` and `OperationError`. `contributions.py` and `plugin.py` provide plugin declarations and helpers for calling operations |
 
 After changing declarations or the generator, regenerate and commit the changes to all four generated files in the table together. The [test map](../docs/testing.md#ci-ladder) explains how CI checks the generated output.
 
@@ -51,9 +51,15 @@ with httpx.Client(base_url="http://localhost:8088") as http:
 PYTHON
 ```
 
+## First-party plugins
+
+The [example plugin](../plugins/README.md) uses `client(ctx).call(name, input)` inside an MCP tool. The host supplies the Python client with an in-process transport and a plugin token for the current call. In [plugin.py](python/skiplec_sdk/plugin.py), `operation_meta(scope, undo)` builds tool metadata and `contribute(server, contributions)` publishes [contributions](python/skiplec_sdk/contributions.py). A failed kernel call raises `PluginOperationError`, a subclass of both `OperationError` and MCP `ToolError`.
+
+The host registers public tools and tasks at process startup. Generated types and job lists cover only `operations.json`. To start a dynamic job, call `job.start` explicitly with the plugin-prefixed `operation` and its `input`. See [Background jobs](../backend/app/plugin_host/README.md#background-jobs).
+
 ## Background jobs and errors
 
-For an operation with `mode=job`, both clients turn the call into `job.start` with the request body `{"operation": name, "input": input}`. For example, calling `note.enrich` returns a `JobHandle` (`job_id`, `status`) immediately. Call `job.get` with the `job_id` to query progress and the result, or `job.cancel` to cancel.
+For an operation in the generated list with `mode=job`, both clients turn the call into `job.start` with the request body `{"operation": name, "input": input}`. For example, calling `note.enrich` returns a `JobHandle` (`job_id`, `status`) immediately. Call `job.get` with the `job_id` to query progress and the result, or `job.cancel` to cancel.
 
 When the client receives an HTTP error response, it throws `OperationError`. Exceptions thrown by the transport itself pass through unchanged, including network timeouts and the `ApiError` thrown by the browser's [authFetch](../frontend/services/README.md).
 

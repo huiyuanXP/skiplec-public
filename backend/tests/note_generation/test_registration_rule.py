@@ -1,6 +1,5 @@
 """A single failed registration must preserve paid work, current inputs and completion semantics."""
 
-import asyncio
 import hashlib
 import json
 import re
@@ -78,6 +77,15 @@ class PaidCalls:
         return json.dumps(outline)
 
     def complete(self, messages, *args, **kwargs):
+        images = [
+            part["image_url"]
+            for message in messages
+            if isinstance(message["content"], list)
+            for part in message["content"]
+            if part["type"] == "image_url"
+        ]
+        if images:
+            return self.record("image", images), Usage(input_tokens=10, output_tokens=5)
         if (kwargs.get("json_schema") or {}).get("title") == "OutlineDraft":
             return self.outline(messages), Usage(input_tokens=10, output_tokens=5)
         marks = self.record("enrich", messages)
@@ -266,17 +274,14 @@ class Run:
         self.created.append(task_id)
         folder = self.folder.parent / task_folder
         folder.mkdir(parents=True, exist_ok=True)
-        asyncio.run(
-            slides_processor.process_slides_task(
-                task_id=task_id,
-                model=model,
-                provider=provider,
-                base_dir=str(folder),
-                file_paths=[str(self.folder / Path(k).name) for k in inputs["file_keys"]],
-                original_filenames=inputs["original_filenames"],
-                task_manager=task_manager,
-                similarity_threshold=spec.similarity_threshold,
-            )
+        slides_processor.process_slides_task(
+            task_id=task_id,
+            model=model,
+            provider=provider,
+            base_dir=str(folder),
+            file_paths=[str(self.folder / Path(k).name) for k in inputs["file_keys"]],
+            original_filenames=inputs["original_filenames"],
+            spec=spec,
         )
 
 
@@ -378,10 +383,8 @@ def test_recording_enrichment_registration(run, monkeypatch):
     def process(retry):
         if retry:
             assert task_manager.reopen_task(task.id)
-        asyncio.run(
-            recording_processor.process_recording_task(
-                task.id, str(audio), MODEL, audio.name, spec=RecordingSpec(sources=("transcript",))
-            )
+        recording_processor.process_recording_task(
+            task.id, str(audio), MODEL, audio.name, spec=RecordingSpec(sources=("transcript",))
         )
         return run.outcome(task.id)
 

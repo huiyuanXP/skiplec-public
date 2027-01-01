@@ -1,13 +1,10 @@
-"""Feature purposes that can bind a default Profile.
-
-Each feature registers its purpose when its module loads so the kernel does not
-need to know about plugins.
-"""
+"""Shared purpose catalog for API processes and background workers."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal
 
 _PURPOSE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -28,6 +25,11 @@ class PurposeDefinition:
     reasoning_effort: str | None = None
     # The model catalog lists every purpose; Settings binds defaults only for defaultable ones.
     defaultable: bool = True
+    plugin: str = ""
+    usage_label: Mapping[str, str] = field(default_factory=dict)
+    system_prompt: str = ""
+    tools: tuple[str, ...] = ()
+    on_finish: str | None = None
 
 
 _purposes: dict[str, PurposeDefinition] = {}
@@ -48,6 +50,12 @@ def register_purpose(definition: PurposeDefinition | str) -> None:
 
 def unregister_purpose(purpose_id: str) -> None:
     _purposes.pop(purpose_id, None)
+
+
+def remove_plugin(plugin_id: str) -> None:
+    for definition in list_purposes():
+        if plugin_id and definition.plugin == plugin_id:
+            unregister_purpose(definition.purpose_id)
 
 
 def get_purpose(purpose_id: str) -> PurposeDefinition | None:
@@ -71,3 +79,5 @@ register_purpose(
 )
 register_purpose(PurposeDefinition("slide_parsing", needs="vision", defaultable=False))
 register_purpose(PurposeDefinition("lecture_parsing", needs="vision", defaultable=False))
+register_purpose(PurposeDefinition("cheatsheet", platform_note_models=True))
+register_purpose(PurposeDefinition("vibe_study", needs="tools"))

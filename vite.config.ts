@@ -62,10 +62,6 @@ export default defineConfig(({ command, mode }) => ({
         replacement: path.resolve(__dirname, './sdk/ts/ui-renderer/src/client/index.ts'),
       },
       { find: /^pdfjs-dist$/, replacement: path.resolve(__dirname, './frontend/lib/pdfjsCompat.ts') },
-      {
-        find: /^@mariozechner\/pi-ai$/,
-        replacement: path.resolve(__dirname, './agents/runtime/browser/piAiBrowserRuntime.ts'),
-      },
     ],
   },
   build: {

@@ -1,35 +1,19 @@
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
-import { agentProviderFailure } from '../../lib/providerErrors'
-import { randomUuid } from '../../lib/uuid'
 import { apiService, ApiError } from '../../services/api'
 import type {
   VibeBranchNode,
   VibeExplanation,
-  VibeExplanationBody,
   VibeExplanationVersion,
-  VibeRetellEntry,
   VibeRetellMode,
-  VibeRetellRecording,
-  VibeRetellRequest,
   VibeRetellTarget,
 } from '../../services/api/vibeStudyApi'
-import { mergeReplies, withOneRoot } from './studyTree'
-import type { BranchAnchor } from './useStudyTree'
-
-/**
- * What Vibe Study's runs produce and how it is stored: explanations, study trees and retellings.
- * Held beside the runs so a result is saved to the note it belongs to with nobody watching, and
- * stays on hand when the reader returns.
- */
+import type { AgentOutputs, AgentTurn, BranchAnchor, VibeRunContext } from './vibeAgents'
+import { noteRetellId, noteScoped, retellSession, treeSession, type TreeKind } from './vibeSessions'
 
 export interface ExplanationDoc {
   loaded: boolean
   loading: boolean
   explanation: VibeExplanation | null
-  saving: boolean
-  /** Why the explanation on hand is not stored; it then exists only in this session. */
-  saveError: string | null
   /** Why the last delete failed. Run failures belong to the run's turn. */
   error: string | null
   /** Why the stored explanation could not be read; the explanation on hand stays visible. */
@@ -43,20 +27,13 @@ export interface TreeDoc {
   hiddenCount: number
   rootTrashed: boolean
   deleting: boolean
-  unsaved: boolean
   error: string | null
   /** The last read found that the concept is gone. */
   missing: boolean
 }
 
-export type TreeKind = 'note' | 'point'
-
-export interface Judged {
-  /** The server-stored retelling with its verdict. */
-  entry: VibeRetellEntry
-  /** Null when the retelling was read back from storage. */
-  recording: VibeRetellRecording | null
-}
+export const retellTargetKey = (target: VibeRetellTarget) =>
+  JSON.stringify(target, ['kind', 'created_at', 'point_id', 'reply_id'])
 
 export interface RetellDoc {
   mode: VibeRetellMode
@@ -65,10 +42,7 @@ export interface RetellDoc {
   text: string
   /** The learner has typed or submitted, so a stored retelling no longer replaces what is here. */
   touched: boolean
-  status: 'writing' | 'judging' | 'judged'
-  judged: Judged | null
-  /** Why the last judging request failed; the words stay in the box for another try. */
-  error: string | null
+  judged: AgentOutputs['retell'] | null
   /** Why the stored retelling could not be read; the learner's words stay in the box. */
   readFailure: { cause: unknown } | null
   /** The learner just asked for the box, so it takes the focus once. A restored box leaves focus alone. */
@@ -99,33 +73,14 @@ export interface VibePosition {
   point: { kind: 'point'; id: string; title: string } | null
 }
 
-export const explainSession = (taskId: string) => 'explain:' + taskId
-export const treeSession = (kind: TreeKind, id: string) => 'tree:' + kind + ':' + id
-/** A concept's tree is shared between notes; what a learner does with it belongs to one note. */
-export const noteScoped = (taskId: string, id: string) => taskId + '/' + id
-/** The box that retells a whole note; a card's box is scoped by the reply it retells. */
-export const noteRetellId = (taskId: string) => noteScoped(taskId, 'note')
-
 const NEW_EXPLANATION: ExplanationDoc = {
   loaded: false,
   loading: true,
   explanation: null,
-  saving: false,
-  saveError: null,
   error: null,
   readFailure: null,
 }
 
-/** A generation's result and the identity a retry sends back with it. */
-interface ExplanationSave {
-  body: VibeExplanationBody
-  generationId: string
-  /** A resend carries the known server version it replaces, so it detects a save in another window. */
-  sent: boolean
-}
-
-const EXPLANATION_CHANGED_MESSAGE =
-  'Another window saved a newer explanation. Save again to make this one current; the other one stays as the previous version.'
 const NEW_TREE: TreeDoc = {
   loaded: false,
   loading: true,
@@ -133,7 +88,6 @@ const NEW_TREE: TreeDoc = {
   hiddenCount: 0,
   rootTrashed: false,
   deleting: false,
-  unsaved: false,
   error: null,
   missing: false,
 }
@@ -142,9 +96,7 @@ const NEW_RETELL: RetellDoc = {
   target: null,
   text: '',
   touched: false,
-  status: 'writing',
   judged: null,
-  error: null,
   readFailure: null,
   focus: false,
   subject: null,
@@ -154,58 +106,18 @@ const NO_REQUESTS: readonly AskedRequest[] = []
 
 const messageOf = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure))
 const isMissing = (reason: unknown) => reason instanceof ApiError && reason.statusCode === 404
-const isConflict = (reason: unknown) => reason instanceof ApiError && reason.statusCode === 409
-
-/** The server refused a save because another window stored a newer explanation. */
-function explanationConflict(failure: unknown): { createdAt: string | null } | null {
-  if (!(failure instanceof ApiError) || failure.statusCode !== 409) return null
-  const detail = failure.detail
-  if (!detail || typeof detail !== 'object') return null
-  const { code, created_at: createdAt } = detail as { code?: unknown; created_at?: unknown }
-  if (code !== 'EXPLANATION_CHANGED') return null
-  return { createdAt: typeof createdAt === 'string' ? createdAt : null }
-}
-
-function explanationPayload(record: ExplanationSave, baseCreatedAt: string | null): VibeExplanationBody {
-  const payload: VibeExplanationBody = { ...record.body, generation_id: record.generationId }
-  if (record.sent) payload.base_created_at = baseCreatedAt
-  else delete payload.base_created_at
-  return payload
-}
-const oneRoot = (kind: TreeKind, nodes: VibeBranchNode[]) => (kind === 'point' ? withOneRoot(nodes) : nodes)
-
-function retellFailureKey(failure: unknown): string {
-  const agent = agentProviderFailure(failure)
-  if (agent) return agent
-  switch (failure instanceof ApiError ? failure.statusCode : 0) {
-    case 402:
-      return 'Your balance is too low to check this. Top up and try again.'
-    case 409:
-      return 'This content changed or was removed. Reopen it and try again.'
-    case 502:
-      return 'The model could not judge this. Try again or pick another model.'
-    case 504:
-      return 'The model took too long to answer. Try again.'
-    default:
-      return messageOf(failure)
-  }
-}
 
 interface Entry<S> {
   state: S
-  /** Writes run one at a time, in the order they were made. */
-  queue: Promise<unknown>
   /** Counts reads and results, so an older read never replaces something newer. */
   request: number
   /** The server version a tree write is based on. */
   version: number
-  /** The tree at that version, so additions made here can be told from changes made elsewhere. */
-  stored: VibeBranchNode[]
   /** Callers of a tree read, all answered when the newest read lands. */
   waiting: Array<(loaded: boolean) => void>
 }
 
-export function createVibeDocuments() {
+export function createVibeDocuments(cancelRetell?: (retellId: string) => void) {
   const listeners = new Set<() => void>()
   const positions = new Map<string, VibePosition>()
   // What a concept request still has to do, kept until it is done however often the panel leaves.
@@ -220,14 +132,6 @@ export function createVibeDocuments() {
   const askedRequests = new Map<string, readonly AskedRequest[]>()
   /** Views currently showing each tree; one tree may briefly have two, so each view holds a token. */
   const shownTrees = new Set<{ key: string }>()
-  /** Judging requests in flight, one per retelling box. */
-  const retellControllers = new Map<string, AbortController>()
-  /** Generated explanations still to store, one note at a time, oldest first. */
-  const explanationSaves = new Map<string, ExplanationSave[]>()
-  /** The entry whose queue is being sent right now, so a reset entry can start its own. */
-  const explanationSending = new Map<string, Entry<ExplanationDoc>>()
-  /** The server's current explanation created_at for each note, or null when it stores none. */
-  const storedExplanationAt = new Map<string, string | null>()
   let closed = false
   const emit = () => {
     for (const listener of [...listeners]) listener()
@@ -247,10 +151,8 @@ export function createVibeDocuments() {
       if (!found) {
         found = {
           state: initial,
-          queue: Promise.resolve(),
           request: 0,
           version: 0,
-          stored: [],
           waiting: [],
         }
         entries.set(key, found)
@@ -282,152 +184,33 @@ export function createVibeDocuments() {
     const request = ++item.request
     const current = () => explanations.alive(taskId, item) && request === item.request
     explanations.patch(item, { loading: true, error: null, readFailure: null })
-    await item.queue
-    if (!current()) return
     try {
       const explanation = await apiService.getVibeExplanation(taskId)
       if (!current()) return
-      storedExplanationAt.set(taskId, explanation?.created_at ?? null)
-      // Results still waiting to be stored are newer than what the server holds.
-      if ((explanationSaves.get(taskId)?.length ?? 0) > 0) {
-        explanations.patch(item, { loaded: true, loading: false, readFailure: null })
-        return
-      }
       // With the explanation gone there is nothing left to retell.
       if (!explanation) closeRetell(noteRetellId(taskId))
-      explanations.patch(item, { explanation, loaded: true, loading: false, saveError: null, readFailure: null })
+      explanations.patch(item, { explanation, loaded: true, loading: false, readFailure: null })
     } catch (failure) {
       if (current()) explanations.patch(item, { loading: false, readFailure: { cause: failure } })
     }
   }
 
-  /**
-   * Sends queued results for a note oldest first. A failure or a conflicting write stays at the
-   * head and stops the queue until the next save or retry; the newest result stays on screen.
-   */
-  function sendExplanations(taskId: string, item: Entry<ExplanationDoc>): void {
-    if (explanationSending.get(taskId) === item) return
-    explanationSending.set(taskId, item)
-    item.queue = item.queue.then(async () => {
-      try {
-        while (explanations.alive(taskId, item)) {
-          const queue = explanationSaves.get(taskId)
-          const record = queue?.[0]
-          if (!queue || !record) break
-          const payload = explanationPayload(record, storedExplanationAt.get(taskId) ?? null)
-          record.sent = true
-          try {
-            const stored = await apiService.putVibeExplanation(taskId, payload)
-            if (!explanations.alive(taskId, item)) return
-            storedExplanationAt.set(taskId, stored.created_at)
-            queue.shift()
-            if (queue.length === 0) {
-              explanationSaves.delete(taskId)
-              explanations.patch(item, {
-                explanation: stored,
-                saving: false,
-                saveError: null,
-                error: null,
-                readFailure: null,
-              })
-            } else {
-              explanations.patch(item, { saving: true, saveError: null })
-            }
-          } catch (failure) {
-            if (!explanations.alive(taskId, item)) return
-            const conflict = explanationConflict(failure)
-            if (conflict) {
-              // The next attempt replaces the version the server now holds.
-              storedExplanationAt.set(taskId, conflict.createdAt)
-              explanations.patch(item, { saving: false, saveError: EXPLANATION_CHANGED_MESSAGE })
-            } else {
-              explanations.patch(item, { saving: false, saveError: messageOf(failure) })
-            }
-            return
-          }
-        }
-      } finally {
-        if (explanationSending.get(taskId) === item) explanationSending.delete(taskId)
-      }
-    })
-  }
-
-  /** Shows a finished explanation at once, then stores it on its note after older results. */
-  function saveExplanation(taskId: string, body: VibeExplanationBody): void {
+  async function deleteExplanation(taskId: string): Promise<string | null> {
     const item = explanations.entry(taskId)
-    // A read still on its way holds something older than this.
-    item.request += 1
-    const queue = explanationSaves.get(taskId) ?? []
-    queue.push({ body, generationId: randomUuid(), sent: false })
-    explanationSaves.set(taskId, queue)
-    explanations.patch(item, {
-      explanation: { ...body, created_at: new Date().toISOString(), stale: false },
-      loaded: true,
-      loading: false,
-      saving: true,
-      saveError: null,
-      error: null,
-      readFailure: null,
-    })
-    sendExplanations(taskId, item)
-  }
-
-  /** Sends the queued explanations again from the oldest one that failed. */
-  function retrySaveExplanation(taskId: string): void {
-    const item = explanations.entry(taskId)
-    if (
-      item.state.saving ||
-      item.state.saveError === null ||
-      !explanationSaves.get(taskId)?.length ||
-      item.state.explanation === null
-    )
-      return
-    item.request += 1
-    explanations.patch(item, { saving: true, error: null })
-    sendExplanations(taskId, item)
-  }
-
-  /**
-   * Removes the explanation, after any save still on its way, and drops its queued results.
-   * Resolves the Trash delete id, or null when only this session held it and there is nothing to restore.
-   */
-  function deleteExplanation(taskId: string): Promise<string | null> {
-    const item = explanations.entry(taskId)
-    const deletion = item.queue.then(async () => {
-      if (!explanations.alive(taskId, item)) return null
-      let deleteId: string | null = null
-      try {
-        ;({ delete_id: deleteId } = await apiService.deleteVibeExplanation(taskId))
-      } catch (failure) {
-        const neverStored = item.state.saveError !== null && isMissing(failure)
-        if (!neverStored) {
-          if (explanations.alive(taskId, item)) explanations.patch(item, { error: messageOf(failure) })
-          throw failure
-        }
-      }
+    try {
+      const { delete_id } = await apiService.deleteVibeExplanation(taskId)
       if (!explanations.alive(taskId, item)) return null
       item.request += 1
       closeRetell(noteRetellId(taskId))
-      explanationSaves.delete(taskId)
-      storedExplanationAt.set(taskId, null)
-      explanations.patch(item, {
-        explanation: null,
-        loading: false,
-        saving: false,
-        saveError: null,
-        error: null,
-        readFailure: null,
-      })
-      return deleteId
-    })
-    item.queue = deletion.catch(() => undefined)
-    return deletion
+      explanations.patch(item, { explanation: null, loaded: true, loading: false, error: null, readFailure: null })
+      return delete_id
+    } catch (failure) {
+      if (explanations.alive(taskId, item)) explanations.patch(item, { error: messageOf(failure) })
+      throw failure
+    }
   }
 
-  /**
-   * Reads a tree once earlier writes have landed. Resolves when the newest read of this tree lands,
-   * true if it replaced the tree, so a caller overtaken by a later read hears as soon as it does.
-   */
+  /** Overlapping requests share the outcome of the newest read. */
   function loadTree(kind: TreeKind, id: string): Promise<boolean> {
     const item = trees.entry(treeSession(kind, id))
     const request = ++item.request
@@ -447,20 +230,16 @@ export function createVibeDocuments() {
       for (const resolve of item.waiting.splice(0)) resolve(loaded)
     }
     trees.patch(item, { loading: true, error: null, missing: false })
-    await item.queue
-    if (!current()) return
     try {
       const tree = await fetchTree(kind, id)
       if (!current()) return
       item.version = tree.version
-      item.stored = tree.nodes
       trees.patch(item, {
         nodes: tree.nodes,
         hiddenCount: tree.hidden_count ?? 0,
         rootTrashed: !!tree.root_trashed,
         loaded: true,
         loading: false,
-        unsaved: false,
       })
       settle(true)
     } catch (failure) {
@@ -471,54 +250,6 @@ export function createVibeDocuments() {
         missing: kind === 'point' && isMissing(failure),
       })
       settle(false)
-    }
-  }
-
-  function saveTree(kind: TreeKind, id: string, nodes: VibeBranchNode[]): void {
-    const item = trees.entry(treeSession(kind, id))
-    trees.patch(item, { nodes: oneRoot(kind, nodes), unsaved: true })
-    item.queue = item.queue.then(() => writeTree(kind, id, item))
-  }
-
-  /**
-   * Stores the tree on hand. When the server holds a newer version, the answers added here are merged
-   * into it and written again. Only a write of the newest nodes reports whether the tree is stored.
-   */
-  async function writeTree(kind: TreeKind, id: string, item: Entry<TreeDoc>): Promise<void> {
-    const alive = () => trees.alive(treeSession(kind, id), item)
-    // An earlier write in the queue may have stored everything already.
-    while (alive() && item.state.unsaved) {
-      const { nodes } = item.state
-      const { version } = item
-      try {
-        const saved =
-          kind === 'point'
-            ? await apiService.putVibeTree(id, version, nodes)
-            : await apiService.putVibeNoteTree(id, version, nodes)
-        if (!alive()) return
-        item.version = saved.version
-        item.stored = nodes
-        if (nodes === item.state.nodes) trees.patch(item, { error: null, unsaved: false })
-        return
-      } catch (failure) {
-        if (!alive()) return
-        const latest = isConflict(failure) ? await fetchTree(kind, id).catch(() => null) : null
-        if (!alive()) return
-        // The same version means the server refused the content, which a merge leaves as it is.
-        const merged =
-          latest && latest.version !== version ? mergeReplies(item.stored, item.state.nodes, latest.nodes) : null
-        if (!latest || !merged) {
-          if (nodes === item.state.nodes) trees.patch(item, { error: messageOf(failure) })
-          return
-        }
-        item.version = latest.version
-        item.stored = latest.nodes
-        trees.patch(item, {
-          nodes: oneRoot(kind, merged),
-          hiddenCount: latest.hidden_count ?? 0,
-          rootTrashed: !!latest.root_trashed,
-        })
-      }
     }
   }
 
@@ -554,35 +285,19 @@ export function createVibeDocuments() {
     emit()
   }
 
-  /**
-   * The note was deleted: what it still owed is dropped and its retellings are no longer judged.
-   * What it holds stays, for a note restored from the trash.
-   */
+  /** Keep drafts for a note restored from Trash. */
   function forgetNote(taskId: string): void {
     const prefix = noteScoped(taskId, '')
     askedRequests.delete(taskId)
     for (const owed of [unstarted, selfTests])
       for (const key of owed.keys()) if (key.startsWith(prefix)) owed.delete(key)
-    for (const [retellId, controller] of retellControllers) {
-      if (!retellId.startsWith(prefix)) continue
-      controller.abort()
-      retellControllers.delete(retellId)
-      const item = retells.entry(retellId)
-      item.request += 1
-      retells.patch(item, { status: 'writing' })
-    }
     emit()
   }
 
   function closeRetell(retellId: string): void {
-    retellControllers.get(retellId)?.abort()
-    retellControllers.delete(retellId)
-    const item = retells.entries.get(retellId)
-    if (item) {
-      item.request += 1
-      retells.entries.delete(retellId)
-      emit()
-    }
+    if (!retells.entries.delete(retellId)) return
+    cancelRetell?.(retellId)
+    emit()
   }
 
   async function removeBranch(kind: TreeKind, id: string, nodeId: string): Promise<string | undefined> {
@@ -603,7 +318,6 @@ export function createVibeDocuments() {
       for (const retellId of [...retells.entries.keys()])
         if (deleted.has(retellId.slice(retellId.lastIndexOf('/') + 1))) closeRetell(retellId)
       item.version = response.version
-      item.stored = response.nodes
       trees.patch(item, {
         nodes: response.nodes,
         rootTrashed: !!response.root_trashed,
@@ -625,6 +339,20 @@ export function createVibeDocuments() {
     retells.patch(retells.entry(retellId), { mode })
   }
 
+  /** A resumed turn owns the box until the learner edits it or closes it. */
+  function resumeRetell(retellId: string, { mode, target, retelling }: AgentTurn<'retell'>['input']): void {
+    const item = retells.entry(retellId)
+    item.request += 1
+    retells.patch(item, {
+      mode,
+      target: retellTargetKey(target),
+      text: item.state.touched ? item.state.text : retelling,
+      touched: true,
+      judged: null,
+      readFailure: null,
+    })
+  }
+
   /** Opens a box at the learner's request. */
   function startRetell(retellId: string, mode: VibeRetellMode): void {
     openRetell(retellId, mode)
@@ -639,88 +367,71 @@ export function createVibeDocuments() {
     retells.patch(retells.entry(retellId), { focus: false })
   }
 
-  function editRetell(
-    retellId: string,
-    change: Partial<Pick<RetellDoc, 'text' | 'status' | 'judged' | 'focus' | 'error'>>,
-  ): void {
-    retells.patch(retells.entry(retellId), { ...change, touched: true, readFailure: null })
+  function editRetell(retellId: string, change: Partial<Pick<RetellDoc, 'text' | 'judged' | 'focus'>>): void {
+    const item = retells.entry(retellId)
+    item.request += 1
+    retells.patch(item, { ...change, touched: true, readFailure: null })
   }
 
-  /** Shows the newest stored retelling of this content in a box the learner has not used yet. */
-  async function loadRetell(retellId: string, taskId: string, target: VibeRetellTarget): Promise<void> {
+  /** The learner's draft takes precedence over history when switching versions. */
+  async function loadRetell(
+    retellId: string,
+    taskId: string,
+    target: VibeRetellTarget,
+    refresh = false,
+  ): Promise<void> {
     const item = retells.entry(retellId)
-    const key = JSON.stringify(target)
-    const sameTarget = item.state.target === key
-    if (sameTarget && !item.state.readFailure) return
-    const switched = item.state.target !== null && !sameTarget
-    const touched = item.state.touched
-    if (switched) {
-      retellControllers.get(retellId)?.abort()
-      retellControllers.delete(retellId)
-      item.request += 1
+    const key = retellTargetKey(target)
+    if (!refresh && item.state.target === key && !item.state.readFailure) return
+    if (!refresh && item.state.target !== key) {
+      const { touched } = item.state
+      retells.patch(item, { target: key, judged: null, readFailure: null, ...(touched ? {} : { text: '' }) })
+      if (touched) return
+    } else {
+      retells.patch(item, { target: key, readFailure: null })
     }
-    retells.patch(item, {
-      target: key,
-      status: 'writing',
-      judged: null,
-      error: null,
-      readFailure: null,
-      ...(touched ? {} : { text: '' }),
-    })
-    if (touched) return
     const request = ++item.request
+    const current = () => retells.alive(retellId, item) && request === item.request
     try {
       const response = await apiService.listVibeRetells(taskId, item.state.mode, target)
       const latest = response.entries[0]
-      if (!latest || !retells.alive(retellId, item) || request !== item.request || item.state.touched) return
+      if (!current()) return
       retells.patch(item, {
-        text: latest.retelling,
-        status: 'judged',
-        judged: { entry: latest, recording: null },
-        error: null,
+        text: latest?.retelling ?? item.state.text,
+        judged: latest ? { entry: latest, recording: null } : null,
+        readFailure: null,
       })
     } catch (failure) {
-      // The stored retelling is a convenience: the box stays ready for a new one.
-      if (retells.alive(retellId, item) && request === item.request && !item.state.touched)
-        retells.patch(item, { readFailure: { cause: failure } })
+      if (current()) retells.patch(item, { readFailure: { cause: failure } })
     }
   }
 
-  /** Sends the retelling to the server, which judges it, stores it and records it on the learner's points. */
-  function judgeRetell(retellId: string, request: { taskId: string } & VibeRetellRequest): void {
-    const item = retells.entry(retellId)
-    const requestId = ++item.request
-    retellControllers.get(retellId)?.abort()
-    const controller = new AbortController()
-    retellControllers.set(retellId, controller)
-    const { taskId, ...body } = request
-    retells.patch(item, { status: 'judging', judged: null, error: null, touched: true, readFailure: null })
-    void apiService
-      .judgeVibeRetell(taskId, body, { signal: controller.signal })
-      .then((result) => {
-        if (!retells.alive(retellId, item) || requestId !== item.request) return
-        retells.patch(item, {
-          status: 'judged',
-          judged: { entry: result.entry, recording: result.recording },
-          error: null,
-        })
-      })
-      .catch((failure) => {
-        if (controller.signal.aborted || !retells.alive(retellId, item) || requestId !== item.request) return
-        retells.patch(item, { status: 'writing', error: retellFailureKey(failure) })
-      })
-      .finally(() => {
-        if (retellControllers.get(retellId) === controller) retellControllers.delete(retellId)
-      })
+  /** A panel opened later reads its own documents on mount. */
+  async function stored(session: string, turn: AgentTurn): Promise<void> {
+    const { taskId } = turn
+    if (turn.kind === 'explain') {
+      if (explanations.entries.has(taskId)) await loadExplanation(taskId)
+    } else if (turn.kind === 'retell') {
+      const retellId = session.slice(retellSession('').length)
+      const item = retells.entries.get(retellId)
+      if (!item || item.state.mode !== turn.input.mode) return
+      const target = retellTargetKey(turn.input.target)
+      if (item.state.target && item.state.target !== target) return
+      if (turn.output) {
+        item.request += 1
+        retells.patch(item, { target, text: turn.output.entry.retelling, judged: turn.output, readFailure: null })
+      } else {
+        await loadRetell(retellId, taskId, turn.input.target, true)
+      }
+    } else if (trees.entries.has(session)) {
+      const kind = session.startsWith(treeSession('point', '')) ? 'point' : 'note'
+      await loadTree(kind, session.slice(treeSession(kind, '').length))
+    }
   }
 
   function reset(): void {
-    for (const controller of retellControllers.values()) controller.abort()
-    retellControllers.clear()
     explanations.entries.clear()
-    explanationSaves.clear()
-    explanationSending.clear()
-    storedExplanationAt.clear()
+    for (const item of trees.entries.values()) for (const resolve of item.waiting) resolve(false)
     trees.entries.clear()
     retells.entries.clear()
     positions.clear()
@@ -747,25 +458,23 @@ export function createVibeDocuments() {
     forgetNote,
     explanation: explanations.observe,
     loadExplanation,
-    saveExplanation,
-    retrySaveExplanation,
+    stored,
     deleteExplanation,
     tree: (kind: TreeKind, id: string) => trees.observe(treeSession(kind, id)),
     loadTree,
-    saveTree,
     removeBranch,
     retell: retells.observe,
     /** The mode of an open retelling box, or null. */
     openModeOf: (retellId: string) => retells.entries.get(retellId)?.state.mode ?? null,
     subscribe,
     openRetell,
+    resumeRetell,
     startRetell,
     holdSubject,
     takeRetellFocus,
     closeRetell,
     editRetell,
     loadRetell,
-    judgeRetell,
     reset,
     close() {
       closed = true

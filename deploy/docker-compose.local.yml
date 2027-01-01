@@ -66,7 +66,7 @@ x-backend-base: &backend-base
     POSTGRES_USER: postgres
     POSTGRES_PASSWORD: postgres
     POSTGRES_DB: app_db
-    PYTHONPATH: /app/backend
+    PYTHONPATH: /app/backend:/app/sdk/python
     AGENTS_CLI_PATH: /app/agents/runtime/node/cli.ts
     AGENT_TURN_BACKEND: ${AGENT_TURN_BACKEND:-inprocess}
     AGENT_MAX_PROCESSES: ${AGENT_MAX_PROCESSES:-6}

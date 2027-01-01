@@ -518,6 +518,7 @@ def test_a_balance_refusal_from_the_gateway_fails_the_turn(chat_accounts, chat_p
     response = ask(owner, chat_provider, message="Explain", model="gpt-4o-mini")
 
     assert response.status == "failed"
+    assert response.result["error"] == "Insufficient token balance for this request"
     assert response.result["error_kind"] == "insufficient_tokens"
 
 

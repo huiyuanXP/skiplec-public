@@ -836,6 +836,7 @@ class KnowledgeNoteScanRow(SQLModel, table=True):
     seen: str = Field(default="{}", sa_column=Column(Text, nullable=False, server_default="{}"))
     meanings: str = Field(default="{}", sa_column=Column(Text, nullable=False, server_default="{}"))
     pending: str | None = Field(default=None, sa_type=Text)
+    enabled: bool = Field(default=True, sa_column=Column(Boolean, nullable=False, server_default=true()))
     updated_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     )
@@ -1348,6 +1349,46 @@ class PluginDocumentLinkRow(SQLModel, table=True):
     target_type: str = Field(primary_key=True, max_length=16)
     target_id: str = Field(primary_key=True, max_length=256)
     merged_from: str | None = Field(default=None, max_length=256)
+
+
+class PluginSetting(SQLModel, table=True):
+    """A user's explicit choice overrides the plugin's default."""
+
+    __tablename__ = "plugin_settings"
+
+    clerk_user_id: str = Field(
+        primary_key=True, sa_type=Text, foreign_key="auth_users.clerk_user_id", ondelete="CASCADE"
+    )
+    plugin_id: str = Field(primary_key=True, max_length=64)
+    enabled: bool
+    updated_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    )
+
+
+class PluginEventRecord(SQLModel, table=True):
+    """Delivery of account.purged must outlive the account row."""
+
+    __tablename__ = "plugin_events"
+    __table_args__ = (
+        Index("ix_plugin_events_plugin_user_id", "plugin_id", "clerk_user_id", "id"),
+        Index("ix_plugin_events_next_attempt_at", "next_attempt_at", postgresql_where=text("failed_at IS NULL")),
+    )
+
+    id: int | None = Field(default=None, sa_column=Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True))
+    clerk_user_id: str = Field(sa_type=Text)
+    plugin_id: str = Field(max_length=64)
+    event: str = Field(max_length=32)
+    payload: dict[str, Any] = Field(sa_column=Column(JSON_TYPE, nullable=False))
+    created_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    )
+    attempts: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    next_attempt_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    )
+    last_error: str | None = Field(default=None, sa_type=Text)
+    failed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
 
 
 class OpRecordRow(SQLModel, table=True):

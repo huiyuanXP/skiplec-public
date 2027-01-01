@@ -18,6 +18,7 @@ from app.notes import trash
 from app.persistence import task_jobs
 from app.persistence.locking import named_lock
 from app.persistence.sql_transaction import SqlTransaction
+from tests.conftest import create_user
 from tests.persistence.test_access_tokens import DataApiAdapter
 
 
@@ -43,17 +44,31 @@ def user(request, monkeypatch):
         connection.execute(text("DELETE FROM agent_turns"))
 
 
-def _start(user, turn_id="t", session_id="s", conversation_id=None, **kwargs):
+def _start(user, turn_id="t", session_id="s", conversation_id=None, kind="chat", **kwargs):
     return store.start(
         turn_id=turn_id,
         session_id=session_id,
         conversation_id=conversation_id,
         clerk_user_id=user,
-        kind="chat",
+        kind=kind,
         provider="pi",
         request={"prompt": "你好"},
         **kwargs,
     )
+
+
+def _settled(user, turn_id, session_id, status, result=None, **kwargs):
+    _start(user, turn_id, session_id, owner="worker", **kwargs)
+    assert store.settle(turn_id, status, result, by="owner", owner="worker")
+
+
+def _created_at(turn_id, seconds):
+    with store.transaction() as tx:
+        tx.execute(
+            """UPDATE agent_turns SET created_at = CURRENT_TIMESTAMP - CAST(:age AS INTERVAL)
+            WHERE id = :id""",
+            {"age": f"{seconds} seconds", "id": turn_id},
+        )
 
 
 def _age(turn_id="t"):
@@ -274,3 +289,46 @@ def test_global_purge_logs_cleanup_failure_and_returns_trash_outcome(monkeypatch
     assert trash.purge_expired() == trash.PurgeOutcome(purged=0, failed=0)
     cleanup.assert_called_once()
     log.assert_called_once()
+
+
+def test_open_turns_lists_the_latest_open_turn_per_session(user):
+    _settled(user, "shadowed-completed", "s-a", "failed")
+    _settled(user, "newest-completed", "s-a", "completed")
+    _settled(user, "shadowed-stopped", "s-b", "failed")
+    _settled(user, "newest-stopped", "s-b", "stopped")
+    _settled(user, "latest-failed", "s-c", "failed")
+    _settled(user, "unsaved", "s-e", "completed", {"save_error": "disk full"})
+    _settled(create_user("other"), "other-account", "s-f", "failed")
+    _settled(user, "other-kind", "s-g", "failed", kind="vibe")
+    _start(user, "running", "s-d", owner="worker")
+    assert store.claim("running", "worker").status == "running"
+    for turn_id, seconds in (
+        ("shadowed-completed", 90),
+        ("newest-completed", 10),
+        ("shadowed-stopped", 80),
+        ("newest-stopped", 20),
+        ("latest-failed", 70),
+        ("unsaved", 50),
+        ("other-account", 60),
+        ("other-kind", 40),
+        ("running", 30),
+    ):
+        _created_at(turn_id, seconds)
+    assert [turn.id for turn in store.open_turns(user, "chat")] == ["latest-failed", "unsaved", "running"]
+
+
+def test_discard_removes_settled_turn_with_older_and_rejects_other_owner_or_active(user):
+    _settled(user, "first", "s", "failed")
+    _created_at("first", 20)
+    _settled(user, "second", "s", "failed")
+    _created_at("second", 10)
+    assert [turn.id for turn in store.open_turns(user, "chat")] == ["second"]
+    assert not store.discard("second", "other")
+    assert store.get("second") is not None
+    assert store.discard("second", user)
+    assert store.get("first") is None and store.get("second") is None
+    assert store.open_turns(user, "chat") == []
+    _start(user, "running", "r", owner="worker")
+    assert store.claim("running", "worker").status == "running"
+    assert not store.discard("running", user)
+    assert store.get("running").status == "running"

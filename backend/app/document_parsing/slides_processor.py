@@ -1,8 +1,4 @@
-"""
-Slides processing background task.
-
-Handles conversion of PDF slides to images and sidenote generation.
-"""
+"""Render PDF slides and report progress for slide parsing tasks."""
 
 import asyncio
 import hashlib
@@ -19,16 +15,12 @@ from app.document_parsing.description_carryover import (
     clear_previous_decks,
     verified_slide_page_count,
 )
-from app.document_parsing.helpers import (
-    count_pdf_pages,
-    pdf_to_images,
-    slide_splitter,
-)
-from app.document_parsing.sidenote_handler import dedup_slides, generate_picture_descriptions_for_folder
-from app.document_parsing.task_service import TaskManager, TaskStatus
+from app.document_parsing.helpers import count_pdf_pages, pdf_to_images
+from app.document_parsing.image_descriptions import image_options, image_progress
+from app.document_parsing.task_service import TaskStatus, task_manager
+from app.document_parsing.task_specs import SlidesSpec
 from app.kernel.artifact_legacy import record_slide_pages
 from app.kernel.artifacts import Artifact, best_effort_record
-from app.media_processing.image_comparator import DEFAULT_SIMILARITY_THRESHOLD
 from app.shared.logger import get_logger
 from app.shared.path_helper import StorageWriteError, UniversalFileHandler
 from app.shared.pdf import RENDERER
@@ -203,34 +195,20 @@ def _render_slide_pages_to_staging(
         shutil.rmtree(staging_dir, ignore_errors=True)
 
 
-async def process_slides_task(
+def process_slides_task(
     task_id: str,
     file_paths: list[str],
     model: str,
     original_filenames: list[str],
-    task_manager: TaskManager,
-    similarity_threshold: int | None = DEFAULT_SIMILARITY_THRESHOLD,
-    username: str | None = None,
+    *,
+    spec: SlidesSpec,
     provider: str = "",
     defer_completion: bool = False,
     stop_after_cpu: bool = False,
     base_dir: str | None = None,
-):
-    """Background task for processing multiple slides files.
+) -> None:
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
 
-    Progress distribution:
-    - 0-5%: Initialization
-    - 5-30%: PDF to images conversion (per page)   ← "CPU phase"
-    - 30-85%: Sidenote generation (per image, handled by picture_agent)  ← "IO phase"
-    - 85-95%: Finalization
-    - 95-100%: Complete
-
-    Args:
-        defer_completion: If True, do not set COMPLETED status (caller will handle it after S3 upload).
-        stop_after_cpu: If True, return early after the CPU phase (PDF -> PNG conversion) completes.
-            Used by the two-stage Lambda pipeline where a lightweight I/O Lambda will pick up
-            processing via the checkpoint system and run the LLM work separately.
-    """
     try:
         # A redelivered message would pay for the failed images again; only the user retries those.
         task = task_manager.get_task(task_id, strict=True)
@@ -249,59 +227,40 @@ async def process_slides_task(
             if not file_paths:
                 raise ValueError("Slides task has no PDF inputs and no work directory")
             base_dir = os.path.dirname(file_paths[0])
-        image_folder = os.path.join(base_dir, "slides_img")
 
-        def report_progress(value: int) -> None:
-            task_manager.update_task_status(
-                task_id, TaskStatus.PROCESSING, progress=value, current_step="converting_pdf"
-            )
+        last = 5
 
-        render_slide_pages(base_dir, file_paths, progress=report_progress)
+        def on_page(percent: int) -> None:
+            nonlocal last
+            if last < percent < 30:
+                task_manager.update_task_status(
+                    task_id, TaskStatus.PROCESSING, progress=percent, current_step="converting_pdf"
+                )
+                last = percent
 
-        # CPU phase done. For the two-stage Lambda pipeline, exit here so the I/O
-        # Lambda can pick up the work via the checkpoint system above. All PNGs have
-        # been uploaded to S3 by pdf_to_images + UniversalFileHandler; the I/O Lambda
-        # will re-enter this function, the checkpoint check at the top will flip
-        # images_restored=True, and execution will fall through directly to the
-        # sidenote/LLM phase below without re-running PDF conversion.
-        if stop_after_cpu:
-            logger.info(
-                f"[TASK {task_id}] CPU phase (slides) complete — stop_after_cpu=True, "
-                f"returning for I/O lambda to continue"
-            )
-            task_manager.update_task_status(
-                task_id,
-                TaskStatus.PROCESSING,
-                progress=30,
-                current_step="cpu_done_awaiting_io",
-            )
-            return
+        def on_image(percent: int) -> None:
+            task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=percent)
 
-        # Generate sidenotes with progress range 30-85%.
-        task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=30, current_step="analyzing_slides")
+        report_images = image_progress(30, 85, on_image)
 
-        selected_files: list[str] | None = None
-        slides_warnings: list[str] = []
-        if similarity_threshold is not None:
-            selected_files, slides_warnings = dedup_slides(image_folder, similarity_threshold, task_id)
+        def progress(step: str, done: int, total: int) -> None:
+            if step == "render" and done:
+                current = "cpu_done_awaiting_io" if stop_after_cpu else "analyzing_slides"
+                task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=30, current_step=current)
+            report_images(step, done, total)
 
-        _image_folder, slides_total_tokens, slides_failed_images, _artifact = generate_picture_descriptions_for_folder(
-            image_folder=image_folder,
-            splitter=slide_splitter,
+        inputs = SlidesInputs(base_dir, file_paths, original_filenames, spec, on_page=on_page)
+        options = image_options(
+            clerk_user_id=task.clerk_user_id,
+            task_id=task_id,
             model=model,
             provider=provider,
-            task_id=task_id,
-            clerk_user_id=task.clerk_user_id,
-            task_mgr=task_manager,
-            username=username,
-            selected_files=selected_files,
-            progress_start=30,
-            progress_end=85,
-            should_cancel=lambda: task_manager.should_stop(task_id),
-            page_key_transform=_slides_page_key_transform(original_filenames, file_paths),
+            should_stop=lambda: task_manager.should_stop(task_id),
+            on_progress=progress,
         )
-        # Sidenote generation ends at ~85%
-        task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=85)
+        descriptions = run_slides(inputs, options, until="render" if stop_after_cpu else None)
+        if stop_after_cpu:
+            return
 
         task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=95, current_step="finalizing")
 
@@ -311,13 +270,13 @@ async def process_slides_task(
             "files": original_filenames,
             "original_filenames": original_filenames,
             "status": "parsed",
-            "image_folder": image_folder,
-            "total_tokens": slides_total_tokens,
+            "image_folder": descriptions.folder,
+            "total_tokens": descriptions.total_tokens,
             # Stored results are merged key by key, so only an empty list replaces an earlier run's failures.
-            "failed_images": slides_failed_images,
+            "failed_images": descriptions.failed_images,
         }
-        if slides_warnings:
-            result["warnings"] = slides_warnings
+        if descriptions.warnings:
+            result["warnings"] = descriptions.warnings
         if defer_completion:
             # Store result but keep PROCESSING status; caller will set COMPLETED after S3 upload
             task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=99, result=result)

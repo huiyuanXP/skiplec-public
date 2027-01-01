@@ -14,7 +14,7 @@ Skiplec 将用户材料解析成中间产物，再生成笔记；阅读、编辑
 | API | `backend/app/main.py` | 路由聚合、CORS、异常、健康与运行环境 |
 | 持久用户文件 | `backend/app/shared/path_helper.py` | app data root 下的用户/任务文件及对象存储访问 |
 | 产物索引 | `backend/app/kernel/artifacts.py`、`backend/app/persistence/artifacts.py` | 任务目录 workspace 的不可变产物版本、head、内容引用、旧格式迁移与双后端存储 |
-| Agent 会话 | `backend/app/agent_sessions/`、`backend/app/chat/` | 回合派发、事件续读、停止、Chat 上下文和消息树 |
+| Agent 会话 | `backend/app/agent_sessions/`、`backend/app/chat/`、`backend/app/vibe_study/` | Chat 和 Vibe Study 的回合派发、事件续读、停止与结果保存 |
 | 任务执行 | `backend/app/document_parsing/execution.py` | 运行时选择、解析/生成分派、取消与重试 |
 | 数据库 | `backend/app/core/db.py`、`backend/app/persistence/` | SQLAlchemy 与 Data API 适配、事务和用户作用域 |
 | 模型网关 | `backend/app/gateway/` | Endpoint 授权、协议适配、能力检查、`call_id`、兼容端点与调用目录 |
@@ -22,7 +22,7 @@ Skiplec 将用户材料解析成中间产物，再生成笔记；阅读、编辑
 
 ## 交互学习
 
-Vibe Study 的讲解与分支在浏览器中运行 `pi`，通过 `/api/chat/pi/api/stream` 调用模型，经 TypeScript SDK 读取课件。复述和自测由服务端判定。笔记与知识点分别拥有学习树，选区创建分支，追问追加到所属卡片。服务端以用户和树为边界校验版本，完整内容经统一文件服务保存，删除标记存数据库。分支、移入废纸篓和恢复操作按树串行化。见 [学习树存储](../backend/app/vibe_study/README.zh-CN.md) 和 [模型交互](../frontend/agents/vibeStudy/README.zh-CN.md)。
+Vibe Study 的讲解、深学、追问和复述批改由[服务端回合](../backend/app/vibe_study/README.zh-CN.md)执行并保存，关掉浏览器后仍会完成。刷新后可续读进度、重试失败的回合或直接补存结果。讲解与分支共用[提示词和解析器](../agents/vibeStudy/README.zh-CN.md)，浏览器解析草稿，服务端保存讲解或将回答追加到笔记树、知识点树。
 
 ## 运行时组成
 
@@ -46,7 +46,7 @@ Vibe Study 的讲解与分支在浏览器中运行 `pi`，通过 `/api/chat/pi/a
 
 ## Operation 调用
 
-应用启动时由 `backend/app/operation_catalog.py` 加载各领域的声明。[内核](../backend/app/kernel/README.zh-CN.md#operation)统一校验输入、权限与目标归属。`POST /api/operations/{name}`、已接入的领域路由和 [Skiplec MCP server](../backend/app/mcp_server/README.zh-CN.md) 共用 `execute_operation`。MCP 按个人、Run 或会话令牌的权限提供工具和产物资源。[SDK](../sdk/README.zh-CN.md) 从同一份契约生成 TypeScript 和 Python 调用类型，Vibe Study 的浏览器文档工具与 [skiplec CLI](../scripts/README.zh-CN.md#skiplec-cli) 共用 TypeScript 客户端。CLI 通过该客户端查询任务和翻译论文块，通过笔记正文和文件路由导出完整正文与页面分析。
+应用启动时由 `backend/app/operation_catalog.py` 加载各领域的声明。[内核](../backend/app/kernel/README.zh-CN.md#operation)统一校验输入、权限与目标归属。`POST /api/operations/{name}`、已接入的领域路由和 [Skiplec MCP server](../backend/app/mcp_server/README.zh-CN.md) 共用 `execute_operation`。MCP 按个人、Run 或会话令牌的权限提供工具和产物资源。[SDK](../sdk/README.zh-CN.md) 从同一份契约生成 TypeScript 和 Python 调用类型，Chat 和 Vibe Study 通过 MCP 调用文档工具。[skiplec CLI](../scripts/README.zh-CN.md#skiplec-cli) 通过 TypeScript 客户端查询任务和翻译论文块，通过笔记正文和文件路由导出完整正文与页面分析。
 
 ## 材料 → 解析 → 笔记
 
@@ -90,7 +90,7 @@ Markdown 在 `NoteContentPanel` 转换后进入 `TiptapEditor`；自动保存、
 
 `ChatInterface` 通过 `chatHistoryService.startSessionTurn` 向 `POST /api/conversations/{id}/turns` 提交问题、模型和范围。服务端将问题与回合一起写入数据库，首轮同时创建会话。`ChatTurnKind` 沿消息父链读取历史，组合指令、选区与附件。选择多篇笔记或课程时，服务端预取相关摘录。使用当前文档时，服务端绑定阅读位置与工作区，Node 经 MCP 调用[文档工具](../backend/app/chat/README.zh-CN.md#文档读取)。笔记与论文共用正文、页文字和页图，笔记还可查视频帧与转写。
 
-[服务端回合](../backend/app/agent_sessions/README.zh-CN.md)在 `agents/runtime/node/sessionCli.ts` 中运行 `pi`，每轮最多调用模型 8 次。[网关](../backend/app/gateway/README.zh-CN.md)在执行进程内通过回环 HTTP 授权并计量，Endpoint 凭据留在服务端。事件按序号落库，`useChatTurn` 通过 `agentTurns.ts` 订阅 SSE，断线后携带 `after` 续读。切换页面后回合继续，重新打开时从会话详情取得 `active_turn`。完成、失败和停止时，助手消息与回合结果一起提交，分支按 `parent_id` 保存。
+[服务端回合](../backend/app/agent_sessions/README.zh-CN.md)在 `agents/runtime/node/sessionCli.ts` 中运行 `pi`，Chat 每轮最多调用模型 8 次。[网关](../backend/app/gateway/README.zh-CN.md)在执行进程内通过回环 HTTP 授权并计量，Endpoint 凭据留在服务端。事件按序号落库，`useChatTurn` 通过 `agentTurns.ts` 订阅 SSE，断线后携带 `after` 续读。切换页面后回合继续，重新打开时从会话详情取得 `active_turn`。完成、失败和停止时，助手消息与回合结果一起提交，分支按 `parent_id` 保存。
 
 [共享层](../agents/README.zh-CN.md) `agents/core` 提供 Agent 构造、步骤映射、模型调用上限与上下文预算。后端 worker 经 `app.shared.agents_bridge.run_agent_stream` 以子进程运行 `agents/runtime/node/cli.ts`，pi-ai 请求只到同进程网关回环地址，使用随机网关令牌；上游 Endpoint 协议与凭据留在后端网关。backend 镜像自带 Node 与 `/app/agents`。笔记渲染检查与定点修复（`note_generation/chaptered/render_check.py`）经 `run_render_check` 调用同目录的 `renderCheckCli.ts` 做 KaTeX 与 Markdown 检查，再把失败块交给带 `render_check`/`edit_block` 工具的 Node agent，该 agent 同样经网关回环环境调用模型。
 

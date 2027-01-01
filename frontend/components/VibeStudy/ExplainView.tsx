@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { useTranslation } from 'react-i18next'
 import { ContentText } from '@/components/ContentText'
 import { documentSections } from '@/lib/documentSections'
-import { useMissingDefaults, type PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
+import { useMissingDefaults } from '../../hooks/usePurposeModelSelection'
 import { explainError, explainFailure } from '@/lib/providerErrors'
 import { Loader2, MessageSquareQuote, RefreshCw, Square, Trash2 } from 'lucide-react'
 import {
@@ -16,16 +16,15 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { cn } from '@/lib/utils'
 import { DeleteConfirmDialog, UNSAVED_RECOVERY } from '../DeleteConfirmDialog'
 import { useTrashUndo } from '../../hooks/useTrashUndo'
-import type { VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
-import { referenceOf } from '../../agents/vibeStudy/prompt'
+import type { BranchAnchor, VibeRunContext } from './vibeAgents'
+import { referenceOf } from './reference'
 import { AgentStepTrail } from '../ChatInterface/AgentStepTrail'
 import { DiagramView } from './DiagramView'
 import { RetellBox, UnsavedRetellHint } from './RetellBox'
 import { plainSourceMarkers } from './sourceMarkers'
 import { useNoteExplanation, type NoteExplanationState } from './useNoteExplanation'
-import { noteRetellId } from './vibeDocuments'
+import { noteRetellId, retellSession } from './vibeSessions'
 import { useObservable, useOpenRetell, useVibeRuntime } from './vibeRuntime'
-import type { BranchAnchor } from './useStudyTree'
 import { StudyComposer } from './StudyComposer'
 import { StudySelectionToolbar } from './StudySelectionToolbar'
 import { Whiteboard } from './Whiteboard'
@@ -39,8 +38,6 @@ interface ExplainViewProps {
   /** Null until a model is chosen. */
   context: VibeRunContext | null
   readAttempt?: number
-  /** The chosen model identity, for retelling. */
-  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
   /** The Vibe Study model selector, shown at the composer or beside Explain. */
   modelSlot?: ReactNode
   /** The thinking effort selector that belongs with the model selector. */
@@ -52,7 +49,7 @@ interface ExplainViewProps {
 /** Explains the whole open note: the stored explanation, or a new one generated on request. */
 export function ExplainView(props: ExplainViewProps): JSX.Element {
   const { t } = useTranslation()
-  const retelling = useOpenRetell([noteRetellId(props.taskId)]) !== null
+  const retelling = useOpenRetell([noteRetellId(props.taskId)])
   const content = useRef<HTMLDivElement>(null)
   const explanationState = useNoteExplanation(props.taskId, props.context, props.readAttempt)
   return (
@@ -65,7 +62,7 @@ export function ExplainView(props: ExplainViewProps): JSX.Element {
           onAsk={(passage) => props.onOpen({ ...passage, source: 'explanation' }, false)}
         />
       </div>
-      <div hidden={retelling} className="shrink-0 border-t border-border bg-background p-3">
+      <div hidden={!!retelling} className="shrink-0 border-t border-border bg-background p-3">
         <StudyComposer
           label={t('Ask about this note')}
           placeholder={t('Ask anything about this note…')}
@@ -102,13 +99,18 @@ function NoteOutline({ markdown }: { markdown?: string }) {
                 key={title}
                 className="relative pb-2 pl-4 before:absolute before:left-1 before:top-2.5 before:h-full before:w-px before:bg-border last:pb-0 last:before:hidden"
               >
-                <span aria-hidden="true" className="absolute left-1 top-2.5 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground" />
+                <span
+                  aria-hidden="true"
+                  className="absolute left-1 top-2.5 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground"
+                />
                 <span {...contentLabel(title)}>{title}</span>
               </li>
             ))}
           </ol>
           {remaining > 0 && (
-            <p className="mt-2 pl-4 text-xs text-muted-foreground">{t('{{count}} more sections', { count: remaining })}</p>
+            <p className="mt-2 pl-4 text-xs text-muted-foreground">
+              {t('{{count}} more sections', { count: remaining })}
+            </p>
           )}
         </div>
       )}
@@ -122,16 +124,15 @@ function Lesson({
   noteMarkdown,
   context,
   onOpen,
-  selection,
   modelSlot,
   effortSlot,
   unavailableReason,
   retelling,
   explanationState,
-}: ExplainViewProps & { retelling: boolean; explanationState: NoteExplanationState }) {
+}: ExplainViewProps & { retelling: ReturnType<typeof useOpenRetell>; explanationState: NoteExplanationState }) {
   const { t } = useTranslation()
   const missingDefaults = useMissingDefaults()
-  const { documents } = useVibeRuntime()
+  const { agents, documents } = useVibeRuntime()
   const {
     loading,
     explanation,
@@ -154,6 +155,14 @@ function Lesson({
   const [isDeleting, setIsDeleting] = useState(false)
   const retellId = noteRetellId(taskId)
   const { subject } = useObservable(useMemo(() => documents.retell(retellId), [documents, retellId]))
+  const retellTarget = retelling?.target
+  const restored =
+    retellTarget?.kind === 'explanation'
+      ? [explanation, explanation?.previous].find((version) => version?.created_at === retellTarget.created_at)
+      : null
+  useEffect(() => {
+    if (restored && subject?.created_at !== restored.created_at) documents.holdSubject(retellId, restored)
+  }, [documents, retellId, restored, subject])
   const notifyTrash = useTrashUndo(reload)
   const canGenerate = context !== null && !generating
 
@@ -238,11 +247,7 @@ function Lesson({
 
   if (!explanation) {
     if (readFailure) {
-      return (
-        <div className="flex min-h-full flex-1 flex-col items-center justify-center px-6 py-5">
-          {errorBanner}
-        </div>
-      )
+      return <div className="flex min-h-full flex-1 flex-col items-center justify-center px-6 py-5">{errorBanner}</div>
     }
     return (
       <div className="mx-auto flex min-h-full max-w-sm flex-col items-center justify-center gap-row px-4 py-block text-center [overflow-wrap:anywhere]">
@@ -271,7 +276,9 @@ function Lesson({
             (context || !missingDefaults) && (
               <p className="text-xs text-muted-foreground">
                 {context
-                  ? t('The selected model will read your lecture materials and generate one explanation. This counts toward usage.')
+                  ? t(
+                      'The selected model will read your lecture materials and generate one explanation. This counts toward usage.',
+                    )
                   : t('Choose a model for Vibe Study first.')}
               </p>
             )
@@ -283,12 +290,15 @@ function Lesson({
 
   const previous = explanation.previous ?? null
   // An open retelling box keeps the version it retells.
-  const held = retelling ? subject : null
+  const held = retelling ? (restored ?? subject) : null
   const showingPrevious = held ? held.created_at === previous?.created_at : viewingPrevious && previous !== null
   const shown = held ?? (showingPrevious && previous ? previous : explanation)
   const showVersion = (old: boolean) => {
     setViewingPrevious(old)
-    if (retelling) documents.holdSubject(retellId, old && previous ? previous : explanation)
+    if (retelling && old !== showingPrevious) {
+      agents.cancel(retellSession(retellId))
+      documents.holdSubject(retellId, old && previous ? previous : explanation)
+    }
   }
   const reference = referenceOf(shown.summary, shown.steps)
   const explore = (text: string) =>
@@ -393,17 +403,17 @@ function Lesson({
           </p>
         )
       )}
-      {retelling && context ? (
+      {retelling ? (
         <RetellBox
           retellId={retellId}
           taskId={taskId}
           original={original}
           target={{ kind: 'explanation', created_at: shown.created_at }}
           stem={t('Retell in your own words the idea of the note "{{title}}".', { title: noteTitle })}
-          selection={selection}
+          context={context}
+          mode={retelling.mode}
           unsaved={unsaved}
           onExplore={explore}
-
         />
       ) : (
         <>
@@ -432,7 +442,7 @@ function Lesson({
                 type="button"
                 className={controlQuietButton}
                 aria-label={t('Delete explanation')}
-                disabled={generating || isDeleting || (unsaved && !saveError)}
+                disabled={generating || isDeleting || saving || (unsaved && !saveError)}
                 onClick={() => setConfirmDelete(true)}
               >
                 <Trash2 aria-hidden="true" />

@@ -21,9 +21,10 @@ from app.auth.dependencies import CurrentUser
 from app.core.config import settings
 from app.core.db import engine
 from app.core.db_models import TaskJob, TokenTransaction, UsageEvent
-from app.document_parsing import recording_processor, transcript_pipeline
+from app.document_parsing import recording_processor
+from app.document_parsing.recording_recipes import RecordingInputs, run_transcript, transcript_options
 from app.document_parsing.task_service import Task, TaskStatus, TaskType, task_manager
-from app.document_parsing.task_specs import RecordingSpec
+from app.document_parsing.task_specs import RecordingSpec, TranscriptSpec
 from app.document_parsing.unfinished_folders import unfinished_folders
 from app.gateway import endpoints, protocols
 from app.gateway.errors import UpstreamError
@@ -145,16 +146,13 @@ class Recording:
 
     def run(self, task_id: str | None = None) -> Task:
         task_id = task_id or self.task_id
-        asyncio.run(
-            recording_processor.process_recording_task(
-                task_id=task_id,
-                file_path=str(self.audio),
-                model=MODEL,
-                original_filename=self.audio.name,
-                spec=RecordingSpec(sources=("transcript",)),
-                username=self.user.username,
-                provider="builtin",
-            )
+        recording_processor.process_recording_task(
+            task_id=task_id,
+            file_path=str(self.audio),
+            model=MODEL,
+            original_filename=self.audio.name,
+            spec=RecordingSpec(sources=("transcript",)),
+            provider="builtin",
         )
         task = task_manager.get_task(task_id, strict=True)
         assert task is not None
@@ -233,13 +231,13 @@ def test_retry_reuses_saved_chunks_and_matches_an_uninterrupted_run(recording, u
 
 
 def _run_stage(recording):
-    return asyncio.run(
-        transcript_pipeline.transcribe(
-            recording.task_id,
-            str(recording.audio),
-            transcript_pipeline.TranscriptSpec(),
+    return run_transcript(
+        RecordingInputs(str(recording.audio), TranscriptSpec()),
+        transcript_options(
             clerk_user_id=recording.user.clerk_user_id,
-        )
+            task_id=recording.task_id,
+            should_stop=lambda: False,
+        ),
     )
 
 

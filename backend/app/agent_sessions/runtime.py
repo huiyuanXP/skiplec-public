@@ -22,7 +22,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.agent_sessions import node_process, store
-from app.agent_sessions.kinds import TurnKind, TurnOutcome, TurnRejected, replay, turn_kind
+from app.agent_sessions.kinds import TurnKind, TurnOutcome, TurnPlan, TurnRejected, replay, turn_kind
 from app.auth import access_tokens
 from app.auth.dependencies import current_user_for_id
 from app.core.config import settings
@@ -30,6 +30,7 @@ from app.gateway import agent_server
 from app.gateway.billing import token_usage
 from app.gateway.errors import GatewayError
 from app.gateway.protocols import StreamAbort
+from app.kernel import plugin_registry
 from app.persistence import outage
 from app.persistence.locking import named_lock
 from app.shared.logger import get_logger
@@ -166,7 +167,7 @@ class _Run:
         self.used_node = False
         self.usage: dict[str, Any] | None = None
         self.error: GatewayError | None = None
-        self.output: queue.Queue[dict[str, Any] | TurnOutcome | Exception] = queue.Queue()
+        self.output: queue.Queue[dict[str, Any] | TurnOutcome | TurnPlan | Exception] = queue.Queue()
 
     def cancel(self) -> None:
         self.cancelled.set()
@@ -217,13 +218,14 @@ class _Run:
         self.usage["completion_tokens"] += tokens.output_tokens
         self.usage["cost"] = round(self.usage["cost"] + (amount or 0.0), 6)
 
-    def produce(self, turn: store.Turn, kind: TurnKind) -> None:
+    def produce(self, turn: store.Turn, kind: TurnKind, plan: TurnPlan | None = None) -> None:
         token = None
         gateway = None
         node = None
         try:
-            plan = kind.prepare(turn)
-            if self.cancelled.is_set():
+            if plan is None:
+                plan = kind.prepare(turn)
+            if self.cancelled.is_set() or draining():
                 return
             self.output.put({**plan.meta, "type": "meta"})
             if plan.tools:
@@ -231,16 +233,21 @@ class _Run:
                 if user is None:
                     raise TurnRejected("Account unavailable")
                 token = access_tokens.issue_session_token(
-                    user, turn_id=self.id, workspaces=plan.workspaces, ttl=timedelta(seconds=TURN_SECONDS)
+                    user,
+                    turn_id=self.id,
+                    workspaces=plan.workspaces,
+                    ttl=timedelta(seconds=TURN_SECONDS),
+                    scopes=access_tokens.SESSION_SCOPES if plan.scopes is None else plan.scopes,
+                    write_tier=plan.write_tier,
                 )
             gateway = agent_server.agent_env(
                 turn.clerk_user_id, plan.endpoint_id, attribution=plan.attribution, observer=self
             )
-            if self.cancelled.is_set():
+            if self.cancelled.is_set() or draining():
                 return
             node = self.node = node_process.acquire()
             self.used_node = True
-            if self.cancelled.is_set():
+            if self.cancelled.is_set() or draining():
                 return
             payload = node_process.session_input(plan, gateway, token.token if token else None)
             for event in node.events(payload):
@@ -263,7 +270,8 @@ class _Run:
             if gateway:
                 agent_server.release_agent(gateway["GATEWAY_API_KEY"])
             if node:
-                self.node = None
+                if self.node is node:
+                    self.node = None
                 try:
                     node.close()
                 except OSError as exc:
@@ -297,6 +305,7 @@ class _Events:
         self.saved = 0
         self.pending: list[str] = []
         self.first = True
+        self.step_prefix = ""
         self.flush_at = float("inf")
         self.retry_at = 0.0
         self.delay = 0.1
@@ -308,6 +317,13 @@ class _Events:
             self.first = False
         else:
             self._merge()
+            if event["type"] == "reset":
+                self.first = True
+                # Node numbers notes from one in each session. Keep step updates local to that session.
+                self.step_prefix = f"{len(self.events) + 1}:"
+            elif event["type"] == "step" and self.step_prefix:
+                step = event["step"]
+                event = {**event, "step": {**step, "id": self.step_prefix + step["id"]}}
             self.events.append(event)
             self.flush_at = 0
 
@@ -343,7 +359,7 @@ class _Events:
 
     def outcome(self) -> TurnOutcome:
         self._merge()
-        return replace(replay(self.events), usage=self.run.usage)
+        return replace(replay(self.events), usage=self.run.usage.copy() if self.run.usage else None)
 
 
 def _failed(kind: TurnKind, partial: TurnOutcome, error: Exception, turn_id: str) -> TurnOutcome:
@@ -363,6 +379,7 @@ def _failed(kind: TurnKind, partial: TurnOutcome, error: Exception, turn_id: str
 
 def _generate(turn: store.Turn, run: _Run, events: _Events, kind: TurnKind) -> TurnOutcome:
     deadline = time.monotonic() + TURN_SECONDS
+    continuation: TurnPlan | None = None
     producer = _background(run.produce, turn, kind)
     try:
         while not run.cancelled.is_set() and not draining() and time.monotonic() < deadline:
@@ -370,6 +387,10 @@ def _generate(turn: store.Turn, run: _Run, events: _Events, kind: TurnKind) -> T
             if time.monotonic() >= due:
                 events.flush()
                 continue
+            # Committing reset verifies ownership even if another worker stopped the turn during finish.
+            if continuation is not None and events.saved == len(events.events):
+                producer = _background(run.produce, turn, kind, continuation)
+                continuation = None
             try:
                 item = run.output.get(timeout=max(0, min(0.1, min(deadline, due) - time.monotonic())))
             except queue.Empty:
@@ -378,6 +399,10 @@ def _generate(turn: store.Turn, run: _Run, events: _Events, kind: TurnKind) -> T
                 raise item
             if isinstance(item, TurnOutcome):
                 return item
+            if isinstance(item, TurnPlan):
+                events.add({"type": "reset"})
+                continuation = item
+                continue
             if item["type"] == "result":
                 outcome = replace(events.outcome(), output_truncated=item["length"])
                 if not outcome.content.strip():
@@ -452,6 +477,11 @@ _waiting: deque[_Run] = deque()
 _workers = 0
 _heart: threading.Thread | None = None
 _drain_deadline = float("inf")
+_serving = False
+
+
+def serving() -> bool:
+    return _serving
 
 
 def draining() -> bool:
@@ -519,7 +549,10 @@ def dispatch_turn(turn: store.Turn) -> None:
     if settings.AGENT_TURN_BACKEND != "inprocess":
         raise ValueError(f"Unknown Agent turn backend: {settings.AGENT_TURN_BACKEND}")
     owner = turn.owner
+    handoff = owner is None and turn.kind == "plugin"
     if owner is None:
+        if handoff and (draining() or not serving()):
+            return
         owner = owner_id()
         # A caller using store.start's default owner still needs a renewable lease while queued.
         with store.transaction() as tx:
@@ -534,7 +567,7 @@ def dispatch_turn(turn: store.Turn) -> None:
     with _condition:
         if turn.id in _owned:
             return
-        if not draining():
+        if not draining() and (not handoff or serving()):
             run = _Run(turn.id, owner)
             _track(run)
             _waiting.append(run)
@@ -542,6 +575,15 @@ def dispatch_turn(turn: store.Turn) -> None:
                 _workers += 1
                 _background(_worker)
             return
+    if handoff:
+        # Shutdown can start while the ownership update is in flight.
+        with store.transaction() as tx:
+            tx.execute(
+                """UPDATE agent_turns SET owner = NULL, heartbeat_at = NULL
+                WHERE id = :id AND status = 'queued' AND owner = :owner""",
+                {"id": turn.id, "owner": owner},
+            )
+        return
     _settle_saved(turn, "owner")
     raise HTTPException(503, "Server is shutting down")
 
@@ -588,6 +630,22 @@ def _recover_worker() -> None:
         _log("restart", exc)
 
 
+def _poll_plugin_turns(stop: threading.Event) -> None:
+    while not stop.wait(1.0) and not draining():
+        try:
+            turns = store.pending_plugin_turns()
+        except Exception as exc:
+            _log("poll_plugin_turns", exc)
+            continue
+        for turn in turns:
+            if stop.is_set() or draining():
+                return
+            try:
+                dispatch_turn(turn)
+            except Exception as exc:
+                _log("dispatch_plugin_turn", exc, turn.id)
+
+
 def begin_drain() -> None:
     global _drain_deadline
     if not draining():
@@ -612,7 +670,7 @@ def _shutdown() -> None:
 
 @contextmanager
 def lifespan() -> Iterator[None]:
-    global _drain_deadline
+    global _drain_deadline, _serving
     original_deadline = _drain_deadline
     _drain_deadline = float("inf")
     owner_id()
@@ -630,9 +688,16 @@ def lifespan() -> Iterator[None]:
             previous[sig] = signal.getsignal(sig)
             signal.signal(sig, on_signal)
     _background(_recover_worker)
+    stop = threading.Event()
+    poller = _background(_poll_plugin_turns, stop) if plugin_registry.list_plugins() else None
     try:
+        _serving = True
         yield
     finally:
+        _serving = False
+        stop.set()
+        if poller:
+            poller.join(timeout=1.0)
         _shutdown()
         _drain_deadline = original_deadline
         for number, handler in previous.items():

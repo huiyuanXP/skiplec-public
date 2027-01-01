@@ -234,13 +234,18 @@ class SuggestionDecisionResponse(BaseModel):
     point: PointResponse | None
 
 
-class SuggestFromNote(ops.OperationInput):
+class NoteSuggestionScanRequest(BaseModel):
+    changed: bool
+    enable: bool = False
+
+
+class SuggestFromNote(NoteSuggestionScanRequest, ops.OperationInput):
     task_id: str = Field(min_length=1, max_length=256, pattern=r"^[^\x00]*$")
     changed: bool = False
 
 
 class SuggestionScanResponse(BaseModel):
-    state: Literal["idle", "running"]
+    state: Literal["idle", "running", "off"]
     job_id: str | None
     error: str | None = None
 
@@ -790,8 +795,10 @@ def decide_suggestion(request: DecideSuggestion, call: ops.OperationCall) -> Sug
 @_knowledge_write(
     "knowledge.suggest_from_note",
     description=(
-        "Propose knowledge points from a note's text. changed=true after the note was generated or "
-        "edited starts a scan; changed=false only continues a note that already has a scan row."
+        "Propose knowledge points from a note's text. enable=true turns on automatic annotation for "
+        "this note and starts a scan. state=off means automatic annotation is disabled for this note. "
+        "With annotation enabled, changed=true starts a scan after generation or an edit. "
+        "changed=false resumes an existing scan."
     ),
     input=SuggestFromNote,
     output=SuggestionScanResponse,
@@ -799,10 +806,13 @@ def decide_suggestion(request: DecideSuggestion, call: ops.OperationCall) -> Sug
     resolve=ops.own_account,
 )
 def suggest_from_note(request: SuggestFromNote, call: ops.OperationCall) -> SuggestionScanResponse:
+    from app.document_parsing.helpers import check_negative_balance
     from app.learning.suggestion_tasks import NoteNotFoundError, request_scan
 
+    if request.enable:
+        check_negative_balance(call.caller.user.clerk_user_id)
     try:
-        status = request_scan(call.caller.user, request.task_id, changed=request.changed)
+        status = request_scan(call.caller.user, request.task_id, changed=request.changed, enable=request.enable)
     except NoteNotFoundError:
         raise ops.not_found("Note not found") from None
     return SuggestionScanResponse(state=status.state, job_id=status.job_id, error=status.error)

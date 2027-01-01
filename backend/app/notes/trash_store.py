@@ -33,6 +33,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.db import engine
+from app.kernel import plugin_events
 from app.kernel.retention import RETENTION_DAYS
 from app.kernel.trash_registry import (
     TrashKindSpec,
@@ -110,8 +111,8 @@ class PurgeTarget:
 
 
 @contextmanager
-def _transaction() -> Iterator[Any]:
-    active = active_transaction()
+def _transaction(*, independent: bool = False) -> Iterator[Any]:
+    active = None if independent else active_transaction()
     if active is not None:
         if settings.PERSISTENCE_BACKEND.strip().lower() == "data_api":
             yield active
@@ -342,10 +343,17 @@ class TrashStore:
             parameters["name"] = (name or item_id)[:256] or item_id[:256]
         with _transaction() as transaction:
             if kind != "note":
-                return bool(transaction.query(_container_sql(kind, "trash"), parameters))
+                if not transaction.query(_container_sql(kind, "trash"), parameters):
+                    return False
+                if kind == "course":
+                    plugin_events.publish(transaction, clerk_user_id, "course.deleted", {"course_id": item_id})
+                elif kind == "knowledge_point":
+                    plugin_events.publish(transaction, clerk_user_id, "knowledge.deleted", {"point_ids": [item_id]})
+                return True
             if not transaction.execute(_TRASH_NOTE_SQL, parameters):
                 return False
             transaction.execute(_CANCEL_ACTIVE_SQL, parameters)
+            plugin_events.publish(transaction, clerk_user_id, "note.trashed", {"note_id": item_id})
             return True
 
     def trashed_note_ids(self, clerk_user_id: str, task_ids: Sequence[str]) -> set[str]:
@@ -372,6 +380,9 @@ class TrashStore:
                     _CANCEL_ACTIVE_NOTES_SQL,
                     {"clerk_user_id": clerk_user_id, "new_ids": json.dumps(sorted(newly))},
                 )
+                for task_id in ids:
+                    if task_id in newly:
+                        plugin_events.publish(transaction, clerk_user_id, "note.trashed", {"note_id": task_id})
             present = {str(row["task_id"]) for row in transaction.query(_TRASHED_NOTE_IDS_SQL, parameters)}
         return newly, present - newly
 
@@ -383,6 +394,9 @@ class TrashStore:
         parameters = {"clerk_user_id": clerk_user_id, "ids": json.dumps(ids)}
         with _transaction() as transaction:
             restored = {str(row["task_id"]) for row in transaction.query(_RESTORE_NOTES_SQL, parameters)}
+            for task_id in ids:
+                if task_id in restored:
+                    plugin_events.publish(transaction, clerk_user_id, "note.restored", {"note_id": task_id})
             still_trashed = {str(row["task_id"]) for row in transaction.query(_TRASHED_NOTE_IDS_SQL, parameters)}
         return restored, still_trashed
 
@@ -391,7 +405,10 @@ class TrashStore:
         parameters = {"id": item_id, "clerk_user_id": clerk_user_id}
         with _transaction() as transaction:
             sql = _RESTORE_NOTE_SQL if kind == "note" else _container_sql(kind, "restore")
-            return bool(transaction.query(sql, parameters))
+            restored = bool(transaction.query(sql, parameters))
+            if restored and kind == "note":
+                plugin_events.publish(transaction, clerk_user_id, "note.restored", {"note_id": item_id})
+            return restored
 
     def is_trashed(self, clerk_user_id: str, kind: Kind, item_id: str) -> bool:
         """Whether the user's item sits in the trash, expired or not."""
@@ -503,7 +520,10 @@ class TrashStore:
     def forget_note(self, clerk_user_id: str, task_id: str) -> bool:
         """Drop a note's trash entry once its claim has settled; False while it must stay."""
         with _transaction() as transaction:
-            return bool(transaction.query(_FORGET_NOTE_SQL, {"id": task_id, "clerk_user_id": clerk_user_id}))
+            deleted = transaction.query(_FORGET_NOTE_SQL, {"id": task_id, "clerk_user_id": clerk_user_id})
+            if deleted:
+                plugin_events.publish(transaction, clerk_user_id, "note.purged", {"note_id": task_id})
+            return bool(deleted)
 
     def delete_container(self, clerk_user_id: str, kind: Kind, item_id: str) -> bool:
         """Hard-delete a trashed row kind; members of a folder or course fall back to unfiled/uncategorized."""

@@ -67,9 +67,10 @@ def _object(properties: dict) -> dict:
 
 
 def build_contract() -> dict:
-    operations = describe_operations()
+    operations = [op for op in describe_operations() if not op["plugin"]]
     models: list[tuple[type[BaseModel], JsonSchemaMode]] = []
     for op in operations:
+        del op["plugin"]
         del op["output_schema"]
         declaration = _registry[op["name"]]
         models.extend([(declaration.input, "validation"), (declaration.output, "serialization")])

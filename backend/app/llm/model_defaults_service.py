@@ -23,7 +23,7 @@ from app.llm.model_catalog import (
 from app.llm.model_source import join_source, split_source
 from app.llm.profile_service import ensure_profile
 from app.llm.profile_store import Profile
-from app.llm.purpose_registry import PurposeDefinition, get_purpose, list_purposes
+from app.llm.purpose_registry import PurposeDefinition
 
 _CAPABILITY_BLOCK_CODES = frozenset(
     {"tools_unsupported", "vision_unsupported", "capability_unsupported"}
@@ -56,15 +56,15 @@ class ResolvedModelDefault:
     thinking: str = ""
 
 
-def _purpose_definition(purpose: str) -> PurposeDefinition:
-    definition = get_purpose(purpose)
+def _purpose_definition(catalog: ModelCatalog, purpose: str) -> PurposeDefinition:
+    definition = catalog.purposes.get(purpose)
     if definition is None or not definition.defaultable:
         raise LookupError(f"Unknown purpose: {purpose}")
     return definition
 
 
-def _defaultable_purposes() -> list[PurposeDefinition]:
-    return [definition for definition in list_purposes() if definition.defaultable]
+def _defaultable_purposes(catalog: ModelCatalog) -> list[PurposeDefinition]:
+    return [definition for definition in catalog.purposes.values() if definition.defaultable]
 
 
 def _profile_source(profile: Profile) -> str:
@@ -127,7 +127,7 @@ def _resolve(
     endpoint_id, model, thinking = _fallback_choice(definition, catalog)
     fallback = definition.fallback_purpose
     if fallback and fallback not in visited and fallback != definition.purpose_id:
-        fallback_definition = get_purpose(fallback)
+        fallback_definition = catalog.purposes.get(fallback)
         if fallback_definition is not None:
             resolved = _resolve(
                 fallback_definition,
@@ -220,14 +220,14 @@ def _external_dispatch_default(
 def resolve_model_default(
     clerk_user_id: str, username: str, purpose: str, *, role: str = "user"
 ) -> ResolvedModelDefault:
-    definition = _purpose_definition(purpose)
+    catalog = load_model_catalog(clerk_user_id, role=role)
+    definition = _purpose_definition(catalog, purpose)
     saved = (
         migrate_legacy_translation_default(clerk_user_id, username)
         if purpose == "translation"
         else profile_store.list_purpose_defaults(clerk_user_id)
     )
     profiles = profile_store.list_profiles(clerk_user_id)
-    catalog = load_model_catalog(clerk_user_id, role=role)
     resolved = _resolve_all(saved, profiles, catalog, [definition])[purpose]
     invalidated = resolved.invalidated
     if not app_settings.is_local_mode or invalidated is None:
@@ -258,7 +258,7 @@ def resolve_model_defaults(
     saved = migrate_legacy_translation_default(clerk_user_id, username)
     profiles = profile_store.list_profiles(clerk_user_id)
     catalog = load_model_catalog(clerk_user_id, role=role)
-    return _resolve_all(saved, profiles, catalog, _defaultable_purposes())
+    return _resolve_all(saved, profiles, catalog, _defaultable_purposes(catalog))
 
 
 def save_profile_default(
@@ -270,10 +270,10 @@ def save_profile_default(
     role: str = "user",
 ) -> dict[str, ResolvedModelDefault]:
     """Bind a purpose to one of the user's Profiles; None returns it to the automatic choice."""
-    definition = _purpose_definition(purpose)
+    catalog = load_model_catalog(clerk_user_id, role=role)
+    definition = _purpose_definition(catalog, purpose)
     saved = migrate_legacy_translation_default(clerk_user_id, username)
     profiles = profile_store.list_profiles(clerk_user_id)
-    catalog = load_model_catalog(clerk_user_id, role=role)
     if profile_id is not None:
         profile = next((item for item in profiles if item.profile_id == profile_id), None)
         if profile is None:
@@ -283,7 +283,7 @@ def save_profile_default(
             raise ValueError(block.reason)
     profile_store.save_purpose_default(clerk_user_id, purpose, profile_id)
     return _resolve_all(
-        {**saved, purpose: profile_id}, profiles, catalog, _defaultable_purposes()
+        {**saved, purpose: profile_id}, profiles, catalog, _defaultable_purposes(catalog)
     )
 
 
@@ -298,8 +298,8 @@ def save_model_default(
     role: str = "user",
 ) -> dict[str, ResolvedModelDefault]:
     """Bind a purpose to the bare Profile for this source, model and thinking."""
-    definition = _purpose_definition(purpose)
     catalog = load_model_catalog(clerk_user_id, role=role)
+    definition = _purpose_definition(catalog, purpose)
     provider_id, raw_endpoint_id = split_source(endpoint_id)
     source = join_source(provider_id, canonical_endpoint_id(raw_endpoint_id))
     block = catalog.check(definition.purpose_id, source, model)
@@ -310,5 +310,5 @@ def save_model_default(
     profile_store.save_purpose_default(clerk_user_id, purpose, profile.profile_id)
     profiles = profile_store.list_profiles(clerk_user_id)
     return _resolve_all(
-        {**saved, purpose: profile.profile_id}, profiles, catalog, _defaultable_purposes()
+        {**saved, purpose: profile.profile_id}, profiles, catalog, _defaultable_purposes(catalog)
     )

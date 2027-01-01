@@ -24,6 +24,7 @@ from app.document_parsing import streaming as streaming_mod
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.document_parsing.task_specs import RecordingSpec
 from app.kernel import recipe_runner
+from app.learning.suggestion_tasks import disable_suggestions
 from app.note_generation.chaptered import render_check
 from app.note_generation.chaptered.models import Chapter, ChapterResult, Outline, Usage
 from app.note_generation.chaptered.writer import GenerationCancelled
@@ -35,6 +36,7 @@ from app.shared.agents_bridge import AgentBridgeError
 from app.shared.path_helper import build_s3_key
 from app.shared.s3_service import S3Service
 from app.shared.user_paths import resolve_user_task_folder
+from app.transcription.settings_service import TranscriptionSelection
 from tests.note_generation.test_chaptered_writer import TEXTS, StreamingFakeAgent, _outline, _outline_reply
 from tests.pdf_factory import make_pdf
 
@@ -243,6 +245,18 @@ class TestCatalog:
         assert steps["chapter:2"]["depends_on"] == ["outline", "slides"]
         assert steps["repair"]["depends_on"] == ["outline", "chapter:1", "chapter:2"]
         assert steps["chapter:1"]["can_keep"] is True
+
+    def test_catalog_reports_whether_suggestions_are_enabled(self, api):
+        client, username, folder = api
+        clerk_user_id = f"clerk_{username}"
+
+        assert client.get(CATALOG_URL).json()["suggest_points"] is True
+        assert load_regeneration_context(str(folder), clerk_user_id).catalog.suggest_points is True
+
+        disable_suggestions(clerk_user_id, "test-task")
+
+        assert client.get(CATALOG_URL).json()["suggest_points"] is False
+        assert load_regeneration_context(str(folder), clerk_user_id).catalog.suggest_points is False
 
     def test_writer_is_the_newest_successful_writer_task(self, api, created):
         client, username, _folder = api
@@ -1879,7 +1893,7 @@ class TestSourceRegeneration:
         )
         assert seen["file_key"] == f"users/{username}/tasks/test-task/recording.mp4"
         assert seen["model"] == SLIDES_MODEL and seen["provider"] == "saved-recording-provider"
-        assert seen["spec"].sources == ("screenshot",) and seen["spec"].screenshot.frame_interval_seconds == 10
+        assert seen["spec"].sources == ("screenshot",) and seen["spec"].frame_interval_seconds == 10
         assert seen["task_workflow"]["recording"]["sources"] == ["screenshot"]
         assert RecordingSpec.from_task_result(seen["task"].result).sources == ("screenshot",)
         save.assert_not_called()
@@ -1946,7 +1960,7 @@ class TestSourceRegeneration:
         assert seen["subtitle_key"] is None
         assert seen["model"] == SLIDES_MODEL and seen["provider"] == "saved-recording-provider"
         assert seen["spec"].sources == ("transcript",)
-        assert seen["spec"].screenshot.frame_interval_seconds == 10
+        assert seen["spec"].frame_interval_seconds == 10
         assert seen["task_workflow"]["recording"]["sources"] == ["transcript"]
         assert RecordingSpec.from_task_result(seen["task"].result).sources == ("transcript",)
         assert seen["task_inputs"]["file_key"] == f"users/{username}/tasks/test-task/recording.mp4"
@@ -1960,6 +1974,63 @@ class TestSourceRegeneration:
         refreshed = {step["id"]: step for step in client.get(CATALOG_URL).json()["steps"]}
         assert refreshed["transcript"]["can_regenerate"] is True
         assert refreshed["screenshots"]["can_regenerate"] is True
+
+    def test_regenerated_transcript_uses_the_transcription_saved_on_the_task(self, api, created, monkeypatch):
+        client, username, folder = api
+        (folder / "recording.mp4").write_bytes(b"video")
+        (folder / "transcription.vtt").write_text("old transcript", encoding="utf-8")
+        (folder / "transcription.txt").write_text("old txt", encoding="utf-8")
+        (folder / "frames").mkdir(exist_ok=True)
+        (folder / "frames" / "all_pages.json").write_text('{"old frames": true}', encoding="utf-8")
+        task = task_manager.create_task(
+            task_type=TaskType.RECORDING,
+            model=SLIDES_MODEL,
+            original_filename="recording.mp4",
+            clerk_user_id=f"clerk_{username}",
+            short_id="test-task",
+        )
+        created.append(task.id)
+        task_manager.update_task_status(
+            task.id,
+            TaskStatus.COMPLETED,
+            result={
+                "workflow": {
+                    "provider": "saved-recording-provider",
+                    "recording": {"sources": ["transcript", "screenshot"], "frame_interval_seconds": 10},
+                },
+                "inputs": {"file_key": f"users/{username}/tasks/test-task/recording.mp4"},
+            },
+        )
+        selection = TranscriptionSelection(
+            endpoint_id="saved-stt", model="whisper-large-v3", language="en", chunk_seconds=30, parallel=2
+        )
+        monkeypatch.setattr(note_routes, "require_transcription", lambda clerk_user_id: selection)
+        plan = _plan(client.get(CATALOG_URL).json(), {"transcript"})
+        seen: dict = {}
+
+        with (
+            patch.object(
+                stepwise_mod,
+                "dispatch_recording_task",
+                side_effect=_recording_dispatch(folder, created, kind="transcript", seen=seen),
+            ) as dispatch,
+            patch.object(streaming_mod.note_store, "save_note") as save,
+        ):
+            response = _post(client, plan)
+        created.append(response.headers["X-Task-Id"])
+
+        assert response.status_code == 200
+        events = _events(response)
+        assert events[-1]["type"] == "done" and events[-1]["updated"] is False
+        dispatch.assert_called_once()
+        assert seen["spec"].sources == ("transcript",)
+        assert seen["spec"].transcription == selection
+        assert seen["task_workflow"]["recording"]["transcription"] == selection.to_dict()
+        regenerate = task_manager.get_task(response.headers["X-Task-Id"]).result["regenerate"]
+        assert regenerate["transcription"] == selection.to_dict()
+        save.assert_not_called()
+        assert (folder / "transcription.vtt").read_text(encoding="utf-8").endswith("new words\n")
+        assert not (folder / "transcription.txt").exists()
 
     def test_a_committed_transcript_clears_saved_chunk_results(self, api):
         _client, _username, folder = api

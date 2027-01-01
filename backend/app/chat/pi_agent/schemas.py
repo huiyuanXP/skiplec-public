@@ -1,6 +1,6 @@
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.kernel.operations import OperationInput
 
@@ -188,59 +188,3 @@ class SourceResponse(BaseModel):
     items: list[SourceItem] = Field(default_factory=list)
     images: list[SourceImage] = Field(default_factory=list)
     truncated: bool = False
-
-
-class PiProxyModel(BaseModel):
-    """The browser-selected model and what the turn is for; credentials never come from the browser."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    id: str = Field(..., min_length=1, max_length=300)
-    provider: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
-    # Groups usage: the feature making the call and, for plugin features, the plugin id.
-    # A closed set: the purpose also names the ledger row, and the ledger's own types stay server-side.
-    purpose: Literal["chat", "vibe_study"] = "chat"
-    plugin: Literal["", "vibe-study"] = ""
-    # The user-selected thinking effort; empty keeps the server's per-endpoint default.
-    effort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"] = ""
-
-
-class PiProxyTool(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    name: str = Field(..., min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
-    description: str = Field(default="", max_length=2000)
-    parameters: dict[str, Any] = Field(default_factory=dict)
-
-
-class PiProxyContext(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    system_prompt: str = Field(default="", alias="systemPrompt", max_length=50000)
-    messages: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
-    tools: list[PiProxyTool] = Field(default_factory=list, max_length=8)
-
-    @model_validator(mode="after")
-    def bound_serialized_context(self) -> "PiProxyContext":
-        import json
-
-        # Room for a few tool-result page images (base64 JPEG, ≤1568 px) next to the text context.
-        if len(json.dumps(self.messages, ensure_ascii=False)) > 4_000_000:
-            raise ValueError("Agent message context is too large")
-        if len(json.dumps([tool.model_dump() for tool in self.tools], ensure_ascii=False)) > 50_000:
-            raise ValueError("Agent tool definitions are too large")
-        return self
-
-
-class PiProxyOptions(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    temperature: float = Field(default=0.7, ge=0, le=2)
-    max_tokens: int = Field(..., alias="maxTokens", ge=1, le=32768)
-    reasoning: Literal["minimal", "low", "medium", "high", "xhigh"] | None = None
-
-
-class PiProxyRequest(BaseModel):
-    model: PiProxyModel
-    context: PiProxyContext
-    options: PiProxyOptions

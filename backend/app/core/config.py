@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
@@ -21,6 +22,7 @@ class Settings(BaseSettings):
     PERSISTENCE_BACKEND: str = "sqlalchemy"  # "sqlalchemy" | "data_api"
     NOTE_EDIT_COALESCE_SECONDS: int = 300
     PORT: int = 8000  # Railway sets this automatically
+    PLUGINS_DIR: str = str(Path(__file__).resolve().parents[3] / "plugins")
     AGENT_TURN_BACKEND: str = "inprocess"
     AGENT_MAX_PROCESSES: int = Field(default=6, ge=1)
     AGENT_RUNNER_NAME: str = Field(default="api", pattern=r"^[A-Za-z0-9_.-]+$")
@@ -139,7 +141,7 @@ class Settings(BaseSettings):
 
     PICTURE_AGENT_MAX_CONCURRENCY: int = 15  # page/frame analysis threads per task; 0 = every page at once
 
-    PICTURE_AGENT_MAX_RETRIES: int = 6  # retries in _invoke_with_retry (exponential backoff; no Retry-After)
+    PICTURE_AGENT_MAX_RETRIES: int = 6  # resends of one image after its first call (exponential backoff)
 
     # User Model Lists (JSON strings from environment)
     USER_NOTE_GENERATION_MODELS: str | None = None

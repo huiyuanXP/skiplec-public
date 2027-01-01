@@ -8,7 +8,7 @@ failed dispatch can be retried when the note is opened again without charging fo
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -25,7 +25,7 @@ from app.document_parsing.run_liveness import settle_lost_run
 from app.document_parsing.task_service import Task, TaskStatus, TaskType, task_manager
 from app.kernel.note_source import UserNoteSource
 from app.learning import knowledge_backend
-from app.learning.suggestions import MAX_WAITING_SUGGESTIONS, NoteScan, SuggestionState
+from app.learning.suggestions import NoteScan
 from app.learning.term_extraction import new_chunks, split_blocks
 from app.llm import profile_store
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
@@ -51,7 +51,7 @@ class NoteNotFoundError(LookupError):
 
 @dataclass(frozen=True)
 class ScanStatus:
-    state: Literal["idle", "running"]
+    state: Literal["idle", "running", "off"]
     job_id: str | None = None
     error: str | None = None
 
@@ -106,18 +106,29 @@ def failure_count(pending: Any) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
 
 
+def disable_suggestions(user_id: str, task_id: str) -> None:
+    knowledge_backend.get_suggestion_store().set_enabled(user_id, task_id, False)
+
+
+def suggestions_enabled(user_id: str, task_id: str) -> bool:
+    return knowledge_backend.get_suggestion_store().enabled(user_id, task_id)
+
+
 def ensure_scan(user: str, task_id: str) -> NoteScan:
     """Mark a changed note for scanning, keeping paid replies when resetting failures."""
-    store = knowledge_backend.get_suggestion_store()
-    scan = store.scan(user, task_id)
+    scan = knowledge_backend.get_suggestion_store().scan(user, task_id)
+    return _mark_changed(user, task_id, scan)
+
+
+def _mark_changed(user: str, task_id: str, scan: NoteScan | None) -> NoteScan:
     if scan is None:
-        store.save_pending(user, task_id, {})
+        knowledge_backend.get_suggestion_store().save_pending(user, task_id, {})
         return NoteScan(pending={})
     pending = pending_mapping(scan.pending)
     if "failures" in pending:
         del pending["failures"]
-        store.save_pending(user, task_id, pending)
-        return NoteScan(scan.seen, scan.meanings, pending)
+        knowledge_backend.get_suggestion_store().save_pending(user, task_id, pending)
+        return replace(scan, pending=pending)
     return scan
 
 
@@ -128,13 +139,6 @@ def _negative_balance(user: CurrentUser) -> bool:
 
     balance = TokenService().get_account_balance(user.clerk_user_id)
     return balance is None or balance < 0
-
-
-def _waiting_limit_reached(user: CurrentUser) -> bool:
-    waiting = knowledge_backend.get_suggestion_store().list_suggestions(
-        user.clerk_user_id, state=SuggestionState.SUGGESTED
-    )
-    return len(waiting) >= MAX_WAITING_SUGGESTIONS
 
 
 def _scan_model(user: CurrentUser, task_id: str) -> tuple[str, str]:
@@ -164,7 +168,7 @@ def _latest_term_extraction_error(user: str, note_id: str) -> str | None:
     return latest.error_message if latest else None
 
 
-def request_scan(user: CurrentUser, task_id: str, *, changed: bool) -> ScanStatus:
+def request_scan(user: CurrentUser, task_id: str, *, changed: bool, enable: bool = False) -> ScanStatus:
     """Start a suggestion scan for a note when it has work, or return the one already running."""
     kind = _note_kind(user, task_id)
     if kind is None:
@@ -172,7 +176,14 @@ def request_scan(user: CurrentUser, task_id: str, *, changed: bool) -> ScanStatu
     if kind != "markdown":
         return ScanStatus("idle")
     store = knowledge_backend.get_suggestion_store()
-    scan = ensure_scan(user.clerk_user_id, task_id) if changed else store.scan(user.clerk_user_id, task_id)
+    if enable:
+        store.set_enabled(user.clerk_user_id, task_id, True)
+        changed = True
+    scan = store.scan(user.clerk_user_id, task_id)
+    if scan is not None and not scan.enabled:
+        return ScanStatus("off")
+    if changed:
+        scan = _mark_changed(user.clerk_user_id, task_id, scan)
     if scan is None:
         return ScanStatus("idle")
     if failure_count(scan.pending) >= MAX_CONSECUTIVE_FAILURES:
@@ -188,7 +199,7 @@ def request_scan(user: CurrentUser, task_id: str, *, changed: bool) -> ScanStatu
     chunks = new_chunks(blocks, scan.seen)
     if not chunks and not scan.pending:
         return ScanStatus("idle")
-    if _negative_balance(user) or _waiting_limit_reached(user):
+    if _negative_balance(user):
         return ScanStatus("idle")
     model, provider = _scan_model(user, task_id)
     try:

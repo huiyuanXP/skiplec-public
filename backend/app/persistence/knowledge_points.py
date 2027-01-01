@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import boto3  # type: ignore[import-untyped]
 
+from app.kernel import plugin_events
 from app.kernel.artifacts import OpContext
 from app.kernel.retention import RETENTION_DAYS
 from app.learning.grading import question_fingerprint
@@ -1356,9 +1357,12 @@ class DataApiKnowledgeStore:
         try:
             with self._database.transaction() as transaction:
                 rows = transaction.query(_DELETE_POINTS_SQL, parameters)
+                deleted = _ordered_hits(point_ids, rows)
+                if deleted:
+                    plugin_events.publish(transaction, clerk_user_id, "knowledge.deleted", {"point_ids": deleted})
         except Exception as exc:
             raise KnowledgeStoreError("Knowledge point deletion failed") from exc
-        return _ordered_hits(point_ids, rows)
+        return deleted
 
     def restore_points(self, clerk_user_id: str, point_ids: Sequence[str]) -> list[str]:
         """Bring back the listed points trashed within the retention window, in one statement."""
@@ -1435,6 +1439,7 @@ class DataApiKnowledgeStore:
                     raise KnowledgeStoreError("Knowledge point merge returned no point")
                 repoint_meanings(transaction, clerk_user_id, source_id, target_id)
                 transaction.execute(_DELETE_POINT_SQL, {"id": source_id, "clerk_user_id": clerk_user_id})
+                plugin_events.publish(transaction, clerk_user_id, "knowledge.merged", pair)
         except _DecisionFailed as failure:
             raise failure.original from None
         except Exception as exc:

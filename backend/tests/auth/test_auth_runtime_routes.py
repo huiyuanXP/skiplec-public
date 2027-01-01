@@ -267,7 +267,8 @@ def test_me_database_timeout_is_503_without_retry_after(monkeypatch) -> None:
     assert "retry-after" not in response.headers
 
 
-def test_me_database_resuming_is_retryable_503(monkeypatch) -> None:
+@pytest.mark.parametrize("path", ["/api/auth/me", "/api/agent/turns/turn-1/events"])
+def test_database_resuming_is_retryable_503_on_authenticated_routes(monkeypatch, path) -> None:
     class ResumingStore(_StoreView):
         def get(self, issuer: str, subject: str) -> Account | None:
             raise DataApiUnavailableError("database resuming")
@@ -283,42 +284,12 @@ def test_me_database_resuming_is_retryable_503(monkeypatch) -> None:
     token = create_access_token(SUBJECT, "acct_ada")
 
     response = TestClient(app).get(
-        "/api/auth/me",
+        path,
         headers={"Authorization": f"Bearer {token}"},
     )
 
     assert response.status_code == 503
     assert response.json() == {"detail": DATABASE_RESUMING_DETAIL}
-    assert response.headers["retry-after"] == "2"
-
-
-def test_pi_stream_database_resuming_is_reported_to_the_proxy_client(monkeypatch) -> None:
-    class ResumingStore(_StoreView):
-        def get(self, issuer: str, subject: str) -> Account | None:
-            raise DataApiUnavailableError("database resuming")
-
-    monkeypatch.setattr(settings, "APP_MODE", "clerk")
-    monkeypatch.setattr(settings, "CLERK_ISSUER", ISSUER)
-    monkeypatch.setattr(settings, "SECRET_KEY", "stable-secret-across-cold-starts")
-    monkeypatch.setattr(
-        auth_runtime,
-        "_build_account_store",
-        lambda: ResumingStore(_DurableAccountState()),
-    )
-    token = create_access_token(SUBJECT, "acct_ada")
-
-    response = TestClient(app).post(
-        "/api/chat/pi/api/stream",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "model": {"id": "test-model", "provider": "builtin"},
-            "context": {"messages": []},
-            "options": {"maxTokens": 1000},
-        },
-    )
-
-    assert response.status_code == 503
-    assert response.json()["error"] == f"503 {DATABASE_RESUMING_DETAIL}"
     assert response.headers["retry-after"] == "2"
 
 

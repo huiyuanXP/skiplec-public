@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { newNodeId, type BranchDraft } from '../../agents/vibeStudy/format'
-import type { BranchResult, VibeRunContext } from '../../agents/vibeStudy/runVibeAgent'
-import type { ChatAgentStep } from '../../services/api'
-import type { VibeAnchorSource, VibeBranchNode } from '../../services/api/vibeStudyApi'
-import type { AgentTurn } from './vibeAgents'
-import { noteScoped, treeSession, type AskedRequest, type TreeDoc } from './vibeDocuments'
-import { MAX_TREE_DEPTH, MAX_TREE_NODES, depthOf, threadTo } from './studyTree'
+import { newNodeId } from '../../../agents/vibeStudy/format.ts'
+import type { VibeBranchNode } from '../../services/api/vibeStudyApi'
+import type { AgentInputs, AgentTurn, BranchAnchor, VibeRunContext } from './vibeAgents'
+import type { AskedRequest, TreeDoc } from './vibeDocuments'
+import { noteScoped, treeSession } from './vibeSessions'
+import { MAX_TREE_DEPTH, MAX_TREE_NODES, depthOf } from './studyTree'
 import { useAgentTurns, useObservable, useVibeRuntime } from './vibeRuntime'
 
 export type StudyTarget = {
@@ -16,27 +15,13 @@ export type StudyTarget = {
   taskId: string
 }
 
-export interface BranchAnchor {
-  text: string
-  source?: VibeAnchorSource
-  start?: number
-  reference?: string
-  turnId?: string
-}
-
-type Request = {
-  id: string
-  anchor: BranchAnchor
-} & (
-  | { kind: 'branch'; parentId: string | null; question?: string }
-  | { kind: 'follow'; cardId: string; question: string }
+type Request = { id: string } & (
+  | ({ kind: 'branch' } & AgentInputs['branch'])
+  | ({ kind: 'follow' } & AgentInputs['follow'])
 )
 
-export type PendingBranch = Request & {
-  draft: BranchDraft | null
-  steps: ReadonlyArray<ChatAgentStep>
-  error: string | null
-}
+export type PendingBranch = Request &
+  Pick<AgentTurn<'branch' | 'follow'>, 'draft' | 'steps' | 'error' | 'unsaved' | 'output'>
 
 export const MAX_FOLLOW_UPS = 20
 
@@ -45,10 +30,13 @@ type TreeTurns = readonly AgentTurn<'branch' | 'follow'>[]
 /** The tree's requests, apart from those whose card was deleted elsewhere: these can only be dismissed. */
 function splitRequests(turns: TreeTurns, nodes: readonly VibeBranchNode[], loaded: boolean) {
   const cards = new Set(nodes.map((node) => node.id))
+  const replies = new Set(nodes.flatMap((node) => (node.follow_ups ?? []).map((reply) => reply.id)))
   const pending: PendingBranch[] = []
   const orphaned: PendingBranch[] = []
-  for (const { input, id, kind, draft, steps, error } of turns) {
-    const request = { ...input, id, kind, draft, steps, error } as PendingBranch
+  for (const { input, id, kind, draft, steps, error, unsaved, output } of turns) {
+    // A read can already contain the reply while the stream is still settling.
+    if (cards.has(id) || replies.has(id)) continue
+    const request = { ...input, id, kind, draft, steps, error, unsaved, output } as PendingBranch
     const cardId = request.kind === 'follow' ? request.cardId : request.parentId
     ;(loaded && cardId !== null && !cards.has(cardId) ? orphaned : pending).push(request)
   }
@@ -74,52 +62,15 @@ export function findCard(
   return (stored ?? pending.find((p) => p.kind === 'branch' && key === anchorKey(p.parentId, p.anchor)))?.id
 }
 
-/** The tree on hand is the one to add to. A failed save leaves it so; a failed read or deletion does not. */
-const isUsable = (doc: TreeDoc) => !doc.loading && !doc.deleting && (!doc.error || doc.unsaved)
+const isUsable = (doc: TreeDoc) => !doc.loading && !doc.deleting && !doc.error
 
 const isFull = (doc: TreeDoc, pending: readonly PendingBranch[]) =>
   doc.hiddenCount + doc.nodes.length + pending.filter((p) => p.kind === 'branch').length >= MAX_TREE_NODES
 
-/** The tree with a finished answer added: a new card, or one more exchange on its card. */
-function withReply(
-  nodes: VibeBranchNode[],
-  request: Request,
-  result: BranchResult,
-  model: string,
-): VibeBranchNode[] {
-  const reply = {
-    id: request.id,
-    answer: result.answer,
-    diagram: result.diagram,
-    model,
-    created_at: new Date().toISOString(),
-    ...(result.output_truncated ? { output_truncated: true } : {}),
-  }
-  if (request.kind === 'follow')
-    return nodes.map((node) =>
-      node.id === request.cardId
-        ? { ...node, follow_ups: [...(node.follow_ups ?? []), { ...reply, question: request.question }] }
-        : node,
-    )
-  const { anchor } = request
-  return [
-    ...nodes,
-    {
-      ...reply,
-      parent_id: request.parentId,
-      anchor_text: anchor.text,
-      anchor_source: anchor.source,
-      anchor_start: anchor.start,
-      anchor_turn_id: anchor.turnId,
-      question: request.question,
-    },
-  ]
-}
-
 /** One keyed instance per note or point. Replies extend a card without increasing tree depth. */
 export function useStudyTree(target: StudyTarget, context: VibeRunContext | null, readAttempt = 0) {
   const { id, kind, taskId } = target
-  const { agents, documents } = useVibeRuntime()
+  const { agents, documents, sync, whenSynced } = useVibeRuntime()
   const session = treeSession(kind, id)
   const doc = useObservable(useMemo(() => documents.tree(kind, id), [documents, kind, id]))
   const turns = useAgentTurns(session) as TreeTurns
@@ -127,7 +78,6 @@ export function useStudyTree(target: StudyTarget, context: VibeRunContext | null
   const [revision, setRevision] = useState(0)
   /** The read has landed and what waited for it is settled. */
   const [ready, setReady] = useState(false)
-  const forced = useRef(false)
   const seenReadAttempt = useRef(readAttempt)
   const contextRef = useRef(context)
   contextRef.current = context
@@ -138,48 +88,25 @@ export function useStudyTree(target: StudyTarget, context: VibeRunContext | null
 
   const run = useCallback(
     (request: Request, askedWith?: VibeRunContext | null) => {
-      const { anchor, question } = request
-      const runContext = askedWith ?? contextRef.current
-      const nodes = documents.tree(kind, id).getSnapshot().nodes
-      const previous = request.kind === 'follow' ? request.cardId : request.parentId
-      const prompt = {
-        term: titleRef.current || nodes[0]?.anchor_text || anchor.text,
-        thread: previous
-          ? threadTo(nodes, previous, request.kind === 'follow' ? undefined : (anchor.turnId ?? previous))
-          : [],
-        anchor: anchor.text,
-        source: anchor.source,
-        question,
-        reference: anchor.reference,
-      }
-      const turn = {
-        id: request.id,
-        context: runContext,
-        commit: (result: BranchResult) =>
-          documents.saveTree(
-            kind,
-            id,
-            withReply(documents.tree(kind, id).getSnapshot().nodes, request, result, runContext?.model ?? ''),
-          ),
-      }
-      const key = treeSession(kind, id)
+      const turn = { id: request.id, context: askedWith ?? contextRef.current }
       if (kind === 'point') documents.settleConcept(id)
       if (request.kind === 'follow')
-        return agents.prompt(key, {
+        return agents.prompt(session, {
           ...turn,
           lock: request.cardId,
           kind: 'follow',
-          input: { cardId: request.cardId, question: request.question, anchor, request: prompt },
+          input: { cardId: request.cardId, question: request.question },
         })
-      return agents.prompt(key, {
+      const { anchor, parentId, question } = request
+      return agents.prompt(session, {
         ...turn,
         // The same question about the same passage is one operation, however often it is sent.
-        lock: JSON.stringify([anchorKey(request.parentId, anchor), question]),
+        lock: JSON.stringify([anchorKey(parentId, anchor), question]),
         kind: 'branch',
-        input: { parentId: request.parentId, question, anchor, request: prompt },
+        input: { parentId, question, anchor },
       })
     },
-    [agents, documents, id, kind],
+    [agents, documents, id, kind, session],
   )
 
   const startPoint = useCallback(
@@ -221,45 +148,37 @@ export function useStudyTree(target: StudyTarget, context: VibeRunContext | null
   useEffect(() => documents.showTree(kind, id), [documents, kind, id])
 
   useEffect(() => {
-    const key = treeSession(kind, id)
     const held = documents.tree(kind, id).getSnapshot()
-    const running = agents.open(key).getSnapshot().some((turn) => !turn.error)
-    // Runs, unsaved branches and deletions in flight are newer than anything the server holds.
-    const keep = !forced.current && held.loaded && (running || held.unsaved || held.deleting)
-    forced.current = false
-    const loading = keep ? Promise.resolve(false) : documents.loadTree(kind, id)
-    // A read with no view showing starts the runs it was waiting for; a request that opens an
-    // existing card stays asked for the next view.
-    void loading.then((loaded) => {
+    const loading = held.deleting ? Promise.resolve(false) : documents.loadTree(kind, id)
+    // A request belongs to its note even if the reader leaves during the read.
+    void Promise.all([loading, whenSynced()]).then(([loaded]) => {
       if (kind === 'point' && loaded) {
         const owed = noteScoped(taskId, id)
         const askedWith = documents.unstarted.get(owed)
         const tree = documents.tree(kind, id).getSnapshot()
-        const empty = tree.nodes.length === 0 && !tree.rootTrashed && agents.open(key).getSnapshot().length === 0
+        const empty = tree.nodes.length === 0 && !tree.rootTrashed && agents.open(session).getSnapshot().length === 0
         if (documents.unstarted.delete(owed) && empty) startPoint(askedWith)
       }
       // A view on screen carries the note's requests out itself, to show the cards.
       if (!documents.treeShown(kind, id)) carryOut()
       setReady(true)
     })
-  }, [agents, documents, id, kind, taskId, revision, startPoint, carryOut])
+  }, [agents, documents, id, kind, taskId, revision, startPoint, carryOut, session, whenSynced])
 
   const loading = !ready || doc.loading
-  const { nodes, error, unsaved, rootTrashed, deleting } = doc
+  const { nodes, error, rootTrashed, deleting } = doc
 
-  /** Drops local changes and runs, then reads the tree the server holds. */
   const reload = useCallback(() => {
-    agents.cancel(session)
-    forced.current = true
+    sync()
     setReady(false)
     setRevision((r) => r + 1)
-  }, [agents, session])
+  }, [sync])
 
   useEffect(() => {
     if (seenReadAttempt.current === readAttempt || loading) return
     seenReadAttempt.current = readAttempt
-    if (error && !unsaved && !deleting && turns.length === 0) reload()
-  }, [readAttempt, loading, error, unsaved, deleting, turns.length, reload])
+    if (error && !deleting) reload()
+  }, [readAttempt, loading, error, deleting, reload])
 
   // A concept asked for again with its tree already on screen reads nothing anew, so it is settled here.
   useEffect(() => {
@@ -286,16 +205,16 @@ export function useStudyTree(target: StudyTarget, context: VibeRunContext | null
       pending.some((p) => p.kind === 'follow' && p.cardId === node.id)
     )
       return
-    run({ kind: 'follow', id: newNodeId(), cardId: node.id, question, anchor: { text: node.anchor_text } })
+    run({ kind: 'follow', id: newNodeId(), cardId: node.id, question })
   }
 
   async function removeBranch(nodeId: string) {
-    if (loading || pending.length || unsaved) return
+    if (loading || pending.length) return
     return documents.removeBranch(kind, id, nodeId)
   }
 
   return {
-    initialLoad: loading && revision === 0,
+    initialLoad: loading && !doc.loaded && revision === 0,
     startPoint: () => startPoint(),
     loading,
     nodes,
@@ -306,16 +225,14 @@ export function useStudyTree(target: StudyTarget, context: VibeRunContext | null
     carryOut,
     drop: (request: AskedRequest) => documents.settleAsked(id, request.id),
     error,
-    unsaved,
     rootTrashed,
     deleting,
     removeBranch,
     canBranchFrom,
     branchFrom,
     follow,
-    retry: (request: PendingBranch) => run(request),
+    retry: (request: PendingBranch) => (request.unsaved ? agents.save(session, request.id) : run(request)),
     dismiss: (request: PendingBranch) => agents.cancel(session, request.id),
     reload,
-    retrySave: () => documents.saveTree(kind, id, documents.tree(kind, id).getSnapshot().nodes),
   }
 }

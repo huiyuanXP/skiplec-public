@@ -25,12 +25,9 @@ from app.kernel.note_source import UserNoteSource
 from app.learning.knowledge_backend import get_knowledge_store
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
 from app.llm.model_defaults_service import resolve_model_default
-from app.llm.purpose_registry import PurposeDefinition, register_purpose
 from app.notes import trash
 from app.notes.trash_store import get_trash_store
 from app.shared.content_disposition import content_disposition
-
-register_purpose(PurposeDefinition("cheatsheet", platform_note_models=True))
 
 router = APIRouter()
 

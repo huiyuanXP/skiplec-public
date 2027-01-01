@@ -14,8 +14,10 @@ from sqlmodel import Session
 
 from app.core.db import engine
 from app.core.db_models import Course, NoteFolder, TaskJob
-from app.document_parsing import note_routes, upload_routes
+from app.document_parsing import execution, note_routes, upload_routes
 from app.document_parsing.task_service import TaskStatus, task_manager
+from app.learning.knowledge_backend import get_suggestion_store
+from app.learning.suggestion_store import SuggestionStore
 from app.note_generation import poml_note_generator
 from app.note_generation.topic import TOPIC_FILE, save_topic
 from app.notes import routes as notes_routes
@@ -295,3 +297,69 @@ def test_placement_alone_is_invisible_on_failure_and_cancellation(api, boundarie
     assert not deleted.json()["restorable"]
     assert _placement(folder) is None
     check_empty()
+
+
+@one_backend
+@pytest.mark.parametrize("route", ROUTES)
+def test_suggest_points_false_is_saved_before_dispatch_and_turns_suggestions_off(
+    api, boundaries, backend, monkeypatch, route
+):
+    events: list[str] = []
+    set_enabled = SuggestionStore.set_enabled
+
+    def recording_set_enabled(self, user, task_id, enabled):
+        events.append("save")
+        return set_enabled(self, user, task_id, enabled)
+
+    send_celery = execution._send_celery
+
+    def recording_send(*args, **kwargs):
+        events.append("dispatch")
+        return send_celery(*args, **kwargs)
+
+    monkeypatch.setattr(SuggestionStore, "set_enabled", recording_set_enabled)
+    monkeypatch.setattr(execution, "_send_celery", recording_send)
+
+    response = _post(api, boundaries, route, suggest_points="false")
+
+    assert response.status_code == 200, response.text
+    assert events == ["save", "dispatch"]
+    folder = response.json()["task_folder"]
+    scan = get_suggestion_store().scan(f"clerk_{boundaries.username}", folder)
+    assert scan is not None and scan.enabled is False
+
+
+@one_backend
+@pytest.mark.parametrize("route", ROUTES)
+def test_upload_without_suggest_points_writes_no_scan_row(api, boundaries, backend, monkeypatch, route):
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("A default upload must not write a suggestion choice")
+
+    monkeypatch.setattr(SuggestionStore, "set_enabled", unexpected)
+
+    response = _post(api, boundaries, route)
+
+    assert response.status_code == 200, response.text
+    folder = response.json()["task_folder"]
+    assert get_suggestion_store().scan(f"clerk_{boundaries.username}", folder) is None
+
+
+@one_backend
+@pytest.mark.parametrize(
+    "data",
+    [{}, {"suggest_points": "true"}],
+    ids=["omitted", "explicitly-true"],
+)
+def test_adding_material_to_a_disabled_note_keeps_suggestions_off(api, boundaries, backend, data):
+    first = _post(api, boundaries, "slides", suggest_points="false")
+    assert first.status_code == 200, first.text
+    folder = first.json()["task_folder"]
+    user = f"clerk_{boundaries.username}"
+    assert get_suggestion_store().scan(user, folder).enabled is False
+
+    second = _post(api, boundaries, "recording", task_folder=folder, **data)
+
+    assert second.status_code == 200, second.text
+    assert second.json()["task_folder"] == folder
+    scan = get_suggestion_store().scan(user, folder)
+    assert scan is not None and scan.enabled is False

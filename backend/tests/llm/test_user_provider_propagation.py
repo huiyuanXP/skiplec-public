@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.core.config import settings
-from app.document_parsing import enrichment_job, processors, sidenote_handler
+from app.document_parsing import enrichment_job, processors
 from app.document_parsing.task_service import Task, TaskStatus, TaskType
 from app.gateway.billing import CallAttribution
 from app.gateway.errors import GatewayRequestError
@@ -51,31 +51,49 @@ def _save_endpoint(client, endpoint_id, *, active=False):
 
 
 @pytest.mark.parametrize("model", ["qwen3.8:27b", "claude-opus-5-5"])
-def test_slide_and_recording_parsing_builds_the_picture_agent_from_the_cli_row(cli_provider, model):
-    task_mgr = MagicMock()
-    task_mgr.get_task.return_value = MagicMock(clerk_user_id=USER)
-    agent = MagicMock()
-    agent.return_value.process_folder.return_value = ({}, 0, [])
-    with (
-        patch.object(sidenote_handler.UniversalFileHandler, "has_any_files", return_value=True),
-        patch("app.note_generation.picture_agent.PictureProcessingAgent", agent),
-    ):
-        sidenote_handler.generate_picture_descriptions_for_folder(
-            image_folder="/tmp/frames",
-            splitter=lambda _: None,
-            model=model,
-            provider="cli",
-            task_id="task-1",
-            clerk_user_id=USER,
-            task_mgr=task_mgr,
+def test_slide_and_recording_parsing_call_the_cli_endpoint(cli_provider, tmp_path, model):
+    from dataclasses import replace
+
+    from app.document_parsing.helpers import frame_splitter, slide_splitter
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+    from app.document_parsing.task_specs import ScreenshotSpec, SlidesSpec
+
+    task = tmp_path / "task"
+    (task / "slides_img").mkdir(parents=True)
+    (task / "slides_img/page_001.png").write_bytes(b"slide page")
+    (task / "frames").mkdir()
+    (task / "frames/frame_00_00.jpg").write_bytes(b"frame")
+    reply = {
+        "choices": [{"message": {"content": "Description"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+    }
+    options = replace(
+        image_options(clerk_user_id=USER, task_id="task-1", model=model, provider="cli"), retry_wait=0
+    )
+    with patch.object(GatewayChatService, "generate_response", autospec=True, return_value=reply) as call:
+        run_slides(
+            SlidesInputs(str(task), [], [], SlidesSpec()),
+            options,
+            given={"select": Selection(str(task / "slides_img"), slide_splitter, ["page_001.png"])},
+            until="describe",
+        )
+        run_screenshots(
+            RecordingInputs(str(task / "lecture.mp4"), ScreenshotSpec()),
+            options,
+            given={"select": Selection(str(task / "frames"), frame_splitter, ["frame_00_00.jpg"])},
+            until="describe",
         )
 
-    kwargs = agent.call_args.kwargs
-    assert (kwargs["model_name"], kwargs["provider"], kwargs["clerk_user_id"]) == (
-        model,
-        "cli",
-        USER,
-    )
+    assert call.call_count == 2
+    for entry in call.call_args_list:
+        prepared = entry.args[0].prepared
+        endpoint = prepared.endpoint
+        assert (endpoint.provider_id, endpoint.base_url, endpoint.api_key) == ("cli", BASE_URL, API_KEY)
+        assert (prepared.clerk_user_id, entry.kwargs["model"]) == (USER, model)
+    purposes = {entry.args[0].prepared.attribution.purpose for entry in call.call_args_list}
+    assert purposes == {"slides_parse", "recording_parse"}
 
 
 @pytest.mark.asyncio

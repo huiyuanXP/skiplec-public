@@ -1,5 +1,5 @@
 import type { HostObservable, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { newNodeId } from '../../agents/vibeStudy/format'
+import { newNodeId } from '../../../agents/vibeStudy/format.ts'
 import type { VibeBranchNode } from '../../services/api/vibeStudyApi'
 import type { StudyPassage } from '../../pages/HtmlNotes/renderedText'
 import type { DeepLearnRequest } from './VibeStudyPanel'

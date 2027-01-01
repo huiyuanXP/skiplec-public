@@ -175,21 +175,6 @@ export interface ChatCustomInstructionResponse {
 export type ChatAgentToolStep = AgentToolStep
 export type ChatAgentStep = AgentStep
 
-export interface StreamingMessage {
-  content: string
-  done: boolean
-  /** Why the model stopped; `length` means the output token limit cut the reply. */
-  stop_reason?: 'stop' | 'length' | 'toolUse' | 'error' | 'aborted'
-  /** Insert or replace (by id) one step in the reply's trail. A note step clears the streamed draft. */
-  step?: ChatAgentStep
-  final_content?: string
-  usage?: {
-    prompt_tokens: number
-    completion_tokens: number
-    cost: number
-  }
-}
-
 interface StreamingNoteOutlineChapter {
   id: number
   title: string
@@ -346,6 +331,8 @@ export interface RegenerateCatalog {
   language: string
   /** Model and source of the newest task that wrote this note; null without a writer record. */
   writer: GenerationModelSelection | null
+  /** False when this note is not annotated with knowledge points. */
+  suggest_points: boolean
   steps: RegenerateStep[]
   unfinished: UnfinishedRegeneration | null
 }

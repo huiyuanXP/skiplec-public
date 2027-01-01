@@ -29,6 +29,9 @@ import app.paper_reader.order_operations  # noqa: F401
 import app.paper_reader.paper_operations  # noqa: F401
 import app.paper_reader.placement_operations  # noqa: F401
 import app.paper_reader.submission_kinds  # noqa: F401
+import app.plugin_host.agent_operations  # noqa: F401
+import app.plugin_host.lifecycle_operations  # noqa: F401
+import app.plugin_host.model_operations  # noqa: F401
 import app.shared.suggested_prompts_operations  # noqa: F401
 import app.validator_catalog  # noqa: F401
 from app.kernel.recipes import check_catalog

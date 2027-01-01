@@ -615,6 +615,25 @@ def _data_api_harness(path: Path) -> _StoreHarness:
                 merged_from TEXT,
                 PRIMARY KEY (document_id, target_type, target_id)
             );
+            CREATE TABLE plugin_settings (
+                clerk_user_id TEXT NOT NULL,
+                plugin_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (clerk_user_id, plugin_id)
+            );
+            CREATE TABLE plugin_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                clerk_user_id TEXT NOT NULL,
+                plugin_id TEXT NOT NULL,
+                event TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_error TEXT,
+                failed_at TEXT
+            );
             CREATE TABLE artifacts (
                 id TEXT PRIMARY KEY,
                 workspace TEXT NOT NULL,
@@ -1018,6 +1037,19 @@ def test_delete_by_storage_owner_key_removes_the_account_and_its_owned_rows(
             " VALUES (?, 'endpoint', 'whisper-large-v3', CURRENT_TIMESTAMP)",
             [("user_deleted",), ("user_kept",)],
         )
+        db.executemany(
+            "INSERT INTO plugin_settings (clerk_user_id, plugin_id, enabled) VALUES (?, ?, ?)",
+            [("user_deleted", "sample-kit", 1), ("user_kept", "sample-kit", 1)],
+        )
+        db.executemany(
+            "INSERT INTO plugin_events (clerk_user_id, plugin_id, event, payload) VALUES (?, ?, ?, '{}')",
+            [
+                ("user_deleted", "sample-kit", "note.trashed"),
+                ("user_deleted", "sample-kit", "account.purged"),
+                ("user_kept", "sample-kit", "note.trashed"),
+                ("user_kept", "sample-kit", "account.purged"),
+            ],
+        )
 
     assert account_store_harness.store.delete_by_storage_owner_key(
         "https://clerk.test", deleted.storage_owner_key
@@ -1037,6 +1069,16 @@ def test_delete_by_storage_owner_key_removes_the_account_and_its_owned_rows(
         assert db.execute("SELECT clerk_user_id, id FROM plugin_documents").fetchall() == [("user_kept", "pd-user_kept")]
         assert db.execute("SELECT document_id, target_id FROM plugin_document_links").fetchall() == [
             ("pd-user_kept", "note")
+        ]
+        assert db.execute(
+            "SELECT clerk_user_id, plugin_id, enabled FROM plugin_settings ORDER BY clerk_user_id, plugin_id"
+        ).fetchall() == [("user_kept", "sample-kit", 1)]
+        assert db.execute(
+            "SELECT clerk_user_id, plugin_id, event FROM plugin_events ORDER BY clerk_user_id, event, plugin_id"
+        ).fetchall() == [
+            ("user_deleted", "sample-kit", "account.purged"),
+            ("user_kept", "sample-kit", "account.purged"),
+            ("user_kept", "sample-kit", "note.trashed"),
         ]
         assert db.execute("SELECT clerk_user_id FROM agent_turns").fetchall() == [("user_kept",)]
         assert db.execute("SELECT turn_id FROM agent_turn_events").fetchall() == [("user_kept",)]

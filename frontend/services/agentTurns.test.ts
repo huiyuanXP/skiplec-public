@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { followTurn, stopSubmitted, stopTurn, submitTurn, warmAgent } from './agentTurns'
+import { applyTurnEvent, followTurn, stopSubmitted, stopTurn, submitTurn, warmAgent } from './agentTurns'
 import { authFetch, setAuthToken } from './api/client'
 import { setAccountSession } from '../lib/accountSession'
 
@@ -163,6 +163,18 @@ describe('following a server turn', () => {
       clientError: true,
       lost: true,
     })
+  })
+
+  it('clears the draft on reset while keeping the steps and metadata', () => {
+    const before = { status: 'running' as const, content: 'Replaced', steps: [note], meta: { sources: ['one'] } }
+    expect(applyTurnEvent(before, { type: 'reset' })).toEqual({ ...before, content: '' })
+  })
+
+  it('carries the save error of a completed answer', async () => {
+    fetchMock.mockResolvedValueOnce(
+      stream({ ...settled, result: { ...settled.result, save_error: 'disk full' } }),
+    )
+    expect(await follow()).toMatchObject({ status: 'completed', saveError: 'disk full' })
   })
 
   it('finishes as soon as the settlement arrives on a connection still open', async () => {

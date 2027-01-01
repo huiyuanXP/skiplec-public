@@ -81,10 +81,10 @@ class Worker:
         path.write_bytes(b"input")
         return str(path)
 
-    async def _process(self, task_id, *_args, **_kwargs):
-        await self.processor_behavior(task_id)
+    def _process(self, task_id, *_args, **_kwargs):
+        self.processor_behavior(task_id)
 
-    async def finish_deferred(self, task_id):
+    def finish_deferred(self, task_id):
         (self.work_dir / "frames").mkdir(parents=True, exist_ok=True)
         (self.work_dir / "frames" / "frame_1.png").write_bytes(b"png")
         (self.work_dir / "transcript.json").write_bytes(b"{}")
@@ -159,7 +159,7 @@ class TestSupersededRun:
         worker.store_run(task_id, "run-new")
         ran = []
 
-        async def should_not_run(_task):
+        def should_not_run(_task):
             ran.append(1)
 
         worker.processor_behavior = should_not_run
@@ -180,7 +180,7 @@ class TestSupersededRun:
         worker.store_run(task_id, "run-old")
         observed = {}
 
-        async def retried_mid_run(task):
+        def retried_mid_run(task):
             (worker.work_dir / "partial.json").write_bytes(b"{}")
             _store_new_run_from_another_process(task, "run-new")
             observed["stopped"] = task_manager.should_stop(task)
@@ -222,7 +222,7 @@ class TestCurrentRun:
         (worker.work_dir / "frames" / "frame_1.png").write_bytes(b"killed-worker-artifact")
         seen = []
 
-        async def resume(task_id):
+        def resume(task_id):
             seen.append((worker.work_dir / "frames" / "frame_1.png").exists())
             (worker.work_dir / "transcript.json").write_bytes(b"{}")
             task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=99)
@@ -495,7 +495,7 @@ class TestGuardedRunLiveness:
         worker.store_run(task_id, "run-1", status=TaskStatus.TIMED_OUT)
         ran = []
 
-        async def should_not_run(_task):
+        def should_not_run(_task):
             ran.append(1)
 
         worker.processor_behavior = should_not_run
@@ -517,11 +517,11 @@ class TestGuardedRunLiveness:
         calls: list[str] = []
         actual = worker.finish_deferred
 
-        async def slow(task_id):
+        def slow(task_id):
             calls.append(task_id)
             started.set()
             assert release.wait(10)
-            await actual(task_id)
+            actual(task_id)
 
         worker.processor_behavior = slow
         first_result: list[str] = []
@@ -575,9 +575,9 @@ class TestGuardedRunLiveness:
         calls: list[str] = []
         actual = worker.finish_deferred
 
-        async def count(task_id):
+        def count(task_id):
             calls.append(task_id)
-            await actual(task_id)
+            actual(task_id)
 
         worker.processor_behavior = count
 
@@ -609,9 +609,9 @@ class TestGuardedRunLiveness:
         calls: list[str] = []
         actual = worker.finish_deferred
 
-        async def count(task_id):
+        def count(task_id):
             calls.append(task_id)
-            await actual(task_id)
+            actual(task_id)
 
         worker.processor_behavior = count
 

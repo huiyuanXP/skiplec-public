@@ -43,7 +43,7 @@ hyphenation dictionaries retain their own terms.
   DeepSeek. See [renderer MIT license](sdk/ts/ui-renderer/LICENSE) and
   [slots MIT license](sdk/ts/ui-slots/LICENSE).
 - The paged whiteboard, retelling and selection-based branches in
-  `frontend/agents/vibeStudy/prompt.ts` draw on the interaction design of
+  `agents/vibeStudy/prompt.ts` draw on the interaction design of
   [Vibe Learning](https://github.com/chimestone/vibe-learning/tree/d5a950c4c8fc8ee196e20ab36d2faf559d064bb7)
   (MIT, copyright (c) 2026 Tasihi89). Skiplec implements its own prompt text,
   tagged response format and diagram layout.

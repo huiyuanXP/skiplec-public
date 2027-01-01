@@ -15,11 +15,13 @@ from sqlalchemy.exc import OperationalError
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.learning import knowledge_backend, suggestion_tasks
 from app.learning.suggestion_tasks import NoteNotFoundError, ScanStatus, request_scan
+from app.learning.suggestions import NoteScan, SuggestionState
 from app.notes import note_store
 from app.persistence.locking import named_lock
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.user_paths import resolve_user_task_folder
 from tests.cheatsheet.conftest import set_balance
+from tests.learning.test_suggestion_store import settle, suggestion
 
 pytestmark = pytest.mark.usefixtures("configured_platform_provider")
 
@@ -36,6 +38,7 @@ def dispatched(monkeypatch) -> list[str]:
 def test_opening_an_old_note_without_a_scan_row_is_idle_and_free(learner, dispatched):
     learner.put_note("old", NOTE)
 
+    assert suggestion_tasks.suggestions_enabled(learner.clerk_user_id, "old")
     assert request_scan(learner.current_user, "old", changed=False).state == "idle"
     assert dispatched == []
     assert knowledge_backend.get_suggestion_store().scan(learner.clerk_user_id, "old") is None
@@ -145,12 +148,92 @@ def test_negative_balance_is_idle_and_keeps_the_scan_row_for_later(learner, disp
     assert later.state == "running" and dispatched == [later.job_id]
 
 
-def test_waiting_suggestion_limit_stops_new_scans(learner, dispatched, monkeypatch):
+def test_many_waiting_suggestions_keep_a_new_scan_running(learner, dispatched):
+    store = knowledge_backend.get_suggestion_store()
+    items = [suggestion(learner.clerk_user_id, f"Term {index}") for index in range(1001)]
+    settle(store, learner.clerk_user_id, *items)
     learner.put_note("memory", NOTE)
-    monkeypatch.setattr(suggestion_tasks, "MAX_WAITING_SUGGESTIONS", 0)
 
-    assert request_scan(learner.current_user, "memory", changed=True).state == "idle"
+    status = request_scan(learner.current_user, "memory", changed=True)
+
+    assert status.state == "running" and status.job_id
+    assert dispatched == [status.job_id]
+    waiting = store.list_suggestions(learner.clerk_user_id, state=SuggestionState.SUGGESTED)
+    assert len(waiting) == len(items)
+    assert {item.id for item in waiting} == {item.id for item in items}
+
+
+def test_disabled_note_returns_off_without_task_or_model_lookup(learner, dispatched, monkeypatch):
+    learner.put_note("memory", NOTE)
+    store = knowledge_backend.get_suggestion_store()
+    suggestion_tasks.disable_suggestions(learner.clerk_user_id, "memory")
+    store.save_pending(learner.clerk_user_id, "memory", {"chunks": ["paid"]})
+    before = store.scan(learner.clerk_user_id, "memory")
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("a disabled note must not look up tasks or choose a model")
+
+    monkeypatch.setattr(suggestion_tasks, "_mark_changed", unexpected)
+    monkeypatch.setattr(suggestion_tasks, "find_in_flight", unexpected)
+    monkeypatch.setattr(suggestion_tasks, "_scan_model", unexpected)
+    for changed in (False, True):
+        assert request_scan(learner.current_user, "memory", changed=changed) == ScanStatus("off")
+
     assert dispatched == []
+    assert store.scan(learner.clerk_user_id, "memory") == before
+    tasks = task_manager.get_all_tasks(learner.clerk_user_id).values()
+    assert [task for task in tasks if task.type is TaskType.TERM_EXTRACTION] == []
+
+
+def test_note_store_triggers_keep_a_disabled_note_off(learner, dispatched):
+    store = knowledge_backend.get_suggestion_store()
+    suggestion_tasks.disable_suggestions(learner.clerk_user_id, "memory")
+    learner.put_note("memory", NOTE)
+
+    note_store.save_note(
+        learner.username, "memory", NOTE + "\n\nEdited.", source="edit", file_name="note.md"
+    )
+    assert request_scan(learner.current_user, "memory", changed=False) == ScanStatus("off")
+
+    note_store.save_note(
+        learner.username, "memory", NOTE + "\n\nEnriched.", source="enrichment", file_name="note.md"
+    )
+    assert request_scan(learner.current_user, "memory", changed=False) == ScanStatus("off")
+
+    current = note_store.read_current_note(learner.username, "memory")
+    snapshot = next(
+        version
+        for version in note_store.list_snapshots(learner.username, "memory")
+        if note_store.read_snapshot(learner.username, "memory", version.id).content != current.content
+    )
+    note_store.restore_snapshot(learner.username, "memory", snapshot.id)
+    assert request_scan(learner.current_user, "memory", changed=False) == ScanStatus("off")
+
+    assert store.scan(learner.clerk_user_id, "memory") == NoteScan(enabled=False)
+    assert dispatched == []
+
+
+def test_enable_starts_one_scan_and_missing_or_html_notes_are_untouched(learner, dispatched):
+    learner.put_note("memory", NOTE)
+    store = knowledge_backend.get_suggestion_store()
+    suggestion_tasks.disable_suggestions(learner.clerk_user_id, "memory")
+
+    first = request_scan(learner.current_user, "memory", changed=False, enable=True)
+    second = request_scan(learner.current_user, "memory", changed=False, enable=True)
+
+    assert first.state == "running" and first.job_id
+    assert second == first
+    assert dispatched == [first.job_id]
+    assert suggestion_tasks.suggestions_enabled(learner.clerk_user_id, "memory")
+
+    with pytest.raises(NoteNotFoundError):
+        request_scan(learner.current_user, "missing", changed=False, enable=True)
+    assert store.scan(learner.clerk_user_id, "missing") is None
+
+    path = os.path.join(resolve_user_task_folder(learner.username, "page"), "note.html")
+    assert UniversalFileHandler.write_file(path, "<html>body</html>", require_s3_sync=True)
+    assert request_scan(learner.current_user, "page", changed=False, enable=True).state == "idle"
+    assert store.scan(learner.clerk_user_id, "page") is None
 
 
 def test_two_requests_at_once_create_one_task(learner, dispatched, monkeypatch):
@@ -184,6 +267,35 @@ def test_rest_requires_changed_in_the_json_body(learner, dispatched):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["state"] == "running" and body["job_id"] == dispatched[0]
+
+
+def test_rest_enable_true_requires_balance_and_keeps_the_switch(learner, dispatched):
+    learner.put_note("memory", NOTE)
+    store = knowledge_backend.get_suggestion_store()
+    suggestion_tasks.disable_suggestions(learner.clerk_user_id, "memory")
+    store.save_pending(learner.clerk_user_id, "memory", {"chunks": ["paid"]})
+    before = store.scan(learner.clerk_user_id, "memory")
+    set_balance(learner.clerk_user_id, -1)
+    client = learner.client()
+    url = "/api/knowledge/notes/memory/suggestions"
+
+    refused = client.post(url, json={"changed": False, "enable": True})
+    assert refused.status_code == 402, refused.text
+    assert store.scan(learner.clerk_user_id, "memory") == before
+    assert dispatched == []
+
+    plain = client.post(url, json={"changed": False})
+    assert plain.status_code == 200, plain.text
+    assert plain.json() == {"state": "off", "job_id": None, "error": None}
+    assert store.scan(learner.clerk_user_id, "memory") == before
+
+    learner.put_note("fresh", NOTE)
+    refused = client.post("/api/knowledge/notes/fresh/suggestions", json={"changed": False, "enable": True})
+    assert refused.status_code == 402, refused.text
+    assert store.scan(learner.clerk_user_id, "fresh") is None
+    plain = client.post("/api/knowledge/notes/fresh/suggestions", json={"changed": False})
+    assert plain.status_code == 200, plain.text
+    assert plain.json() == {"state": "idle", "job_id": None, "error": None}
 
 
 def test_a_dispatch_failure_during_generation_keeps_the_saved_note(learner, monkeypatch):

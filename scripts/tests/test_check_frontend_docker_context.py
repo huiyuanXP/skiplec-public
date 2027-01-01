@@ -28,7 +28,6 @@ export default {
     alias: [
       { find: '@', replacement: path.resolve(__dirname, './frontend') },
       { find: 'renderer', replacement: path.resolve(__dirname, './sdk/ts/ui-renderer/src/client/index.ts') },
-      { find: 'pi-ai', replacement: path.resolve(__dirname, './agents/runtime/browser/piAiBrowserRuntime.ts') },
     ],
   },
   publicDir: 'frontend/public',

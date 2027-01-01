@@ -51,26 +51,6 @@ class StorageWriteError(Exception):
     """A result could not be saved to its authoritative store."""
 
 
-class StorageFaultGate:
-    """Refuses the queued calls of one thread pool once any of them hits a storage fault.
-
-    The gate closes inside the failing worker, before that thread takes its next item,
-    so no further paid call starts. Calls already running finish and keep their results.
-    """
-
-    def __init__(self) -> None:
-        self._fault: StorageReadError | StorageWriteError | None = None
-
-    def run(self, call: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        if self._fault is not None:
-            raise type(self._fault)(str(self._fault))
-        try:
-            return call(*args, **kwargs)
-        except (StorageReadError, StorageWriteError) as exc:
-            self._fault = exc
-            raise
-
-
 # =============================================================================
 # Directory Functions
 # =============================================================================

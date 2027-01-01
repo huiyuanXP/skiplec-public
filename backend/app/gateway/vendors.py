@@ -32,6 +32,14 @@ def vendor_features(base_url: str) -> VendorFeatures:
     return features
 
 
+def minimal_reasoning_effort(base_url: str, model: str) -> str | None:
+    model = model.lower()
+    for prefix, effort in vendor_features(base_url).minimal_effort:
+        if model.startswith(prefix):
+            return effort
+    return None
+
+
 def is_mistral_stt_service(base_url: str, model: str) -> bool:
     """Whether speech-to-text requests target Mistral, whose timestamp and language fields are mutually exclusive."""
     host = (urlsplit(base_url).hostname or "").rstrip(".").lower()

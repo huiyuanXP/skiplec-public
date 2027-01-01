@@ -59,6 +59,7 @@ async function createNote(
   topic?: string,
   noteProvider = 'note-endpoint',
   destination: { folderId?: string; courseId?: string } = {},
+  explainPoints?: boolean,
 ): Promise<[string, FormData][]> {
   await handleCreateNoteFlow(
     {
@@ -71,6 +72,7 @@ async function createNote(
       recordingModel: 'recording-model',
       recordingProvider: 'recording-endpoint',
       topic,
+      explainPoints,
       ...destination,
     },
     vi.fn(),
@@ -134,6 +136,17 @@ describe.each(uploads)('uploading $name', ({ files, paths }) => {
     const sent = await createNote(files)
     expect(sent.map(([path]) => path).sort()).toEqual(paths)
     expect(sent.some(([, body]) => body.has('topic') || body.has('course_id') || body.has('folder_id'))).toBe(false)
+  })
+
+  it('sends suggest_points false with every parsing request when knowledge points are off', async () => {
+    const defaults = await createNote(files)
+    expect(defaults.map(([path]) => path).sort()).toEqual(paths)
+    expect(defaults.some(([, body]) => body.has('suggest_points'))).toBe(false)
+
+    client.postForm.mockClear()
+    const off = await createNote(files, undefined, undefined, {}, false)
+    expect(off.map(([path]) => path).sort()).toEqual(paths)
+    expect(off.map(([, body]) => body.getAll('suggest_points'))).toEqual(paths.map(() => ['false']))
   })
 
   it('sends the note provider beside the note model with every parsing request', async () => {

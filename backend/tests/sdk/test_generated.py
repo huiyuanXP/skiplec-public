@@ -24,7 +24,10 @@ def test_generated_files_are_current():
 
 def test_contract_preserves_catalog_and_resolves_names():
     contract = build_contract()
-    expected = [{k: v for k, v in op.items() if k != "output_schema"} for op in operations.describe_operations()]
+    expected = [
+        {k: v for k, v in op.items() if k not in ("output_schema", "plugin")}
+        for op in operations.describe_operations()
+    ]
     assert contract["operations"] == expected
     types = contract["types"]
     assert types["required"] == list(types["properties"]) == [op["name"] for op in expected]

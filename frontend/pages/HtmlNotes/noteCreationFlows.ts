@@ -405,6 +405,7 @@ async function runCreationFlow(
       get chapter_model() { return noteSelection.chapterModel },
       get chapter_provider() { return noteSelection.chapterProvider },
       ...(options.topic && { topic: options.topic }),
+      ...(options.explainPoints === false && { suggest_points: 'false' }),
       ...(options.folderId && { folder_id: options.folderId }),
       ...(options.courseId && { course_id: options.courseId }),
     })

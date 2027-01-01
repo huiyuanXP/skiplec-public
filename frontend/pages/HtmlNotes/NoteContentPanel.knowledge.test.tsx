@@ -16,6 +16,7 @@ const { api } = vi.hoisted(() => ({
     createKnowledgePoint: vi.fn(),
     listCourses: vi.fn(async () => []),
     listNoteHighlights: vi.fn(async () => ({ highlights: [] })),
+    scanNoteSuggestions: vi.fn(async () => ({ state: 'idle', job_id: null })),
   },
 }))
 vi.mock('../../services/api', async () => {

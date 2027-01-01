@@ -240,6 +240,15 @@ task_registry.register(
 
 task_registry.register(
     TaskConfig(
+        name="run_plugin_task",
+        queue=QueueType.DEFAULT,
+        timeout=1800,
+        description="执行插件声明的后台工具或 Recipe。",
+    )
+)
+
+task_registry.register(
+    TaskConfig(
         name="paper_parse",
         queue=QueueType.DEFAULT,
         timeout=1800,

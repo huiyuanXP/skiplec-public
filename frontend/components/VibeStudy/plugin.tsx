@@ -6,7 +6,8 @@ import { registerWorkbenchPanel } from '../../platform/workbenchPanels'
 import { registerPurpose } from '../../platform/purposes'
 import { registerSlotContribution } from '../../platform/register'
 import type { DecorationOwner, TermActionOwner } from '../../platform/slots'
-import { accountSession } from '../../lib/accountSession'
+import { accountSession, onSignOut } from '../../lib/accountSession'
+import { apiService } from '../../services/api'
 import { subscribeNotesDeleted } from '../../lib/noteDeletions'
 import { registerVibeSelectionHandler } from '../../lib/vibeSelectionBridge'
 import { createVibeRuntime } from './vibeRuntime'
@@ -28,15 +29,30 @@ const LazySelfTestAction = lazyComponent<TermActionOwner & VibeInjection>(
   { fallback: null },
 )
 
+function stopRuns() {
+  void apiService.stopVibeTurns().catch(() => undefined)
+}
+
+/** A disabled plugin is skipped at startup, before the account is known. */
+function stopRunsOnceSignedIn() {
+  if (accountSession.getSnapshot() !== null) return stopRuns()
+  const unsubscribe = accountSession.subscribe(() => {
+    if (accountSession.getSnapshot() === null) return
+    unsubscribe()
+    stopRuns()
+  })
+}
+
 function createPlugin() {
   return {
     name: 'skiplec-vibe-study',
+    disabled: stopRunsOnceSignedIn,
     inject: ['slots', 'purposeCatalog'],
     apply(ctx: Context) {
       const store = createVibeStore()
       const runtime = createVibeRuntime()
       const injection = { hooks: { vibe: store.source }, vibeActions: store.actions, vibeRuntime: runtime }
-      // Registered first, so it is disposed last: runs outlive the panel and end with the plugin or the account.
+      ctx.effect(() => onSignOut(stopRuns), 'skiplec-vibe-sign-out')
       ctx.effect(() => {
         let account = accountSession.getSnapshot()
         const unsubscribe = accountSession.subscribe(() => {

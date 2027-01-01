@@ -30,6 +30,7 @@ from app.gateway.errors import (
     GatewayError,
     GatewayNotFoundError,
     InsufficientBalanceError,
+    UpstreamError,
 )
 from app.kernel.artifacts import workspace_for_task_folder
 from app.kernel.projection_locks import paid_stage_lock
@@ -309,11 +310,15 @@ def _failure_text(exc: BaseException) -> str:
 
 
 def _cannot_resend(exc: BaseException) -> bool:
-    """Whether sending the same request again automatically could pay twice."""
+    """Whether resending the same request risks a second charge or a predictable rejection."""
     if isinstance(exc, NoReply):
         return True
     if isinstance(exc, RuntimeError) and str(exc) == MODEL_ERROR:
         return True
+    if isinstance(exc, UpstreamError) and exc.upstream_status is not None:
+        status = exc.upstream_status
+        if 400 <= status < 500 and status not in {408, 409, 429}:
+            return True
     if isinstance(exc, GatewayError):
         return not exc.resend_is_safe or (isinstance(exc, AgentProviderError) and not exc.retryable)
     return False
@@ -758,7 +763,7 @@ class RecipeRun:
                 self._record(result, exc.usage)
                 if self._expired():
                     raise self._deadline_error() from exc
-                if result.attempts - start == step.attempts:
+                if not step.can_correct(result.attempts - start):
                     raise
                 reply, problem = exc.reply, str(exc)
             except Exception as exc:
@@ -785,7 +790,7 @@ class RecipeRun:
                     if self._expired():
                         raise self._deadline_error() from exc
                     problem = str(exc)
-                    if result.attempts - start == step.attempts:
+                    if not step.can_correct(result.attempts - start):
                         raise ReplyRejected(problem, reply=reply, usage=usage) from exc
                 else:
                     if on_accept is not None:
@@ -879,7 +884,7 @@ class RecipeRun:
                     if self._expired():
                         raise self._deadline_error() from error
                     if observer.error is not None:
-                        retryable = observer.error.resend_is_safe
+                        retryable = not _cannot_resend(observer.error)
                     else:
                         pattern = _RETRYABLE if observer.attempted else _RETRYABLE_UNSTARTED
                         retryable = bool(pattern.search(str(error)))
@@ -895,7 +900,7 @@ class RecipeRun:
                 if self._expired():
                     raise self._deadline_error() from exc
                 problem = str(exc)
-                if result.attempts - start == step.attempts:
+                if not step.can_correct(result.attempts - start):
                     raise ReplyRejected(
                         problem, reply=reply if isinstance(reply, str) else "", usage=usage
                     ) from exc

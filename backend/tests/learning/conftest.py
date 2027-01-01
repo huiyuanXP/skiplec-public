@@ -63,6 +63,7 @@ MIGRATIONS = [
     SQL_DIRECTORY / "0064_knowledge_imports.sql",
     SQL_DIRECTORY / "0066_knowledge_changes.sql",
     SQL_DIRECTORY / "0068_plugin_documents.sql",
+    SQL_DIRECTORY / "0071_note_suggestion_choice.sql",
 ]
 PROGRESS_MIGRATIONS = [
     SQL_DIRECTORY / "0016_reading_progress.sql",

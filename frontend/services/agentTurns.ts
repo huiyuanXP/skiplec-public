@@ -47,6 +47,7 @@ export interface SettledTurn extends TurnSnapshot {
   lost: boolean
   error?: string
   errorKind?: string
+  saveError?: string
   clientError: boolean
   outputTruncated: boolean
   usage?: { prompt_tokens: number; completion_tokens: number; cost: number }
@@ -55,6 +56,7 @@ export interface SettledTurn extends TurnSnapshot {
 type TurnEvent =
   | { type: 'status'; status: 'queued' | 'running' }
   | { type: 'text'; delta: string }
+  | { type: 'reset' }
   | { type: 'step'; step: AgentStep }
   | ({ type: 'meta' } & Record<string, unknown>)
 
@@ -68,6 +70,7 @@ type TurnFrame =
       result: Pick<TurnSnapshot, 'content' | 'steps' | 'meta'> & {
         error?: string
         error_kind?: string
+        save_error?: string | null
         client_error: boolean
         output_truncated: boolean
         usage?: SettledTurn['usage']
@@ -80,6 +83,8 @@ export function applyTurnEvent(snapshot: TurnSnapshot, event: TurnEvent): TurnSn
       return { ...snapshot, status: event.status }
     case 'text':
       return { ...snapshot, content: snapshot.content + event.delta }
+    case 'reset':
+      return { ...snapshot, content: '' }
     case 'step': {
       const { step } = event
       const steps = [...snapshot.steps]
@@ -213,6 +218,7 @@ export async function followTurn(
         meta: result.meta,
         error: result.error,
         errorKind: result.error_kind,
+        saveError: result.save_error ?? undefined,
         clientError: result.client_error,
         outputTruncated: result.output_truncated,
         usage: result.usage,

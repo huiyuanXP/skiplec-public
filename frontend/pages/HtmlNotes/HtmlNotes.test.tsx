@@ -238,6 +238,7 @@ const {
   mockGetPdfManifest,
   mockAttachSharedPdf,
   mockGetNoteMap,
+  mockScanNoteSuggestions,
   mockGetMineruLayout,
   mockGetVideoManifest,
   mockListCourses,
@@ -246,12 +247,14 @@ const {
   mockGetPdfManifest: vi.fn(),
   mockAttachSharedPdf: vi.fn(),
   mockGetNoteMap: vi.fn(),
+  mockScanNoteSuggestions: vi.fn(async () => ({ state: 'idle', job_id: null })),
   mockGetMineruLayout: vi.fn(),
   mockGetVideoManifest: vi.fn(),
   mockListCourses: vi.fn().mockResolvedValue([]),
   mockGetSourceChange: vi.fn().mockResolvedValue({ changed: false, kinds: [], changed_at: null }),
 }))
 
+vi.mock('@panzoom/panzoom', () => vi.importActual('@panzoom/panzoom/dist/panzoom.es.js'))
 vi.mock('../../services/api', async () => {
   const { authFetch } = await import('../../services/api/client')
   class ApiError extends Error {
@@ -271,6 +274,7 @@ vi.mock('../../services/api', async () => {
       getVideoManifest: mockGetVideoManifest,
       attachSharedPdf: mockAttachSharedPdf,
       getNoteMap: mockGetNoteMap,
+      scanNoteSuggestions: mockScanNoteSuggestions,
       searchNotes: mockSearchNotes,
       searchAll: mockSearchAll,
       listCourses: mockListCourses,
@@ -644,10 +648,12 @@ vi.mock('./EnrichNoteDialog', () => ({
     isOpen,
     onClose,
     onConfirm,
+    suggestPoints,
   }: {
     isOpen: boolean
     onClose: () => void
     onConfirm: (recording: File, model: string, provider: string) => void | Promise<void>
+    suggestPoints?: boolean
   }) => {
     const [submitError, setSubmitError] = useState<string | null>(null)
     if (!isOpen) return null
@@ -660,7 +666,7 @@ vi.mock('./EnrichNoteDialog', () => ({
       }
     }
     return (
-      <div data-testid="enrich-note-dialog">
+      <div data-testid="enrich-note-dialog" data-suggest-points={String(suggestPoints)}>
         <button type="button" onClick={onClose}>
           close enrich
         </button>
@@ -3293,8 +3299,13 @@ describe('HtmlNotes', () => {
             status: 'new',
             occurrences: [{ task_id: 'task-1', section_id: 'methods', count: 1 }],
             learned_in: null,
+            definition: '',
+            definition_source: '',
+            source_url: null,
           },
         ],
+        suggestions: [],
+        suggestions_enabled: true,
         edges: [],
         earlier_truncated: false,
       }
@@ -3320,7 +3331,7 @@ describe('HtmlNotes', () => {
         render(<HtmlNotes />)
         await settleLazyContent()
 
-        const node = await screen.findByRole('button', { name: 'Gradient' })
+        const node = await screen.findByRole('treeitem', { name: 'Gradient' })
         expect(node).toHaveAttribute('aria-current', 'true')
         expect(mockGetNoteMap).toHaveBeenCalledWith('task-1', expect.anything())
         expect(screen.queryByText('A concept map of this note will live here.')).not.toBeInTheDocument()
@@ -3330,7 +3341,7 @@ describe('HtmlNotes', () => {
         window.history.replaceState({}, '', '/html-notes?note=task-1&panel=map')
         render(<HtmlNotes />)
         await settleLazyContent()
-        await screen.findByRole('button', { name: 'Gradient' })
+        await screen.findByRole('treeitem', { name: 'Gradient' })
         mockGetNoteMap.mockClear()
         mockNoteManagement.fetchNotes.mockClear()
 
@@ -3356,7 +3367,7 @@ describe('HtmlNotes', () => {
         await user.click(screen.getByRole('button', { name: 'MindMap' }))
         const entries = window.history.length
         await settleLazyContent()
-        await user.click(await screen.findByRole('button', { name: 'Gradient' }))
+        await user.click(await screen.findByRole('treeitem', { name: 'Gradient' }))
 
         expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
           note: 'task-1',
@@ -5471,6 +5482,20 @@ describe('HtmlNotes', () => {
       await waitFor(() => expect(mockNoteGeneration.handleCreateNote).toHaveBeenCalled())
       expect(order).toEqual(['save-failed', 'save', 'create'])
       await waitFor(() => expect(dialog).toHaveAttribute('data-files', '0'))
+    })
+
+    it('tells the enrich dialog when the note has knowledge points switched off', async () => {
+      openMarkdownNote()
+      mockScanNoteSuggestions.mockResolvedValue({ state: 'off', job_id: null })
+      try {
+        render(<HtmlNotes />)
+        await userEvent.click(screen.getByTestId('enrich-note'))
+        await waitFor(() =>
+          expect(screen.getByTestId('enrich-note-dialog')).toHaveAttribute('data-suggest-points', 'false'),
+        )
+      } finally {
+        mockScanNoteSuggestions.mockResolvedValue({ state: 'idle', job_id: null })
+      }
     })
 
     it('saves the open draft before enriching and keeps the dialog open when saving fails', async () => {

@@ -19,6 +19,9 @@ from app.paper_reader.translation_service import (
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.user_paths import resolve_user_task_folder
 from app.vibe_study.artifacts import VibeArtifacts, locked_explanation, locked_retells
+from app.vibe_study.explanations import store_explanation
+from app.vibe_study.schemas import ExplanationBody
+from tests.vibe_study.conftest import put_tree
 
 PREFIX = "/api/vibe-study/notes"
 NOTE = "# Memory\n\nThe TLB caches address translations.\n"
@@ -79,12 +82,10 @@ def _wait_until(predicate, timeout: float = 10) -> bool:
 def _seed_note(task_id: str, learner) -> dict:
     learner.put_note(task_id, NOTE)
     client = learner.client()
-    assert client.put(f"{PREFIX}/{task_id}/explanation", json=_explanation_body()).status_code == 200
+    store_explanation(learner.username, learner.clerk_user_id, task_id, ExplanationBody(**_explanation_body()))
     assert client.delete(f"{PREFIX}/{task_id}/explanation").status_code == 200
     VibeArtifacts(learner.username).write_retells(task_id, {"version": 1, "entries": [_retell_entry()]})
-    assert client.put(
-        f"{PREFIX}/{task_id}/tree", json={"base_version": 0, "nodes": [CARD]}
-    ).status_code == 200
+    put_tree(learner, f"notes/{task_id}", [CARD])
     write_translation_store(
         learner.username,
         task_id,

@@ -142,48 +142,70 @@ class TestRetryEndpointProviderPassing:
 
 
 class TestProcessSlidesTaskProviderUsage:
-    @pytest.mark.asyncio
-    async def test_process_slides_task_uses_builtin_provider(self):
-        """Test that process_slides_task uses builtin provider when specified."""
+    def test_process_slides_task_uses_builtin_provider(self, data_tmp_path, monkeypatch):
+        """Test that process_slides_task resolves the model through the specified provider."""
+        from contextlib import nullcontext
+        from types import SimpleNamespace
 
-        with patch(
-            "app.document_parsing.slides_processor.generate_picture_descriptions_for_folder"
-        ) as mock_gen:
-            with patch("app.document_parsing.slides_processor.pdf_to_images") as mock_pdf:
-                mock_gen.return_value = "/tmp/fake"
-                mock_pdf.return_value = 1
+        from app.document_parsing import image_descriptions, slides_processor, slides_recipe
+        from app.document_parsing.task_service import TaskStatus
+        from app.document_parsing.task_specs import SlidesSpec
+        from app.llm.gpt_handler import gpt_handler
 
-                with patch("app.document_parsing.slides_processor.UniversalFileHandler"):
-                    import os
-                    import tempfile
+        task_folder = data_tmp_path / "slides-task"
+        image_folder = task_folder / "slides_img"
+        image_folder.mkdir(parents=True)
+        (image_folder / "page_001.png").write_bytes(b"image")
+        statuses: list[TaskStatus] = []
 
-                    from app.document_parsing.slides_processor import process_slides_task
+        class Manager:
+            def get_task(self, _task_id, *, strict=False):
+                return SimpleNamespace(clerk_user_id="clerk_testuser", status=TaskStatus.PROCESSING)
 
-                    with tempfile.TemporaryDirectory() as tmpdir:
-                        # Create a dummy file
-                        test_file = os.path.join(tmpdir, "test.pdf")
-                        with open(test_file, "w") as f:
-                            f.write("test")
+            def update_task_status(self, _task_id, status, **_kwargs):
+                statuses.append(status)
+                return True
 
-                        mock_manager = MagicMock()
+            def should_stop(self, _task_id):
+                return False
 
-                        try:
-                            await process_slides_task(
-                                task_id="test-task",
-                                file_paths=[test_file],
-                                model="gpt-4o-mini",
-                                original_filenames=["test.pdf"],
-                                task_manager=mock_manager,
-                                provider="builtin",
-                            )
-                        except Exception:
-                            # May fail due to missing dependencies, but we can check the call
-                            pass
+        class Service:
+            provider_id = "builtin"
 
-                        # Verify generate_picture_descriptions_for_folder was called with builtin provider
-                        if mock_gen.called:
-                            call_kwargs = mock_gen.call_args[1]
-                            assert call_kwargs.get("provider") == "builtin"
+            def generate_response(self, *, messages, model, **_kwargs):
+                return {
+                    "choices": [{"message": {"role": "assistant", "content": "slide"}, "finish_reason": "stop"}],
+                    "usage": {"total_tokens": 5},
+                }
+
+        monkeypatch.setattr(slides_processor, "task_manager", Manager())
+        monkeypatch.setattr(slides_recipe, "dedup_slides", lambda folder, *_args, **_kwargs: (["page_001.png"], []))
+        monkeypatch.setattr(slides_processor, "record_slide_pages", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(image_descriptions, "folder_projection_lock", lambda *_args: nullcontext())
+        monkeypatch.setattr(image_descriptions, "record_slide_page_analysis", lambda *_args: None)
+        monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", lambda *_args, **_kwargs: Service())
+        captured = {}
+        real_get_endpoint_config = gpt_handler.get_endpoint_config
+
+        def resolve_config(*args, **kwargs):
+            captured["args"] = args
+            return real_get_endpoint_config(*args, **kwargs)
+
+        monkeypatch.setattr(gpt_handler, "get_endpoint_config", resolve_config)
+
+        slides_processor.process_slides_task(
+            task_id="test-task",
+            file_paths=[],
+            model="gpt-4o-mini",
+            original_filenames=["test.pdf"],
+            spec=SlidesSpec(),
+            provider="builtin",
+            base_dir=str(task_folder),
+        )
+
+        assert captured["args"][1] == "builtin"
+        assert statuses[-1] == TaskStatus.COMPLETED
+        assert (image_folder / "all_pages.json").exists()
 
 
 class TestCeleryTaskProviderParameter:
@@ -263,12 +285,64 @@ class TestCombinedSubtaskSpecs:
         assert recording_task.s.call_args.kwargs["recording_spec"] == recording_spec
 
 
+def _describe_slides_with_provider(task_folder, model, provider, clerk_user_id):
+    """Describe one slide page through the recipe and return the config and service it used."""
+    from contextlib import nullcontext
+
+    from app.document_parsing import image_descriptions, slides_recipe
+    from app.document_parsing.helpers import slide_splitter
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.slides_recipe import SlidesInputs
+    from app.document_parsing.task_specs import SlidesSpec
+    from app.llm.gpt_handler import gpt_handler
+
+    image_folder = task_folder / "slides_img"
+    image_folder.mkdir(parents=True, exist_ok=True)
+    (image_folder / "page_001.png").write_bytes(b"image")
+    captured = {}
+    real_get_endpoint_config = gpt_handler.get_endpoint_config
+
+    def resolve_config(*args, **kwargs):
+        captured["config"] = real_get_endpoint_config(*args, **kwargs)
+        return captured["config"]
+
+    class Service:
+        def __init__(self, provider_id):
+            self.provider_id = provider_id
+
+        def generate_response(self, *, messages, model, **_kwargs):
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "slide"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 5},
+            }
+
+    def fake_get_chat_service(clerk_user_id, provider_id, model, *_args, **kwargs):
+        captured["clerk_user_id"] = clerk_user_id
+        captured["provider_id"] = provider_id
+        return Service(provider_id)
+
+    with (
+        patch.object(image_descriptions, "folder_projection_lock", lambda *_args: nullcontext()),
+        patch.object(image_descriptions, "record_slide_page_analysis", lambda *_args: None),
+        patch.object(gpt_handler, "get_endpoint_config", side_effect=resolve_config),
+        patch("app.llm.gpt_handler.get_chat_service", fake_get_chat_service),
+    ):
+        slides_recipe.run_slides(
+            SlidesInputs(str(task_folder), [], [], SlidesSpec()),
+            image_options(clerk_user_id=clerk_user_id, task_id="slide-task", model=model, provider=provider),
+            given={
+                "select": Selection(
+                    str(image_folder), slide_splitter, ["page_001.png"], [], page_key=None, describe_keys=None
+                )
+            },
+        )
+    return captured
+
+
 def test_hosted_slide_upload_uses_platform_credentials(
-    unified_authenticated_client, sample_pdf_file
+    unified_authenticated_client, sample_pdf_file, data_tmp_path
 ):
     """The hosted edition resolves slide credentials from the administrator's platform row."""
-    from app.document_parsing.sidenote_handler import generate_picture_descriptions_for_folder
-    from app.llm.gpt_handler import gpt_handler
 
     with (
         patch("app.document_parsing.upload_routes.dispatch_slides_task") as dispatch,
@@ -284,30 +358,15 @@ def test_hosted_slide_upload_uses_platform_credentials(
     assert response.status_code == 200, response.text
     params = dispatch.call_args.kwargs
     assert params["provider"] == "builtin"
-    captured = {}
-    real_get_endpoint_config = gpt_handler.get_endpoint_config
-
-    def resolve_config(*args, **kwargs):
-        captured["config"] = real_get_endpoint_config(*args, **kwargs)
-        return captured["config"]
-
-    with (
-        patch("app.shared.path_helper.UniversalFileHandler.has_any_files", return_value=True),
-        patch("app.note_generation.picture_agent.PictureProcessingAgent") as agent,
-        patch("app.document_parsing.sidenote_handler.gpt_handler.get_endpoint_config", side_effect=resolve_config),
-    ):
-        agent.return_value.process_folder.return_value = ({}, 0, [])
-        generate_picture_descriptions_for_folder(
-            "images", lambda _: None, params["model"], params["provider"], params["task_id"],
-            "clerk_testuser"
-        )
+    captured = _describe_slides_with_provider(
+        data_tmp_path / "hosted-slides", params["model"], params["provider"], "clerk_testuser"
+    )
     config = captured["config"]
     assert (config.endpoint_id, config.api_key, config.base_url) == (
         "builtin", "hosted-test-key", "https://platform.example/v1",
     )
-    kwargs = agent.call_args.kwargs
-    assert kwargs["provider"] == "builtin"
-    assert kwargs["clerk_user_id"] == "clerk_testuser"
+    assert captured["provider_id"] == "builtin"
+    assert captured["clerk_user_id"] == "clerk_testuser"
 
 
 @pytest.mark.parametrize("admin", [False, True])
@@ -336,11 +395,9 @@ def test_hosted_slide_upload_rejects_unmanaged_providers(
 
 @pytest.mark.usefixtures("self_hosted_edition")
 def test_local_slide_upload_uses_selected_endpoint(
-    store_endpoint, unified_authenticated_client, sample_pdf_file
+    store_endpoint, unified_authenticated_client, sample_pdf_file, data_tmp_path
 ):
     from app.core.config import settings
-    from app.document_parsing.sidenote_handler import generate_picture_descriptions_for_folder
-    from app.llm.gpt_handler import gpt_handler
 
     requested = "slide-service"
     store_endpoint(ensure_local_user().clerk_user_id, requested, base_url="https://new.example/v1",
@@ -359,30 +416,15 @@ def test_local_slide_upload_uses_selected_endpoint(
     assert response.status_code == 200, response.text
     params = dispatch.call_args.kwargs
     assert params["provider"] == requested
-    captured = {}
-    real_get_endpoint_config = gpt_handler.get_endpoint_config
-
-    def resolve_config(*args, **kwargs):
-        captured["config"] = real_get_endpoint_config(*args, **kwargs)
-        return captured["config"]
-
-    with (
-        patch("app.shared.path_helper.UniversalFileHandler.has_any_files", return_value=True),
-        patch("app.note_generation.picture_agent.PictureProcessingAgent") as agent,
-        patch("app.document_parsing.sidenote_handler.gpt_handler.get_endpoint_config", side_effect=resolve_config),
-    ):
-        agent.return_value.process_folder.return_value = ({}, 0, [])
-        generate_picture_descriptions_for_folder(
-            "images", lambda _: None, params["model"], params["provider"], params["task_id"],
-            settings.LOCAL_USER_CLERK_ID
-        )
+    captured = _describe_slides_with_provider(
+        data_tmp_path / "local-slides", params["model"], params["provider"], settings.LOCAL_USER_CLERK_ID
+    )
     config = captured["config"]
     assert (config.endpoint_id, config.api_key, config.base_url) == (
         requested, "selected-key", "https://new.example/v1",
     )
-    kwargs = agent.call_args.kwargs
-    assert kwargs["provider"] == requested
-    assert kwargs["clerk_user_id"] == settings.LOCAL_USER_CLERK_ID
+    assert captured["provider_id"] == requested
+    assert captured["clerk_user_id"] == settings.LOCAL_USER_CLERK_ID
 
 
 def test_hosted_note_route_uses_platform_credentials(

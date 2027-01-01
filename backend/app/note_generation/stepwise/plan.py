@@ -120,6 +120,7 @@ class RegenerateCatalog(BaseModel):
     mode: GenerationMode
     note_model: str
     language: str
+    suggest_points: bool = True
     writer: NoteWriter | None = None
     steps: list[RegenerateStep]
     unfinished: UnfinishedRegeneration | None = None
@@ -359,6 +360,8 @@ def load_regeneration_context(
     task_folder: str, clerk_user_id: str, username: str | None = None
 ) -> RegenerationContext:
     """Discover the note's pipeline steps, source files and defaults from the task folder."""
+    from app.learning.suggestion_tasks import suggestions_enabled
+
     short_id = os.path.basename(task_folder.rstrip("/"))
     paths = set(UniversalFileHandler.list_tree(task_folder))
     root_files = {path for path in paths if "/" not in path}
@@ -620,6 +623,7 @@ def load_regeneration_context(
         mode=mode,
         note_model=note_model,
         language=language,
+        suggest_points=suggestions_enabled(clerk_user_id, short_id),
         writer=writer,
         steps=steps,
         unfinished=_unfinished_regeneration(task_folder, steps),

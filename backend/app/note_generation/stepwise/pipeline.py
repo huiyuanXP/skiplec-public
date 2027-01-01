@@ -37,7 +37,6 @@ from app.document_parsing.execution import (
 )
 from app.document_parsing.sidenote_handler import record_recording_page_analysis, record_slide_page_analysis
 from app.document_parsing.task_service import TERMINAL_STATUSES, Task, TaskStatus, TaskType, task_manager
-from app.document_parsing.task_specs import RecordingSpec
 from app.document_parsing.transcript_pipeline import (
     TRANSCRIPTION_META,
     TRANSCRIPTION_TXT,
@@ -418,7 +417,7 @@ def _copy_page_checkpoints(
     name: str,
     slide_files: list[str] | None = None,
 ) -> None:
-    """Seed stale analysis with published descriptions for the picture agent to verify."""
+    """Seed stale analysis with published descriptions; the describe step keeps those whose input still matches."""
     stale = (kind, "all_pages") in stale_artifacts(folder, kind)
     if slide_files is not None:
         carry_slide_descriptions(folder, slide_files, staging_path=staging_path, stale=stale)
@@ -815,11 +814,7 @@ def _transcript_source(ctx: RegenerationContext, *, provider: str, username: str
     model = recording.model or ""
     original = os.path.basename(media_key) or "recording"
     proc_provider = recording.provider or provider
-    spec = RecordingSpec(
-        sources=("transcript",),
-        screenshot=recording.spec.screenshot,
-        transcription=recording.spec.transcription,
-    )
+    spec = recording.spec.model_copy(update={"sources": ("transcript",)})
 
     def dispatch(task_id: str, staging_rel: str) -> None:
         dispatch_recording_task(
@@ -864,7 +859,7 @@ def _screenshots_source(ctx: RegenerationContext, *, provider: str, username: st
     model = recording.model
     original = os.path.basename(media_key) or "recording"
     proc_provider = recording.provider or provider
-    spec = RecordingSpec(sources=("screenshot",), screenshot=recording.spec.screenshot)
+    spec = recording.spec.model_copy(update={"sources": ("screenshot",), "transcription": None})
 
     def dispatch(task_id: str, staging_rel: str) -> None:
         dispatch_recording_task(
@@ -900,7 +895,7 @@ def _screenshots_source(ctx: RegenerationContext, *, provider: str, username: st
                     folder, output.pages, group_id=group_id, images=output.selected_frames()
                 ),
             )
-            _register_frames_commit(folder, spec.screenshot.similarity_threshold, group_id, output)
+            _register_frames_commit(folder, spec.similarity_threshold, group_id, output)
 
     return _SourceJob(
         label="Screenshot extraction",

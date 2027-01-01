@@ -178,6 +178,9 @@ export function layoutFixture(api, note) {
         kind: 'concept',
         mastery: 0,
         needs_attention: false,
+        definition: 'The point introduced in the opening section.',
+        definition_source: 'user',
+        source_url: null,
         // B's prerequisite selects a node in place, so the click exercises setNode.
         ...(taskId === 'layout-pdf-b'
           ? { in_note: false, occurrences: [], status: 'unmet' }
@@ -185,6 +188,8 @@ export function layoutFixture(api, note) {
         learned_in: null,
       },
     ],
+    suggestions: [],
+    suggestions_enabled: true,
     edges: [],
     earlier_truncated: false,
   })
@@ -411,7 +416,7 @@ export default async function layout({ page, api, note, checkpoint, open, reload
   assert.deepEqual((await storedLayout()).slots.right.view, pdfView, 'PDF chosen during reload stays open')
 
   await page.locator('[data-panel-icon="map"]').click()
-  const point = page.locator('[data-panel="map"]').getByRole('button', { name: 'Intro point' })
+  const point = page.locator('[data-panel="map"]').getByRole('treeitem', { name: 'Intro point' })
   await point.waitFor()
   // A renderer-initiated reload can be stopped by window.stop() while its request is held.
   const aborted = page.waitForEvent('requestfailed', (request) => request.isNavigationRequest())

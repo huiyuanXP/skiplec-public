@@ -89,6 +89,7 @@ class TaskType(str, Enum):
     CHEATSHEET_GENERATION = "cheatsheet_generation"
     RELATION_EXTRACTION = "relation_extraction"
     TERM_EXTRACTION = "term_extraction"
+    PLUGIN = "plugin"
     ACCOUNT_EXPORT = "account_export"
     PAPER_PARSE = "paper_parse"
     NOTE = "note"

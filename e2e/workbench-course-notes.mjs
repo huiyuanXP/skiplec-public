@@ -82,6 +82,8 @@ function fixtureApi(api, state) {
           course_id: entry?.course_id ?? null,
           sections: [],
           points: [],
+          suggestions: [],
+          suggestions_enabled: true,
           edges: [],
           earlier_truncated: false,
         },

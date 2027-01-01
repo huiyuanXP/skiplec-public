@@ -128,6 +128,7 @@ def test_note_meanings_follow_the_current_passages(seen, order, expected):
 
 def test_sql_migration_preserves_existing_points_and_cascades_with_auth_users():
     statements = _statements((SQL_DIRECTORY / "0058_knowledge_suggestions.sql").read_text(encoding="utf-8"))
+    choice = _statements((SQL_DIRECTORY / "0071_note_suggestion_choice.sql").read_text(encoding="utf-8"))
     with scratch_data_api_database(SQL_DIRECTORY / "0014_knowledge_points.sql") as database:
         with database.transaction() as tx:
             tx.execute("CREATE TABLE auth_users (clerk_user_id text PRIMARY KEY)")
@@ -139,6 +140,16 @@ def test_sql_migration_preserves_existing_points_and_cascades_with_auth_users():
             for _ in range(2):
                 for statement in statements:
                     tx.execute(statement)
+            tx.execute(
+                "INSERT INTO knowledge_note_scans (clerk_user_id, task_id, seen) VALUES (:owner, :task, :seen)",
+                {"owner": "alice", "task": "old", "seen": '{"first": {}}'},
+            )
+            for _ in range(2):
+                for statement in choice:
+                    tx.execute(statement)
+            assert tx.query("SELECT enabled, seen FROM knowledge_note_scans WHERE task_id = 'old'") == [
+                {"enabled": True, "seen": '{"first": {}}'}
+            ]
             assert tx.query("SELECT aliases, source_url, definition_source FROM knowledge_points") == [
                 {"aliases": "[]", "source_url": None, "definition_source": "user"}
             ]
@@ -273,6 +284,38 @@ def test_user_isolation_includes_scans_and_alias_writes(suggestion_store, store,
     assert suggestion_store.list_suggestions(other) == [other_item]
     assert suggestion_store.list_suggestions(owner) == [item]
     assert store.get_point(owner, point.id) == point
+
+
+def test_set_enabled_keeps_history_and_pending(suggestion_store, users):
+    user, other = users
+    item = suggestion(user)
+    settle(suggestion_store, user, item, meanings={"gd": item.id})
+    suggestion_store.save_pending(user, TASK, {"terms": ["Momentum"]})
+    before = suggestion_store.scan(user, TASK)
+    assert before == NoteScan(
+        {"first": {"text": {"gd": item.id}}}, {"gd": item.id}, {"terms": ["Momentum"]}
+    )
+    assert before.enabled
+
+    suggestion_store.set_enabled(user, TASK, False)
+    disabled = suggestion_store.scan(user, TASK)
+    assert disabled == replace(before, enabled=False)
+    suggestion_store.set_enabled(user, TASK, False)
+    assert suggestion_store.scan(user, TASK) == disabled
+
+    suggestion_store.set_enabled(other, TASK, True)
+    assert suggestion_store.scan(user, TASK) == disabled
+    assert suggestion_store.scan(other, TASK) == NoteScan(pending={})
+
+    suggestion_store.set_enabled(user, TASK, True)
+    assert suggestion_store.scan(user, TASK) == replace(before, enabled=True)
+
+    suggestion_store.set_enabled(user, "off", False)
+    assert suggestion_store.scan(user, "off") == NoteScan(enabled=False)
+    suggestion_store.set_enabled(user, "fresh", True)
+    assert suggestion_store.scan(user, "fresh") == NoteScan(pending={})
+    suggestion_store.set_enabled(user, "fresh", False)
+    assert suggestion_store.scan(user, "fresh") == NoteScan(pending={}, enabled=False)
 
 
 def test_pagination_across_equal_timestamps_and_uuid_terms(suggestion_store, users):

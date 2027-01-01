@@ -92,7 +92,7 @@ def test_folder_scope_uses_current_metadata_and_paginates(authenticated_client, 
             )
         session.commit()
     for task_id in ["folder-a", "folder-b", "folder-c"]:
-        search_index.upsert_note(username, task_id, f"{task_id}.md", "shared keyword")
+        search_index.upsert_note(username, task_id, f"{task_id}.md", "shared keyword", modified_at=1_700_000_000)
     search_index.mark_ready(username)
     response = authenticated_client.get(
         "/api/html_notes/search", params={"q": "keyword", "scope": "folder", "task_id": "folder-a", "limit": 1}

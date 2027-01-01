@@ -8,7 +8,6 @@ sub-routers into a single router for registration in main.py.
 """
 
 import os
-from dataclasses import replace
 from typing import Any
 
 from fastapi import (
@@ -27,24 +26,21 @@ from app.document_parsing.execution import dispatch_combined_workflow
 from app.document_parsing.helpers import (
     check_negative_balance,
     create_task_identifier,
-    parse_selected_sources,
     parse_similarity_threshold,
     resolve_note_generation_selection,
     validate_user_model_access,
 )
 from app.document_parsing.note_routes import note_base_version
 from app.document_parsing.presigned_upload import router as presigned_upload_router
-from app.document_parsing.screenshot_pipeline import ScreenshotSpec
 from app.document_parsing.task_routes import router as task_router
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
-from app.document_parsing.task_specs import (
-    RECORDING_SOURCES,
-    SOURCE_SCREENSHOT,
-    SOURCE_TRANSCRIPT,
-    RecordingSpec,
-    SlidesSpec,
+from app.document_parsing.task_specs import RecordingSpec, SlidesSpec
+from app.document_parsing.upload_routes import (
+    _create_pdf_manifest,
+    _parse_recording_sources,
+    _register_uploaded_sources,
+    _save_suggestion_choice,
 )
-from app.document_parsing.upload_routes import _create_pdf_manifest, _register_uploaded_sources
 from app.document_parsing.upload_routes import router as upload_router
 from app.gateway.capabilities import Capability
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
@@ -83,6 +79,7 @@ def parse_slides_and_recording(
     selected_sources: str | None = Form(None),
     task_name: str | None = Form(None),  # noqa: ARG001 - kept for API compatibility
     topic: str | None = Form(None),
+    suggest_points: bool = Form(True),
     folder_id: str | None = Form(None),
     course_id: str | None = Form(None),
     current_user: CurrentUser = Depends(get_current_user),
@@ -93,18 +90,10 @@ def parse_slides_and_recording(
     clerk_user_id = current_user.clerk_user_id
 
     # Validate request parameters before anything is stored.
-    recording_sources = parse_selected_sources(
-        selected_sources,
-        allowed_sources={SOURCE_SCREENSHOT, SOURCE_TRANSCRIPT},
-        default_sources=list(RECORDING_SOURCES),
-        empty_error="At least one recording source must be selected",
-    )
+    recording_sources = _parse_recording_sources(selected_sources)
     threshold = parse_similarity_threshold(similarity_threshold)
     slides_spec = SlidesSpec(similarity_threshold=threshold)
-    recording_spec = RecordingSpec(
-        sources=tuple(recording_sources),
-        screenshot=ScreenshotSpec(similarity_threshold=threshold),
-    )
+    recording_spec = RecordingSpec(sources=recording_sources, similarity_threshold=threshold)
     if subtitle_file and not recording_spec.transcript_enabled:
         raise HTTPException(status_code=400, detail="Subtitle upload requires transcript source to be selected")
 
@@ -134,10 +123,10 @@ def parse_slides_and_recording(
     )
     note_provider = note_selection.provider
     transcription = None
-    if SOURCE_TRANSCRIPT in recording_sources and not subtitle_file:
+    if recording_spec.transcript_enabled and not subtitle_file:
         transcription = require_transcription(clerk_user_id)
     if transcription is not None:
-        recording_spec = replace(recording_spec, transcription=transcription)
+        recording_spec = recording_spec.model_copy(update={"transcription": transcription})
 
     note_base = note_base_version(username, task_identifier)
 
@@ -197,9 +186,10 @@ def parse_slides_and_recording(
                 },
             )
 
-        # Stored before tasks and inputs are recorded: a task that retry can dispatch always has its topic.
+        # A retry can dispatch as soon as inputs exist, so save the note settings first.
         try:
             save_topic(resolve_user_task_folder(username, task_identifier), topic)
+            _save_suggestion_choice(clerk_user_id, task_identifier, suggest_points)
             save_initial_placement(current_user, task_identifier, folder_id, course_id)
         except OSError as e:
             raise HTTPException(status_code=500, detail=str(e)) from e

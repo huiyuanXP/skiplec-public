@@ -6,7 +6,7 @@ import json
 import os
 import re
 from contextlib import closing
-from datetime import timezone
+from datetime import UTC
 from typing import Any, NamedTuple
 
 from app.kernel.artifacts import (
@@ -16,7 +16,7 @@ from app.kernel.artifacts import (
     get_artifact_store,
     workspace_for_task_folder,
 )
-from app.note_generation.picture_agent import picture_input_sha256
+from app.note_generation.prompts import picture_prompt
 from app.notes import source_materials_state
 from app.shared.logger import get_logger
 from app.shared.path_helper import StorageReadError, StorageWriteError, UniversalFileHandler
@@ -27,6 +27,10 @@ from app.shared.task_folders import DRAFT_DIR, note_folder
 
 logger = get_logger(__name__)
 SLIDES_RENDER_DPI = 300
+
+
+def picture_input_sha256(image_sha: str) -> str:
+    return input_sha256(prompt=picture_prompt, image=image_sha)
 
 
 class _Deck(NamedTuple):
@@ -217,11 +221,11 @@ def _previous_bytes(folder: str, sha: str, paths: dict[str, str]) -> bytes | Non
     return None
 
 
-def _parse_checkpoint(raw: str | bytes | None, name: str) -> dict | None:
+def parse_picture_checkpoint(raw: str | bytes | None, name: str) -> dict | None:
     try:
         checkpoint = json.loads(raw) if raw else None
     except ValueError:
-        logger.warning("Invalid slide description in %s", name)
+        logger.warning("Invalid picture description in %s", name)
         return None
     return checkpoint if isinstance(checkpoint, dict) else None
 
@@ -232,13 +236,13 @@ def _read_checkpoints(images: str) -> dict[str, dict]:
         name = os.path.basename(path)
         if not re.fullmatch(r"page_[0-9]+\.json", name):
             continue
-        if checkpoint := _parse_checkpoint(UniversalFileHandler.read_bytes(path, strict=True), name):
+        if checkpoint := parse_picture_checkpoint(UniversalFileHandler.read_bytes(path, strict=True), name):
             checkpoints[name] = checkpoint
     return checkpoints
 
 
 def has_slide_description(path: str) -> bool:
-    """Compare a possible duplicate with the inputs the picture agent will accept."""
+    """Keep a duplicate page when its description matches the current image and prompt."""
     images, filename = os.path.split(path)
     folder = os.path.dirname(images)
     note = note_folder(folder)
@@ -248,7 +252,7 @@ def has_slide_description(path: str) -> bool:
         paths.append(os.path.join(note, DRAFT_DIR, "slides_img", name))
 
     def accept(contents: list[str]) -> bool | None:
-        page = _parse_checkpoint(contents[0], name)
+        page = parse_picture_checkpoint(contents[0], name)
         if page and page.get("input_sha256") == picture_input_sha256(file_sha256(path)):
             return True
         return None
@@ -430,7 +434,7 @@ def _replacement_drafts(folder: str, files: list[str], input_sha: str) -> dict[s
         modified = _modified_at(os.path.join(note, name))
         if not source or modified is None:
             return {}
-        latest = max(latest, modified, source.created_at.replace(tzinfo=timezone.utc).timestamp())
+        latest = max(latest, modified, source.created_at.replace(tzinfo=UTC).timestamp())
         hashes.append((source.content_ref or {}).get("sha256") or file_sha256(os.path.join(note, name)))
     if not _matches(input_sha, hashes):
         return {}

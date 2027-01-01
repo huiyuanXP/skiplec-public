@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
-from app.agent_sessions.kinds import TurnOutcome, TurnPlan, TurnRejected
+from app.agent_sessions.kinds import TurnOutcome, TurnPlan, TurnRejected, provider_rejection
 from app.agent_sessions.store import Turn, transaction
 from app.auth.dependencies import current_user_for_id
 from app.chat import routes
@@ -35,7 +35,6 @@ from app.chat.service import conversation_service
 from app.chat.turn_prompt import document_tools, history_messages, history_prompt, system_guidance, user_prompt
 from app.gateway.billing import CallAttribution, negative_balance
 from app.gateway.capabilities import Capability
-from app.gateway.errors import AgentProviderError, InsufficientBalanceError, find_upstream_rejection
 from app.kernel.operations import OperationCaller
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
 from app.llm.model_source import agent_provider_id
@@ -233,15 +232,11 @@ class ChatTurnKind:
             raise TurnRejected(exc.detail) from exc
 
     def failure(self, error: Exception) -> TurnRejected | None:
-        rejection = find_upstream_rejection(error)
+        rejection = provider_rejection(error)
         if rejection is not None:
-            return TurnRejected(rejection.message, client_error=True)
-        if isinstance(error, InsufficientBalanceError):
-            return TurnRejected(error.message, error_kind="insufficient_tokens")
-        if isinstance(error, AgentProviderError):
-            return TurnRejected(error.message, client_error=True)
+            return rejection
         if is_image_rejection_failure(error):
-            return TurnRejected(IMAGE_REJECTION_MESSAGE, client_error=True)
+            return TurnRejected(IMAGE_REJECTION_MESSAGE)
         return None
 
     def finish(self, turn: Turn, plan: TurnPlan, outcome: TurnOutcome, live: Callable[[], bool]) -> TurnOutcome:

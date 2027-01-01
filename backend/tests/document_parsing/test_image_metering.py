@@ -5,11 +5,13 @@ The gateway writes real usage events and ledger rows; only the upstream protocol
 
 from __future__ import annotations
 
-import asyncio
+import base64
 import hashlib
 import json
 import shutil
+import threading
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,17 +24,21 @@ from app.core.db import engine
 from app.core.db_models import AuthUser, TaskJob, TokenTransaction, UsageEvent
 from app.document_parsing import recording_processor, slides_processor
 from app.document_parsing.helpers import frame_splitter, slide_splitter
-from app.document_parsing.sidenote_handler import generate_picture_descriptions_for_folder
+from app.document_parsing.image_descriptions import Selection, image_options
+from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
+from app.document_parsing.slides_recipe import SlidesInputs, run_slides
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
-from app.document_parsing.task_specs import RecordingSpec
+from app.document_parsing.task_specs import RecordingSpec, ScreenshotSpec, SlidesSpec
 from app.gateway import endpoints as gateway_endpoints
 from app.gateway import protocols
 from app.gateway.billing import TokenUsage, charge_for
 from app.gateway.errors import GatewayRequestError
+from app.gateway.service import GatewayChatService
+from app.kernel import recipe_runner
 from app.kernel.artifact_legacy import record_frame_lists
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
 from app.kernel.operations import OperationCaller, execute_operation
-from app.note_generation.picture_agent import PictureProcessingAgent
+from app.llm.base_service import BaseGPTService
 from app.note_generation.prompts import picture_prompt
 from app.shared.path_helper import UniversalFileHandler
 from app.shared.stage_inputs import file_sha256, input_sha256
@@ -44,18 +50,38 @@ PROMPT_TOKENS = 10_000
 COMPLETION_TOKENS = 2_000
 
 
+def _image_bytes(messages) -> bytes:
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    url = part["image_url"]["url"]
+                    return base64.b64decode(url.split(",", 1)[1])
+    raise AssertionError("the model was called without its image")
+
+
 class Upstream:
     """Stands in for the model API and remembers which image each sent request carried."""
 
     def __init__(self) -> None:
         self.current_image = ""
+        self.last_image = b""
         self.content = "page"
         self.sent: list[str] = []
         self.on_send = lambda: None
+        self._local = threading.local()
+
+    def observe(self, image_path: str) -> None:
+        self._local.image = Path(image_path).stem
+        self._local.image_bytes = Path(image_path).read_bytes()
 
     def complete(self, _endpoint, messages, **_kwargs):
-        parts = [part for message in messages for part in message["content"]]
-        assert any(part["type"] == "image_url" for part in parts), "the model was called without its image"
+        data = _image_bytes(messages)
+        expected = getattr(self._local, "image_bytes", None)
+        assert expected == data, "the request image does not match the prepared message"
+        self.current_image = self._local.image
+        self.last_image = data
         self.sent.append(self.current_image)
         self.on_send()
         return {
@@ -71,11 +97,13 @@ class Upstream:
 @pytest.fixture
 def upstream(monkeypatch, configured_platform_provider):
     stub = Upstream()
-    real_invoke = PictureProcessingAgent._invoke_with_retry
+    real_create_messages = BaseGPTService.create_messages
 
-    def tracking_invoke(agent, messages, image_path):
-        stub.current_image = Path(image_path).stem
-        return real_invoke(agent, messages, image_path)
+    def observed_create_messages(picture_files=None, prompt=""):
+        messages = real_create_messages(picture_files=picture_files, prompt=prompt)
+        if picture_files:
+            stub.observe(picture_files[0])
+        return messages
 
     monkeypatch.setattr(settings, "APP_MODE", "clerk")
     monkeypatch.setattr(settings, "PICTURE_AGENT_MAX_CONCURRENCY", 1)
@@ -83,7 +111,8 @@ def upstream(monkeypatch, configured_platform_provider):
         gateway_endpoints, "validate_provider_base_url", lambda base_url: base_url
     )
     monkeypatch.setattr(protocols, "openai_chat_complete", stub.complete)
-    monkeypatch.setattr(PictureProcessingAgent, "_invoke_with_retry", tracking_invoke)
+    monkeypatch.setattr(BaseGPTService, "create_messages", staticmethod(observed_create_messages))
+    monkeypatch.setattr(recipe_runner.RecipeRun, "_wait_retry", lambda self, attempts, opts: None)
     return stub
 
 
@@ -196,17 +225,36 @@ def _assert_metered(clerk_id: str, task_id: str, calls: int, purpose: str = "sli
 
 
 def _parse(task_id: str, base: Path) -> None:
-    asyncio.run(
-        slides_processor.process_slides_task(
-            task_id=task_id,
-            file_paths=[],
-            model=MODEL,
-            original_filenames=["slides.pdf"],
-            task_manager=task_manager,
-            provider="builtin",
-            base_dir=str(base),
-        )
+    slides_processor.process_slides_task(
+        task_id=task_id,
+        file_paths=[],
+        model=MODEL,
+        original_filenames=["slides.pdf"],
+        spec=SlidesSpec(),
+        provider="builtin",
+        base_dir=str(base),
     )
+
+
+def _describe_images(folder: Path, task_id: str, clerk_id: str, *, page_key=None):
+    options = replace(
+        image_options(clerk_user_id=clerk_id, task_id=task_id, model=MODEL, provider="builtin"),
+        retry_wait=0,
+    )
+    task = folder.parent
+    if folder.name == "slides_img":
+        descriptions = run_slides(
+            SlidesInputs(str(task), [], [], SlidesSpec()),
+            options,
+            given={"select": Selection(str(folder), slide_splitter, page_key=page_key)},
+        )
+    else:
+        descriptions = run_screenshots(
+            RecordingInputs(str(task / "lecture.mp4"), ScreenshotSpec()),
+            options,
+            given={"select": Selection(str(folder), frame_splitter)},
+        )
+    return descriptions.failed_images, descriptions.artifact
 
 
 def test_retried_images_are_metered_once_each_and_cannot_be_resubmitted(account, slides, upstream):
@@ -335,15 +383,13 @@ def test_a_redelivered_message_for_a_completed_recording_makes_no_call(account, 
     )
     _complete_with_failures(task.id, frames, ["frame_00_30"])
     try:
-        asyncio.run(
-            recording_processor.process_recording_task(
-                task_id=task.id,
-                file_path=str(base / "lecture.mp4"),
-                model=MODEL,
-                original_filename="lecture.mp4",
-                spec=RecordingSpec(sources=("screenshot",)),
-                provider="builtin",
-            )
+        recording_processor.process_recording_task(
+            task_id=task.id,
+            file_path=str(base / "lecture.mp4"),
+            model=MODEL,
+            original_filename="lecture.mp4",
+            spec=RecordingSpec(sources=("screenshot",)),
+            provider="builtin",
         )
 
         assert upstream.sent == []
@@ -398,23 +444,21 @@ def test_retry_after_partial_failure_records_user_and_charges_only_missing_image
         pdf.write_bytes(make_pdf(2))
         transform = slides_processor._slides_page_key_transform([pdf.name], [str(pdf)])
         result = {"image_folder": str(folder), "inputs": {"keys": [pdf.name]}}
-        splitter, failed_key, purpose = slide_splitter, "page_002", "slides_parse"
+        failed_key, purpose = "page_002", "slides_parse"
     else:
         folder = base / "frames"
         names = ["frame_00_00.jpg", "frame_00_30.jpg"]
         _add_images(folder, names)
         record_frame_lists(str(base), names, names, producer="recipe:recording")
         result = {"frame_dir": str(folder)}
-        splitter, failed_key, purpose = frame_splitter, "frame_00_30", "recording_parse"
+        failed_key, purpose = "frame_00_30", "recording_parse"
 
     def reject_one_image():
         if upstream.current_image == failed_key:
             raise GatewayRequestError("image rejected")
 
     upstream.on_send = reject_one_image
-    _, _, failed, first = generate_picture_descriptions_for_folder(
-        str(folder), splitter, MODEL, "builtin", task.id, clerk_id, page_key_transform=transform
-    )
+    failed, first = _describe_images(folder, task.id, clerk_id, page_key=transform)
     assert [image["page_key"] for image in failed] == [failed_key]
     assert first is not None
     assert task_manager.update_task_status(
@@ -634,9 +678,8 @@ def _failed_keys(task_id: str) -> list[str]:
     return [image["page_key"] for image in task_manager.get_task(task_id).result["failed_images"]]
 
 
-@pytest.mark.parametrize("good_listings", [0, 1])
 def test_retry_with_an_unlistable_image_folder_answers_503_and_stays_retryable(
-    account, slides, upstream, failing_storage, good_listings
+    account, slides, upstream, failing_storage
 ):
     client, clerk_id = account
     task, base = slides
@@ -645,7 +688,7 @@ def test_retry_with_an_unlistable_image_folder_answers_503_and_stays_retryable(
     _move_to_storage(folder)
     before = _stored_all_pages(folder)
 
-    with failing_storage("ListObjectsV2", f"{base.name}/slides_img/", skip=good_listings):
+    with failing_storage("ListObjectsV2", f"{base.name}/slides_img/"):
         response = _retry(client, task.id, ["page_002"])
 
     assert response.status_code == 503, response.text
@@ -836,16 +879,17 @@ def test_a_rerun_after_an_interrupted_image_retry_reports_no_failed_image(accoun
         inputs={"keys": ["users/u/tasks/folder/slides.pdf"]},
     )
 
-    invoke = PictureProcessingAgent._invoke_with_retry
+    page_003_bytes = (folder / "page_003.png").read_bytes()
+    original_generate = GatewayChatService.generate_response
 
-    def die_on_page_003(agent, messages, image_path):
+    def die_on_page_003(self, messages, model, **kwargs):
         # Raised ahead of the gateway, which would record a cancelled call; a killed process records nothing.
-        if Path(image_path).stem == "page_003":
+        if _image_bytes(messages) == page_003_bytes:
             raise WorkerKilled
-        return invoke(agent, messages, image_path)
+        return original_generate(self, messages, model, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(PictureProcessingAgent, "_invoke_with_retry", die_on_page_003)
+        patch.setattr(GatewayChatService, "generate_response", die_on_page_003)
         with pytest.raises(WorkerKilled):
             _retry(client, task.id, failed)
 
@@ -898,14 +942,12 @@ def _write_slide_pdf(path: Path, pages: list[str]) -> None:
 
 
 def _parse_pdf(task_id: str, base: Path, pdf: Path) -> None:
-    asyncio.run(
-        slides_processor.process_slides_task(
-            task_id=task_id,
-            file_paths=[str(pdf)],
-            model=MODEL,
-            original_filenames=["slides.pdf"],
-            task_manager=task_manager,
-            provider="builtin",
-            base_dir=str(base),
-        )
+    slides_processor.process_slides_task(
+        task_id=task_id,
+        file_paths=[str(pdf)],
+        model=MODEL,
+        original_filenames=["slides.pdf"],
+        spec=SlidesSpec(),
+        provider="builtin",
+        base_dir=str(base),
     )

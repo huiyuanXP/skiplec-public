@@ -2,6 +2,71 @@
 
 import type { OperationDefinition } from './client.ts'
 
+export const agentCancel: OperationDefinition<'agent.cancel'> = {
+  name: 'agent.cancel',
+  description: 'Stop a plugin turn and retain its partial response.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: { turn_id: { maxLength: 64, minLength: 1, title: 'Turn Id', type: 'string' } },
+    required: ['turn_id'],
+    title: 'TurnRequest',
+    type: 'object',
+  },
+}
+
+export const agentGet: OperationDefinition<'agent.get'> = {
+  name: 'agent.get',
+  description: 'Read a plugin turn and the next page of events after a sequence number.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      turn_id: { maxLength: 64, minLength: 1, title: 'Turn Id', type: 'string' },
+      after: { default: 0, minimum: 0, title: 'After', type: 'integer' },
+    },
+    required: ['turn_id'],
+    title: 'GetAgent',
+    type: 'object',
+  },
+}
+
+export const agentStart: OperationDefinition<'agent.start'> = {
+  name: 'agent.start',
+  description: 'Start one Agent turn under a plugin purpose.',
+  inputSchema: {
+    $defs: {
+      Message: {
+        additionalProperties: false,
+        properties: {
+          role: { enum: ['system', 'user', 'assistant'], title: 'Role', type: 'string' },
+          content: { title: 'Content', type: 'string' },
+        },
+        required: ['role', 'content'],
+        title: 'Message',
+        type: 'object',
+      },
+    },
+    additionalProperties: false,
+    properties: {
+      purpose: { title: 'Purpose', type: 'string' },
+      messages: { items: { $ref: '#/$defs/Message' }, maxItems: 200, minItems: 1, title: 'Messages', type: 'array' },
+      model: { anyOf: [{ minLength: 1, type: 'string' }, { type: 'null' }], default: null, title: 'Model' },
+      provider: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Provider' },
+      system: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'System' },
+      workspaces: { items: { type: 'string' }, maxItems: 200, title: 'Workspaces', type: 'array' },
+      write_tier: { default: 'read', enum: ['read', 'propose', 'auto'], title: 'Write Tier', type: 'string' },
+      session_id: {
+        anyOf: [{ maxLength: 64, minLength: 1, pattern: '^[^:\\x00]+$', type: 'string' }, { type: 'null' }],
+        default: null,
+        title: 'Session Id',
+      },
+      context: { additionalProperties: true, title: 'Context', type: 'object' },
+    },
+    required: ['purpose', 'messages'],
+    title: 'StartAgent',
+    type: 'object',
+  },
+}
+
 export const artifactDiff: OperationDefinition<'artifact.diff'> = {
   name: 'artifact.diff',
   description: 'Review text or JSON changes between two versions, defaulting the target to the current head.',
@@ -674,12 +739,13 @@ export const knowledgeRestoreExplanation: OperationDefinition<'knowledge.restore
 export const knowledgeSuggestFromNote: OperationDefinition<'knowledge.suggest_from_note'> = {
   name: 'knowledge.suggest_from_note',
   description:
-    "Propose knowledge points from a note's text. changed=true after the note was generated or edited starts a scan; changed=false only continues a note that already has a scan row.",
+    "Propose knowledge points from a note's text. enable=true turns on automatic annotation for this note and starts a scan. state=off means automatic annotation is disabled for this note. With annotation enabled, changed=true starts a scan after generation or an edit. changed=false resumes an existing scan.",
   inputSchema: {
     additionalProperties: false,
     properties: {
-      task_id: { maxLength: 256, minLength: 1, pattern: '^[^\\x00]*$', title: 'Task Id', type: 'string' },
       changed: { default: false, title: 'Changed', type: 'boolean' },
+      enable: { default: false, title: 'Enable', type: 'boolean' },
+      task_id: { maxLength: 256, minLength: 1, pattern: '^[^\\x00]*$', title: 'Task Id', type: 'string' },
     },
     required: ['task_id'],
     title: 'SuggestFromNote',
@@ -760,6 +826,43 @@ export const knowledgeVoidAnswer: OperationDefinition<'knowledge.void_answer'> =
     },
     required: ['point_id', 'answer_id'],
     title: 'VoidAnswer',
+    type: 'object',
+  },
+}
+
+export const modelInvoke: OperationDefinition<'model.invoke'> = {
+  name: 'model.invoke',
+  description: 'Generate one reply for a plugin purpose and optionally validate its JSON object.',
+  inputSchema: {
+    $defs: {
+      Message: {
+        additionalProperties: false,
+        properties: {
+          role: { enum: ['system', 'user', 'assistant'], title: 'Role', type: 'string' },
+          content: { title: 'Content', type: 'string' },
+        },
+        required: ['role', 'content'],
+        title: 'Message',
+        type: 'object',
+      },
+    },
+    additionalProperties: false,
+    properties: {
+      purpose: { title: 'Purpose', type: 'string' },
+      messages: { items: { $ref: '#/$defs/Message' }, maxItems: 200, minItems: 1, title: 'Messages', type: 'array' },
+      model: { anyOf: [{ minLength: 1, type: 'string' }, { type: 'null' }], default: null, title: 'Model' },
+      provider: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Provider' },
+      max_tokens: { default: 8192, exclusiveMinimum: 0, maximum: 65536, title: 'Max Tokens', type: 'integer' },
+      output_schema: {
+        anyOf: [{ additionalProperties: true, type: 'object' }, { type: 'null' }],
+        default: null,
+        title: 'Output Schema',
+      },
+      timeout_seconds: { default: 50, exclusiveMinimum: 0, maximum: 900, title: 'Timeout Seconds', type: 'number' },
+      task_id: { anyOf: [{ minLength: 1, type: 'string' }, { type: 'null' }], default: null, title: 'Task Id' },
+    },
+    required: ['purpose', 'messages'],
+    title: 'InvokeModel',
     type: 'object',
   },
 }
@@ -1247,6 +1350,36 @@ export const paperUpdateFolder: OperationDefinition<'paper.update_folder'> = {
   },
 }
 
+export const pluginList: OperationDefinition<'plugin.list'> = {
+  name: 'plugin.list',
+  description: "List installed plugins, their contributions and this account's settings and delivery errors.",
+  inputSchema: { additionalProperties: false, properties: {}, title: 'ListPlugins', type: 'object' },
+}
+
+export const pluginRetryEvents: OperationDefinition<'plugin.retry_events'> = {
+  name: 'plugin.retry_events',
+  description: 'Requeue failed events for a plugin on this account.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: { plugin_id: { title: 'Plugin Id', type: 'string' } },
+    required: ['plugin_id'],
+    title: 'PluginRequest',
+    type: 'object',
+  },
+}
+
+export const pluginSetEnabled: OperationDefinition<'plugin.set_enabled'> = {
+  name: 'plugin.set_enabled',
+  description: 'Enable or disable a plugin for this account. Disabling stops its turns and jobs.',
+  inputSchema: {
+    additionalProperties: false,
+    properties: { plugin_id: { title: 'Plugin Id', type: 'string' }, enabled: { title: 'Enabled', type: 'boolean' } },
+    required: ['plugin_id', 'enabled'],
+    title: 'SetEnabled',
+    type: 'object',
+  },
+}
+
 export const pluginDocumentDelete: OperationDefinition<'plugin_document.delete'> = {
   name: 'plugin_document.delete',
   description: 'Move a plugin document to the trash.',
@@ -1447,7 +1580,7 @@ export const proposalList: OperationDefinition<'proposal.list'> = {
 
 export const recipeGet: OperationDefinition<'recipe.get'> = {
   name: 'recipe.get',
-  description: 'Get the ordered steps, prompts, available tools and output formats for a recommended recipe.',
+  description: 'Get the parameter schema, ordered steps, prompts, tools and output formats for a recommended recipe.',
   inputSchema: {
     additionalProperties: false,
     properties: {
@@ -1473,7 +1606,13 @@ export const recordingDedupFrames: OperationDefinition<'recording.dedup_frames'>
     additionalProperties: false,
     properties: {
       task_id: { title: 'Task Id', type: 'string' },
-      similarity_threshold: { default: 5, minimum: 0, title: 'Similarity Threshold', type: 'integer' },
+      similarity_threshold: {
+        default: 5,
+        description: 'Maximum perceptual hash distance for an image to count as a repeat of the last kept image.',
+        minimum: 0,
+        title: 'Similarity Threshold',
+        type: 'integer',
+      },
     },
     required: ['task_id'],
     title: 'DedupFrames',
@@ -1594,10 +1733,16 @@ export const slidesDescribePages: OperationDefinition<'slides.describe_pages'> =
   inputSchema: {
     additionalProperties: false,
     properties: {
+      similarity_threshold: {
+        default: 5,
+        description: 'Maximum perceptual hash distance for an image to count as a repeat of the last kept image.',
+        minimum: 0,
+        title: 'Similarity Threshold',
+        type: 'integer',
+      },
       task_id: { title: 'Task Id', type: 'string' },
       model: { minLength: 1, pattern: '\\S', title: 'Model', type: 'string' },
       provider: { default: '', title: 'Provider', type: 'string' },
-      similarity_threshold: { default: 5, minimum: 0, title: 'Similarity Threshold', type: 'integer' },
     },
     required: ['task_id', 'model'],
     title: 'DescribePages',

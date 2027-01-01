@@ -78,11 +78,11 @@ class Worker:
         path.write_bytes(b"input")
         return str(path)
 
-    async def _process(self, task_id, *_args, **_kwargs):
-        await self.processor_behavior(task_id)
+    def _process(self, task_id, *_args, **_kwargs):
+        self.processor_behavior(task_id)
 
     # Processor behaviours -------------------------------------------------
-    async def finish_deferred(self, task_id):
+    def finish_deferred(self, task_id):
         (self.work_dir / "frames").mkdir(parents=True, exist_ok=True)
         (self.work_dir / "frames" / "frame_1.png").write_bytes(b"png")
         (self.work_dir / "transcript.json").write_bytes(b"{}")
@@ -137,7 +137,7 @@ class TestCompletionGuard:
     def test_does_not_mark_completed_when_progress_below_99(self, worker):
         task_id = worker.new_task()
 
-        async def stalls_at_17(task):
+        def stalls_at_17(task):
             task_manager.update_task_status(task, TaskStatus.PROCESSING, progress=17)
 
         worker.processor_behavior = stalls_at_17
@@ -169,7 +169,7 @@ class TestCompletionGuard:
         reconciled = []
         monkeypatch.setattr(celery_tasks, "_maybe_trigger_note_generation", reconciled.append)
 
-        async def already_completed(_task):
+        def already_completed(_task):
             return None
 
         worker.processor_behavior = already_completed
@@ -215,7 +215,7 @@ class TestUnexpectedFailure:
         task_type = TaskType.RECORDING if run == "run_recording" else TaskType.SLIDES
         task_id = worker.new_task(task_type)
 
-        async def explodes(_task):
+        def explodes(_task):
             (worker.work_dir / "partial.json").write_bytes(b"{}")
             raise KeyError("unexpected")
 
@@ -232,7 +232,7 @@ class TestUnexpectedFailure:
     def test_a_failure_the_processor_already_recorded_keeps_the_work_dir_without_uploading(self, worker):
         task_id = worker.new_task()
 
-        async def reports_failure(task):
+        def reports_failure(task):
             (worker.work_dir / "partial.json").write_bytes(b"{}")
             task_manager.update_task_status(task, TaskStatus.FAILED, error_message="LLM quota exhausted")
 
@@ -261,7 +261,7 @@ class TestUnexpectedFailure:
         for tid in (slides_id, recording_id, note_id):
             task_manager.update_task_status(tid, TaskStatus.PENDING, result=workflow)
 
-        async def explodes(_task):
+        def explodes(_task):
             raise ValueError("boom")
 
         worker.processor_behavior = explodes
@@ -276,7 +276,7 @@ class TestCancellation:
     def test_a_task_cancelled_while_processing_uploads_nothing_and_stays_cancelled(self, worker):
         task_id = worker.new_task()
 
-        async def cancelled_mid_run(task):
+        def cancelled_mid_run(task):
             (worker.work_dir / "frames").mkdir(parents=True, exist_ok=True)
             (worker.work_dir / "frames" / "frame_1.png").write_bytes(b"png")
             task_manager.update_task_status(task, TaskStatus.CANCELLED)
@@ -294,7 +294,7 @@ class TestCancellation:
         task_id = worker.new_task(status=TaskStatus.CANCELLED)
         ran = []
 
-        async def should_not_run(task):
+        def should_not_run(task):
             ran.append(task)
 
         worker.processor_behavior = should_not_run
@@ -313,7 +313,7 @@ class TestCancellation:
             task_manager.update_task_status(task_id, TaskStatus.CANCELLED)
             return worker._download(s3, key, dest_dir)
 
-        async def should_not_run(task):
+        def should_not_run(task):
             ran.append(task)
 
         monkeypatch.setattr(celery_tasks, "_download_to_dir", download_then_cancel)
@@ -327,8 +327,8 @@ class TestCancellation:
     def test_a_deleted_task_record_stops_the_worker_before_uploading(self, worker):
         task_id = worker.new_task()
 
-        async def folder_deleted_mid_run(task):
-            await worker.finish_deferred(task)
+        def folder_deleted_mid_run(task):
+            worker.finish_deferred(task)
             with Session(engine) as session:
                 session.delete(session.get(TaskJob, task))
                 session.commit()

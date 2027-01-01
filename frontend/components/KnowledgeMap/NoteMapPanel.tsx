@@ -8,13 +8,17 @@ import type { NoteMap, NoteMapPoint } from '../../services/api/knowledgeMapApi'
 import { cn } from '@/lib/utils'
 import { controlButton, controlIconButton } from '@/components/ui/controls'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { GraphCanvas } from './GraphCanvas'
+import { useNoteSuggestions } from '@/hooks/useNoteSuggestions'
+import { MindMapCanvas } from './MindMapCanvas'
+import { MapNodeCard } from './MapNodeCard'
+import { MapScanStatus } from './MapScanStatus'
 import { MapLegend } from './MapLegend'
 import { MapNotice, MapRefreshAlert } from './MapNotice'
 import { PointRelationsDialog } from './PointRelationsDialog'
 import { PointRelationSummary } from './PointRelationSummary'
 import { RelationSearch } from './RelationSearch'
-import { layoutNoteMap, noteNodeId, PREREQUISITES_GROUP_ID, sectionNodeId, type LayoutNode } from './mapLayout'
+import { noteNodeId, PREREQUISITES_GROUP_ID } from './mapLayout'
+import { buildMindMap, homeSection, type MindMapItem } from './mindMap'
 import { useMapResource } from './useMapResource'
 import { contentLabel } from '@/lib/contentLabel'
 
@@ -44,14 +48,12 @@ export function jumpForNode(map: NoteMap, nodeId: string): MapJump | null {
   const section = /^sec(?:@\d+)?:(.*)$/.exec(nodeId)
   if (section) return { note: map.task_id, sec: section[1], node: nodeId }
   const point = map.points.find((candidate) => candidate.id === nodeId)
-  if (!point) return null
-  if (point.in_note) {
-    return { note: map.task_id, sec: point.occurrences[0]?.section_id ?? undefined, node: point.id }
+  if (point && !point.in_note) {
+    const earlier = point.learned_in
+    return earlier ? { note: earlier.task_id, sec: earlier.section_id ?? undefined, node: point.id } : null
   }
-  if (point.learned_in) {
-    return { note: point.learned_in.task_id, sec: point.learned_in.section_id ?? undefined, node: point.id }
-  }
-  return null
+  const item = point ?? map.suggestions.find((candidate) => candidate.id === nodeId)
+  return item ? { note: map.task_id, sec: homeSection(item.occurrences) ?? undefined, node: item.id } : null
 }
 
 function sectionTitle(map: NoteMap, sectionId: string | null): string {
@@ -65,11 +67,6 @@ export function NoteMapPanel({ taskId, activeNodeId, onJump, onSelectNode, revis
     (signal) => apiService.getNoteMap(taskId as string, { signal }),
     revision,
   )
-
-  const map = state.status === 'ready' ? state.data : null
-  /** The point whose relations dialog is open, with the note it was opened from. */
-  const [relationsOf, setRelationsOf] = useState<{ note: string; id: string; term: string } | null>(null)
-  const layout = useMemo(() => (map ? layoutNoteMap(map, { prerequisites: t('Prerequisites') }) : null), [map, t])
 
   if (state.status === 'idle') return <MapNotice title={t('MindMap')}>{t('Open a note to see its map.')}</MapNotice>
   if (state.status === 'loading') return <MapNotice title={t('MindMap')}>{t('Loading the map...')}</MapNotice>
@@ -86,40 +83,65 @@ export function NoteMapPanel({ taskId, activeNodeId, onJump, onSelectNode, revis
       </MapNotice>
     )
   }
-  if (!map || !layout) return <></>
-
-  const staleAlert = state.status === 'ready' && state.refreshError !== undefined && (
-    <MapRefreshAlert message={state.refreshError} onRetry={refresh} />
+  return (
+    <ReadyNoteMap
+      map={state.data}
+      refreshError={state.refreshError}
+      refresh={refresh}
+      reload={reload}
+      activeNodeId={activeNodeId}
+      onJump={onJump}
+      onSelectNode={onSelectNode}
+    />
   )
+}
 
+interface ReadyNoteMapProps extends Pick<NoteMapPanelProps, 'activeNodeId' | 'onJump' | 'onSelectNode'> {
+  map: NoteMap
+  refreshError?: string
+  refresh: () => void
+  reload: () => void
+}
+
+function ReadyNoteMap({ map, refreshError, refresh, reload, activeNodeId, onJump, onSelectNode }: ReadyNoteMapProps) {
+  const { t } = useTranslation()
+  const scan = useNoteSuggestions(map.task_id, undefined, refresh)
+  const tree = useMemo(() => buildMindMap(map, { prerequisites: t('Prerequisites') }), [map, t])
+  const [relationsOf, setRelationsOf] = useState<{ id: string; term: string } | null>(null)
+  const status = <MapScanStatus scan={scan} enabled={map.suggestions_enabled} />
+  const staleAlert = refreshError !== undefined && <MapRefreshAlert message={refreshError} onRetry={refresh} />
   const hasPoints = map.points.length > 0
-  const pointHint = t('Terms you add as knowledge points show up here once they appear in the note.')
-  if (!hasPoints && map.sections.length === 0) {
+  const hasSuggestions = map.suggestions.length > 0
+  const pointHint =
+    scan.status === 'idle' && !scan.failure
+      ? t('Terms you add as knowledge points show up here once they appear in the note.')
+      : null
+  if (!hasPoints && !hasSuggestions && map.sections.length === 0) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col">
+        {status}
         {staleAlert}
         <MapNotice title={t('No knowledge points in this note yet')}>{pointHint}</MapNotice>
       </div>
     )
   }
 
-  const activate = (node: LayoutNode): void => {
+  const activate = (node: MindMapItem): void => {
     const jump = jumpForNode(map, node.id)
     if (jump) onJump(jump)
     else onSelectNode(node.id)
   }
   const selected = map.points.find((point) => point.id === activeNodeId)
-  const relationKinds = map.edges.map((edge) => edge.kind)
+  const tones = (['new', 'reviewed', 'unmet', 'suggested'] as const).filter((tone) =>
+    tone === 'suggested' ? hasSuggestions : map.points.some((point) => point.status === tone),
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1">
-        {hasPoints ? (
-          <MapLegend
-            tones={(['new', 'reviewed', 'unmet'] as const).filter((tone) => map.points.some((p) => p.status === tone))}
-            relations={relationKinds}
-          />
-        ) : (
+        {tones.length > 0 ? (
+          <MapLegend tones={tones} relations={map.edges.map((edge) => edge.kind)} />
+        ) : pointHint && (
           <p className="text-xs text-muted-foreground">{pointHint}</p>
         )}
         <div className="ml-auto flex items-center gap-1">
@@ -148,17 +170,22 @@ export function NoteMapPanel({ taskId, activeNodeId, onJump, onSelectNode, revis
           </Tooltip>
         </div>
       </div>
+      {status}
       {staleAlert}
       {map.earlier_truncated && (
         <p className="border-b border-border px-3 py-1 text-xs text-muted-foreground">
           {t('Only the first earlier notes of the course were checked.')}
         </p>
       )}
-      <GraphCanvas
-        layout={layout}
+      <MindMapCanvas
+        key={map.task_id}
+        tree={tree}
         label={t('Knowledge map of {{title}}', { title: map.title })}
         highlightedId={activeNodeId}
         onActivate={activate}
+        renderCard={(item, card) => (
+          <MapNodeCard map={map} item={item} {...card} onActivate={activate} onChanged={scan.refresh} />
+        )}
         className="min-h-0 flex-1"
       />
       {selected && (
@@ -166,10 +193,10 @@ export function NoteMapPanel({ taskId, activeNodeId, onJump, onSelectNode, revis
           map={map}
           point={selected}
           onJump={onJump}
-          onRelations={() => setRelationsOf({ note: map.task_id, id: selected.id, term: selected.term })}
+          onRelations={() => setRelationsOf({ id: selected.id, term: selected.term })}
         />
       )}
-      {relationsOf?.note === map.task_id && (
+      {relationsOf && (
         <PointRelationsDialog point={relationsOf} onClose={() => setRelationsOf(null)} onChanged={refresh} />
       )}
     </div>
@@ -188,6 +215,7 @@ function PointDetail({
   onRelations: () => void
 }): JSX.Element {
   const { t } = useTranslation()
+  const earlier = point.learned_in
   return (
     <div
       className="flex max-h-[25%] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto border-t border-border px-3 py-1 text-xs"
@@ -201,19 +229,19 @@ function PointDetail({
       {point.status === 'unmet' && (
         <span className="text-muted-foreground">{t('Not met in the earlier notes of this course')}</span>
       )}
-      {point.learned_in && (
+      {earlier && (
         <button
           type="button"
           className={cn(controlButton, 'h-7 px-2 text-xs')}
           onClick={() =>
             onJump({
-              note: point.learned_in!.task_id,
-              sec: point.learned_in!.section_id ?? undefined,
+              note: earlier.task_id,
+              sec: earlier.section_id ?? undefined,
               node: point.id,
             })
           }
         >
-          {t('Met before in {{title}}', { title: point.learned_in.title })}
+          {t('Met before in {{title}}', { title: earlier.title })}
         </button>
       )}
       {point.occurrences.map((occurrence) => (
@@ -237,5 +265,3 @@ function PointDetail({
     </div>
   )
 }
-
-export { sectionNodeId }

@@ -39,6 +39,7 @@ from app.learning.knowledge_operations import (
     ExplanationResponse,
     MatchRequest,
     MatchResponse,
+    NoteSuggestionScanRequest,
     PointDetailResponse,
     PointEditResponse,
     PointListResponse,
@@ -83,10 +84,6 @@ from app.notes.course_store import get_course_store
 router = APIRouter()
 
 # --- Request / response models ---
-
-
-class NoteSuggestionScanRequest(BaseModel):
-    changed: bool
 
 
 class MasteryRequest(BaseModel):
@@ -524,7 +521,7 @@ def suggest_from_note(
     """Queue extraction of knowledge points from a note; opening an old note stays idle."""
     return execute_operation(
         "knowledge.suggest_from_note",
-        {"task_id": task_id, "changed": body.changed},
+        {"task_id": task_id, **body.model_dump()},
         OperationCaller.session(current_user),
     )
 

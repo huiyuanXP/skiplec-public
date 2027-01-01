@@ -47,6 +47,7 @@ import vibeRun from './workbench-vibe-run.mjs'
 import noteDownload from './workbench-note-download.mjs'
 import vibePending from './workbench-vibe-pending.mjs'
 import vibeReturn from './workbench-vibe-return.mjs'
+import vibeResume from './workbench-vibe-resume.mjs'
 import courseNotes from './workbench-course-notes.mjs'
 import imagePreview from './workbench-image-preview.mjs'
 import copyImages from './workbench-copy-images.mjs'
@@ -90,6 +91,7 @@ const scenarios = {
   'vibe-run': vibeRun,
   'vibe-pending': vibePending,
   'vibe-return': vibeReturn,
+  'vibe-resume': vibeResume,
   'course-notes': courseNotes,
   'image-preview': imagePreview,
   'note-download': noteDownload,

@@ -7,7 +7,6 @@ import pytest
 from PIL import Image
 
 from app.core.config import settings
-from app.gateway.billing import CallAttribution
 from app.kernel.artifacts import get_artifact_store, read_json_artifact, workspace_for_task_folder
 from app.media_processing.image_comparator import DedupResult
 
@@ -142,95 +141,121 @@ class TestDedupSlides:
         mock_ufh.upload_file.assert_called_once_with("/data/slides_img/page_001.png")
 
 
-class TestGeneratePictureDescriptions:
-    """generate_picture_descriptions_for_folder should use has_any_files instead of os.path.isdir."""
+class TestPictureDescriptions:
+    """The image description recipes resolve the account and endpoint from their run options."""
 
-    def test_resolves_dynamic_provider_from_task_owner(self, mock_ufh):
-        """A stored provider id should resolve to its driver and credentials in the worker."""
-        task_mgr = MagicMock()
-        task_mgr.get_task.return_value = SimpleNamespace(clerk_user_id="clerk_local")
+    def test_recording_descriptions_resolve_the_endpoint_from_the_account_and_provider(self, data_tmp_path):
+        from dataclasses import replace
+
+        from app.document_parsing.helpers import frame_splitter
+        from app.document_parsing.image_descriptions import Selection, image_options
+        from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
+        from app.document_parsing.task_specs import ScreenshotSpec
+        from app.gateway.capabilities import Capability
+        from app.llm import gpt_handler as gpt_module
+
+        task = data_tmp_path / "task"
+        frames = task / "frames"
+        frames.mkdir(parents=True)
+        _write_noise_jpeg(frames / "frame_00_00.jpg", 1)
         provider_config = SimpleNamespace(
             endpoint_id="builtin",
             driver="openai_chat",
             api_key="configured-key",
             base_url="http://host.docker.internal:8317/v1",
         )
-
-        with (
-            patch(
-                "app.llm.gpt_handler.gpt_handler.get_endpoint_config",
-                return_value=provider_config,
-            ) as get_endpoint_config,
-            patch("app.note_generation.picture_agent.PictureProcessingAgent") as agent_cls,
-        ):
-            agent_cls.return_value.process_folder.return_value = ({}, 17, [])
-
-            from app.document_parsing.sidenote_handler import (
-                generate_picture_descriptions_for_folder,
-            )
-
-            result = generate_picture_descriptions_for_folder(
-                image_folder="/data/slides",
-                splitter=lambda filename: (1, filename),
+        service = MagicMock(provider_id="builtin")
+        service.generate_response.return_value = {
+            "choices": [{"message": {"content": "Description"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 7},
+        }
+        options = replace(
+            image_options(
+                clerk_user_id="clerk_local",
+                task_id="task-1",
                 model="gemini-3.1-flash-lite",
                 provider="apiproxy",
-                task_id="task-1",
-                clerk_user_id="clerk_local",
-                task_mgr=task_mgr,
-            )
-
-        assert result == ("/data/slides", 17, [], None)
-        get_endpoint_config.assert_called_once_with("clerk_local", "apiproxy", "gemini-3.1-flash-lite")
-        agent_cls.assert_called_once_with(
-            model_name="gemini-3.1-flash-lite",
-            clerk_user_id="clerk_local",
-            provider="builtin",
-            task_id="task-1",
-            task_manager=task_mgr,
-            attribution=CallAttribution("recording_parse", task_id="task-1"),
+            ),
+            retry_wait=0,
         )
 
-    def test_uses_has_any_files_for_validation(self, mock_ufh):
-        """When no files exist, should raise ValueError."""
-        mock_ufh.has_any_files.return_value = False
+        with (
+            patch.object(gpt_module, "get_endpoint_config", return_value=provider_config) as get_endpoint_config,
+            patch.object(gpt_module, "get_chat_service", return_value=service) as get_chat_service,
+        ):
+            result = run_screenshots(
+                RecordingInputs(str(task / "lecture.mp4"), ScreenshotSpec()),
+                options,
+                given={"select": Selection(str(frames), frame_splitter, ["frame_00_00.jpg"])},
+            )
 
-        from app.document_parsing.sidenote_handler import (
-            generate_picture_descriptions_for_folder,
+        assert result.total_tokens == 17
+        get_endpoint_config.assert_called_once_with("clerk_local", "apiproxy", "gemini-3.1-flash-lite")
+        get_chat_service.assert_called_once()
+        args = get_chat_service.call_args
+        assert args.args == ("clerk_local", "builtin", "gemini-3.1-flash-lite", Capability.VISION)
+        attribution = args.kwargs["attribution"]
+        assert (attribution.purpose, attribution.task_id) == ("recording_parse", "task-1")
+
+    def test_describing_a_folder_without_slides_raises_value_error(self, tmp_path):
+        from dataclasses import replace
+
+        from app.document_parsing.image_descriptions import image_options
+        from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+        from app.document_parsing.task_specs import SlidesSpec
+
+        task = tmp_path / "task"
+        (task / "slides_img").mkdir(parents=True)
+        options = replace(
+            image_options(clerk_user_id="owner", task_id="t1", model="gpt-4o", provider="openai"),
+            retry_wait=0,
         )
 
         with pytest.raises(ValueError, match="No files found"):
-            generate_picture_descriptions_for_folder(
-                image_folder="/data/empty",
-                splitter=lambda x: None,
-                model="gpt-4o",
-                provider="openai",
-                task_id="t1",
-                clerk_user_id="owner",
-            )
-
-        mock_ufh.has_any_files.assert_called_once_with("/data/empty", strict=True)
+            run_slides(SlidesInputs(str(task), [], [], SlidesSpec()), options)
 
 
-def test_explicit_clerk_user_id_is_used_without_reading_the_task_row(mock_ufh):
-    from app.document_parsing.sidenote_handler import generate_picture_descriptions_for_folder
+def test_slide_descriptions_use_the_explicit_account_without_reading_the_task_row(data_tmp_path):
+    from dataclasses import replace
 
-    manager = MagicMock()
-    manager.get_task.side_effect = AssertionError("the task row is not read")
+    from app.document_parsing.helpers import slide_splitter
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+    from app.document_parsing.task_service import task_manager
+    from app.document_parsing.task_specs import SlidesSpec
+    from app.llm import gpt_handler as gpt_module
+
+    task = data_tmp_path / "task"
+    slides = task / "slides_img"
+    slides.mkdir(parents=True)
+    (slides / "page_001.png").write_bytes(b"image")
+    service = MagicMock(provider_id="openrouter")
+    service.generate_response.return_value = {
+        "choices": [{"message": {"content": "Description"}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+    }
+    options = replace(
+        image_options(clerk_user_id="clerk_owner", task_id="missing", model="m", provider="openrouter"),
+        retry_wait=0,
+    )
     with (
-        patch(
-            "app.llm.gpt_handler.gpt_handler.get_endpoint_config",
-            return_value=SimpleNamespace(endpoint_id="openrouter"),
+        patch.object(
+            task_manager, "get_task", side_effect=AssertionError("the task row is not read")
+        ) as get_task,
+        patch.object(
+            gpt_module, "get_endpoint_config", return_value=SimpleNamespace(endpoint_id="openrouter")
         ) as get_endpoint_config,
-        patch("app.note_generation.picture_agent.PictureProcessingAgent") as agent,
+        patch.object(gpt_module, "get_chat_service", return_value=service) as get_chat_service,
     ):
-        agent.return_value.process_folder.return_value = ({}, 0, [])
-        generate_picture_descriptions_for_folder(
-            "/data/frames", lambda f: (1, f), "m", "openrouter", "missing", "clerk_owner",
-            task_mgr=manager,
+        run_slides(
+            SlidesInputs(str(task), [], [], SlidesSpec()),
+            options,
+            given={"select": Selection(str(slides), slide_splitter, ["page_001.png"])},
         )
+        get_task.assert_not_called()
+
     get_endpoint_config.assert_called_once_with("clerk_owner", "openrouter", "m")
-    assert agent.call_args.kwargs["clerk_user_id"] == "clerk_owner"
-    manager.get_task.assert_not_called()
+    assert get_chat_service.call_args.args[:2] == ("clerk_owner", "openrouter")
 
 
 def _write_noise_jpeg(path, seed):
@@ -317,16 +342,16 @@ def test_frame_dedup_continues_when_artifact_registration_fails(tmp_path, monkey
 
 
 def test_page_analysis_llm_stage_does_not_block_rewind(data_tmp_path, monkeypatch):
-    import os
     import threading
+    from dataclasses import replace
     from pathlib import Path
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
 
-    from app.document_parsing import sidenote_handler
+    from app.document_parsing.image_descriptions import Selection, image_options
+    from app.document_parsing.slides_recipe import SlidesInputs, run_slides
+    from app.document_parsing.task_specs import SlidesSpec
     from app.kernel.artifacts import workspace_for_task_folder
     from app.kernel.checkpoints import rewind_checkpoint
-    from app.note_generation import picture_agent
+    from app.llm import gpt_handler as gpt_module
 
     store = get_artifact_store()
     folder = data_tmp_path / "task-1"
@@ -349,36 +374,39 @@ def test_page_analysis_llm_stage_does_not_block_rewind(data_tmp_path, monkeypatc
     release_llm = threading.Event()
     errors: list[BaseException] = []
 
-    def blocking_process_image(self, state):
+    def blocking_generate_response(*_args, **_kwargs):
         llm_entered.set()
         release_llm.wait(timeout=10)
-        page_key = os.path.splitext(os.path.basename(state["current_image_path"]))[0]
-        return state["current_image_index"], page_key, {"detailed_markdown": "new"}, 3
+        return {
+            "choices": [{"message": {"content": "new"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        }
 
-    monkeypatch.setattr(
-        picture_agent,
-        "get_chat_service",
-        lambda *_a, **_k: SimpleNamespace(provider_id="builtin"),
+    service = SimpleNamespace(provider_id="builtin", generate_response=MagicMock(side_effect=blocking_generate_response))
+    monkeypatch.setattr(gpt_module, "get_endpoint_config", lambda *_a, **_k: SimpleNamespace(endpoint_id="builtin"))
+    monkeypatch.setattr(gpt_module, "get_chat_service", lambda *_a, **_k: service)
+    options = replace(
+        image_options(
+            clerk_user_id="clerk_alice",
+            task_id="task-1",
+            model="model",
+            provider="builtin",
+        ),
+        retry_wait=0,
     )
-    monkeypatch.setattr(picture_agent.PictureProcessingAgent, "_process_image_task", blocking_process_image)
-    monkeypatch.setattr(
-        sidenote_handler.gpt_handler,
-        "get_endpoint_config",
-        lambda *_a, **_k: SimpleNamespace(driver="openai_chat", api_key="key", base_url="http://llm", endpoint_id="builtin"),
-    )
-    task_manager = MagicMock()
-    task_manager.get_task.return_value = SimpleNamespace(clerk_user_id="clerk_alice")
 
     def run_writer():
         try:
-            sidenote_handler.generate_picture_descriptions_for_folder(
-                str(image_folder),
-                lambda name: (1, name) if name.endswith(".jpg") else None,
-                "model",
-                "builtin",
-                "task-1",
-                "clerk_alice",
-                task_mgr=task_manager,
+            run_slides(
+                SlidesInputs(str(folder), [], [], SlidesSpec()),
+                options,
+                given={
+                    "select": Selection(
+                        str(image_folder),
+                        lambda name: (1, name) if name.endswith(".jpg") else None,
+                        ["page_001.jpg"],
+                    )
+                },
             )
         except BaseException as exc:
             errors.append(exc)

@@ -13,6 +13,7 @@ from app.chat.citations import apply_citation_markers
 from app.chat.service import NewMessage, conversation_service
 from app.chat.turns import ChatTurnKind
 from app.gateway import agent_server
+from app.gateway.billing import CallAttribution
 from app.gateway.errors import UpstreamError
 
 
@@ -599,6 +600,45 @@ def test_empty_thinking_keeps_default_effort_and_output_limit(chat_accounts, cha
     turn.request["thinking"] = ""
     plan = ChatTurnKind().prepare(turn)
     assert (plan.effort, plan.max_tokens) == (None, 16384)
+
+
+def test_plain_chat_ignores_low_effort_vendor_hosts(chat_accounts, chat_provider, queued, monkeypatch):
+    from app.core.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "LOW_EFFORT_HOSTS", "campus.example.test")
+    owner, _ = chat_accounts
+    body = _body(model="glm-5.3-flash")
+    assert owner.client.post(f"/api/conversations/{uuid4()}/turns", json=body).status_code == 201
+    turn = queued.call_args.args[0]
+    plan = ChatTurnKind().prepare(turn)
+    assert (plan.effort, plan.max_tokens) == (None, 16384)
+
+
+def test_turn_attribution_is_fixed_by_the_server(chat_accounts, chat_provider, queued):
+    owner, _ = chat_accounts
+    body = _body(purpose="gateway_compat_reserve", plugin="cheatsheet")
+    assert owner.client.post(f"/api/conversations/{uuid4()}/turns", json=body).status_code == 201
+    turn = queued.call_args.args[0]
+    assert "purpose" not in turn.request and "plugin" not in turn.request
+    assert ChatTurnKind().prepare(turn).attribution == CallAttribution("chat")
+
+
+def test_unauthenticated_turn_submission_is_rejected(client, monkeypatch, queued):
+    from app.core.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "APP_MODE", "clerk")
+    chat_response = client.post(f"/api/conversations/{uuid4()}/turns", json=_body())
+    study_response = client.post(
+        "/api/vibe-study/notes/note-1/turns",
+        json={
+            "turn_id": "turn-12345678",
+            "scope": {"kind": "html_note", "task_id": "note-1", "file_name": "note.md"},
+            "model": "gpt-4o-mini",
+            "input": {"kind": "explain"},
+        },
+    )
+    assert (chat_response.status_code, study_response.status_code) == (401, 401)
+    queued.assert_not_called()
 
 
 def test_start_turn_saves_the_model_source_and_thinking(chat_accounts, queued):

@@ -6,11 +6,11 @@ import { controlButton, controlIconButton } from '../../components/ui/controls'
 import { Tooltip } from '../../components/ui/Tooltip'
 import { KnowledgePointFormDialog } from '../../components/KnowledgePointFormDialog'
 import { ModelSetupLink } from '../../components/ModelSetupLink'
+import { useNoteSuggestions } from '../../hooks/useNoteSuggestions'
 import { explainError } from '../../lib/providerErrors'
 import { cn } from '../../lib/utils'
 import { KnowledgeTermPopover } from './KnowledgeTermPopover'
 import { useKnowledgeHighlights } from './useKnowledgeHighlights'
-import { useNoteSuggestions } from './useNoteSuggestions'
 import type { SlotRender } from '../../platform/slots'
 
 interface KnowledgeLayerProps {

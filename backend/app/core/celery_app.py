@@ -1,5 +1,7 @@
 import logging
 import os
+import threading
+from time import monotonic
 
 import sentry_sdk
 from celery import Celery, signals
@@ -13,6 +15,34 @@ from app.shared.logger import get_logger
 from app.shared.sentry_filtering import sentry_before_send
 
 _startup_logger = get_logger(__name__)
+
+
+@signals.worker_init.connect
+def start_plugins(**kwargs):
+    from app import operation_catalog  # noqa: F401
+    from app.core.db import engine
+    from app.plugin_host import host
+
+    # Prefork children inherit the registry. The API owns the monitor.
+    existing = set(threading.enumerate())
+    try:
+        host.start(monitor=False)
+    finally:
+        engine.dispose()
+    # AnyIO retires idle workers 10 seconds after reading a synchronous MCP resource.
+    # Bound the total wait so a stuck plugin cannot block worker startup.
+    deadline = monotonic() + 11
+    for thread in set(threading.enumerate()) - existing:
+        thread.join(timeout=max(0, deadline - monotonic()))
+        if thread.is_alive():
+            _startup_logger.warning("Plugin activation thread still running before prefork: %s", thread.name)
+
+
+@signals.worker_process_init.connect
+def reset_worker_pool(**kwargs):
+    from app.core.db import engine
+
+    engine.dispose(close=False)
 
 
 @signals.celeryd_init.connect

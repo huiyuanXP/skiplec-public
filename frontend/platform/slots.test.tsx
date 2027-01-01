@@ -2,7 +2,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as Renderer from '@deepseek-ai/dsh-client-ui-renderer'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { act, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderSlotTree, createSyncSlotsContext, type SlotPropsBundle } from '../test/slotHarness'
 import { SLOT_DECLARATIONS } from './slots'
 import { coreCatalogPlugin, coreFeaturePlugins, rootHooksPlugin } from './corePlugins'
@@ -10,7 +10,9 @@ import { installAbsentSessionScope, provideModuleService } from './modules'
 import { registerPaperPanel, registerWorkbenchPanel, type PanelContribution, type PanelSlot } from './workbenchPanels'
 import { vibeStudyPlugin } from '../components/VibeStudy/plugin'
 import type { VibeRuntime } from '../components/VibeStudy/vibeRuntime'
-import { setAccountSession } from '../lib/accountSession'
+import { createVibeTestServer, type VibeTestServer } from '../components/VibeStudy/vibeTestServer'
+import { setAuthToken } from '../services/api/client'
+import { announceSignOut, setAccountSession } from '../lib/accountSession'
 import { publishNotesDeleted } from '../lib/noteDeletions'
 import { defaultLayout, normalizeLayout } from '../components/Workbench/workbenchLayout'
 import { TEST_PANEL_METAS } from '../test/workbenchFixture'
@@ -28,13 +30,6 @@ vi.mock('../components/Sidebar', () => ({
   Sidebar: () => <div data-testid="core-notes-panel">Notes panel</div>,
 }))
 
-const vibeSignals = vi.hoisted(() => [] as AbortSignal[])
-vi.mock('../agents/vibeStudy/runVibeAgent', () => ({
-  explainNote: (_context: unknown, _handlers: unknown, signal: AbortSignal) => {
-    vibeSignals.push(signal)
-    return new Promise(() => undefined)
-  },
-}))
 
 /** A client with the core plugins loaded, ready for an optional one. */
 async function coreContext() {
@@ -65,6 +60,32 @@ function panelContribution<K extends PanelSlot = 'workbench.panel'>(
     order,
     component,
   }
+}
+
+let server: VibeTestServer
+
+beforeEach(() => {
+  server = createVibeTestServer()
+  vi.stubGlobal('fetch', server.fetch)
+})
+
+afterEach(() => {
+  server.reset()
+  vi.unstubAllGlobals()
+  setAccountSession(null)
+  setAuthToken(null)
+})
+
+const runningTurns = () => [...server.turns.values()].filter((turn) => turn.status === 'running')
+
+function promptExplain(runtime: VibeRuntime, taskId: string) {
+  return runtime.agents.prompt(`explain:${taskId}`, {
+    id: 'explain',
+    lock: 'explain',
+    kind: 'explain',
+    context: { model: 'm', scope: { task_id: taskId } } as never,
+    input: {},
+  })
 }
 
 describe('Cordis slot registry integration', () => {
@@ -217,66 +238,91 @@ describe('Cordis slot registry integration', () => {
 
   it('ends Vibe Study runs when the account changes or the plugin is disposed', async () => {
     setAccountSession('ada')
+    setAuthToken('token-ada')
     const ctx = await coreContext()
     const fiber = ctx.plugin(vibeStudyPlugin)
     await fiber.await()
     const entry = ctx.slots.entriesOfSlot('workbench.panel').find((item) => item.options.id === 'vibe')
+    if (!entry) throw new Error('The Vibe Study panel is not registered.')
     const { vibeRuntime, hooks } = (
-      entry!.inject as () => { vibeRuntime: VibeRuntime; hooks: { vibe: { getSnapshot: () => { epoch: number } } } }
+      entry.inject as () => { vibeRuntime: VibeRuntime; hooks: { vibe: { getSnapshot: () => { epoch: number } } } }
     )()
-    const explain = () =>
-      vibeRuntime.agents.prompt('explain:task-1', {
-        id: 'explain',
-        lock: 'explain',
-        kind: 'explain',
-        context: { model: 'm', scope: { task_id: 'task-1' } } as never,
-        input: {},
-        commit: () => undefined,
-      })
 
-    explain()
-    await waitFor(() => expect(vibeSignals).toHaveLength(1))
-    expect(vibeSignals[0].aborted).toBe(false)
+    promptExplain(vibeRuntime, 'task-1')
+    await waitFor(() => expect(runningTurns()).toHaveLength(1))
     setAccountSession(null)
-    expect(vibeSignals[0].aborted).toBe(true)
+    expect(vibeRuntime.agents.open('explain:task-1').getSnapshot()).toEqual([])
     // A new epoch makes a mounted panel start over.
     expect(hooks.vibe.getSnapshot().epoch).toBe(1)
+    expect(runningTurns()).toHaveLength(1)
+    expect(server.calls('DELETE', /\/vibe-study\/turns/)).toHaveLength(0)
 
     setAccountSession('grace')
-    explain()
-    await waitFor(() => expect(vibeSignals).toHaveLength(2))
-    expect(vibeSignals[1].aborted).toBe(false)
+    promptExplain(vibeRuntime, 'task-2')
+    await waitFor(() => expect(runningTurns()).toHaveLength(2))
     await fiber.dispose()
-    expect(vibeSignals[1].aborted).toBe(true)
-    expect(explain()).toBeNull()
+    await waitFor(() => expect(server.calls('DELETE', /\/vibe-study\/turns$/)).toHaveLength(1))
+    expect(runningTurns()).toEqual([])
+    expect(promptExplain(vibeRuntime, 'task-3')).toBeNull()
+  })
+
+  it('stops server turns with the departing token on sign-out', async () => {
+    setAccountSession('ada')
+    setAuthToken('token-ada')
+    const ctx = await coreContext()
+    const fiber = ctx.plugin(vibeStudyPlugin)
+    await fiber.await()
+
+    announceSignOut()
+    setAuthToken(null)
+    await waitFor(() => expect(server.calls('DELETE', /\/vibe-study\/turns$/)).toHaveLength(1))
+    expect(server.calls('DELETE', /\/vibe-study\/turns$/)[0].authorization).toBe('Bearer token-ada')
+    await fiber.dispose()
+  })
+
+  it('stops server turns when a disabled plugin starts after the account is known', async () => {
+    setAccountSession('ada')
+    setAuthToken('token-ada')
+
+    vibeStudyPlugin.disabled()
+
+    await waitFor(() => expect(server.calls('DELETE', /\/vibe-study\/turns$/)).toHaveLength(1))
+    expect(server.calls('DELETE', /\/vibe-study\/turns$/)[0].authorization).toBe('Bearer token-ada')
+  })
+
+  it('stops server turns when a disabled plugin learns the account later', async () => {
     setAccountSession(null)
+    setAuthToken('token-later')
+
+    vibeStudyPlugin.disabled()
+    expect(server.calls('DELETE', /\/vibe-study\/turns$/)).toHaveLength(0)
+    setAccountSession('ada')
+
+    await waitFor(() => expect(server.calls('DELETE', /\/vibe-study\/turns$/)).toHaveLength(1))
+    expect(server.calls('DELETE', /\/vibe-study\/turns$/)[0].authorization).toBe('Bearer token-later')
   })
 
   it('ends the Vibe Study runs of deleted notes while the plugin is loaded', async () => {
-    vibeSignals.length = 0
     const ctx = await coreContext()
     const fiber = ctx.plugin(vibeStudyPlugin)
     await fiber.await()
     const entry = ctx.slots.entriesOfSlot('workbench.panel').find((item) => item.options.id === 'vibe')
-    const { vibeRuntime } = (entry!.inject as () => { vibeRuntime: VibeRuntime })()
-    // One at a time: Vitest gives the real module to an import made while the mocked one is still loading.
+    if (!entry) throw new Error('The Vibe Study panel is not registered.')
+    const { vibeRuntime } = (entry.inject as () => { vibeRuntime: VibeRuntime })()
     for (const [index, taskId] of ['task-1', 'task-2', 'task-3'].entries()) {
-      vibeRuntime.agents.prompt('explain:' + taskId, {
-        id: 'explain',
-        lock: 'explain',
-        kind: 'explain',
-        context: { model: 'm', scope: { task_id: taskId } } as never,
-        input: {},
-        commit: () => undefined,
-      })
-      await waitFor(() => expect(vibeSignals).toHaveLength(index + 1))
+      promptExplain(vibeRuntime, taskId)
+      await waitFor(() => expect(runningTurns()).toHaveLength(index + 1))
     }
 
     publishNotesDeleted(['task-1', 'task-2'])
-    expect(vibeSignals.map((signal) => signal.aborted)).toEqual([true, true, false])
+    expect(vibeRuntime.agents.open('explain:task-1').getSnapshot()).toEqual([])
+    expect(vibeRuntime.agents.open('explain:task-2').getSnapshot()).toEqual([])
+    expect(vibeRuntime.agents.open('explain:task-3').getSnapshot()).toHaveLength(1)
+    expect(server.calls('DELETE', /\/vibe-study\/turns/)).toHaveLength(0)
 
     const forgetNote = vi.spyOn(vibeRuntime, 'forgetNote')
     await fiber.dispose()
+    await waitFor(() => expect(server.calls('DELETE', /\/vibe-study\/turns$/)).toHaveLength(1))
     publishNotesDeleted(['task-3'])
     expect(forgetNote).not.toHaveBeenCalled()
   })

@@ -25,6 +25,7 @@
 | --- | --- |
 | 后端总入口（应用装配、Alembic、脚本、测试） | [backend](../backend/README.zh-CN.md) |
 | 平台内核（Operation 注册表、写入提案、ArtifactStore 产物索引、[验收与提交](../backend/app/kernel/README.zh-CN.md#验收与提交)、OpRecord 检查点与回溯、统一保留策略与配额、废纸篓 kind 注册表） | [kernel](../backend/app/kernel/README.zh-CN.md) |
+| 第一方插件服务端的激活、令牌、任务、Agent 回合与事件投递 | [plugin_host](../backend/app/plugin_host/README.zh-CN.md) |
 | Skiplec MCP server（Claude Code 与 Codex 接入、工具、产物资源与重发去重） | [mcp_server](../backend/app/mcp_server/README.zh-CN.md) |
 | 账户/身份与 MCP 令牌 | [auth](../backend/app/auth/README.zh-CN.md) |
 | 用量统计 | [billing](../backend/app/billing/README.zh-CN.md) |
@@ -36,7 +37,7 @@
 | 知识点/掌握度 | [learning](../backend/app/learning/README.zh-CN.md) |
 | 个性化速查表 | [cheatsheet](../backend/app/cheatsheet/README.zh-CN.md) |
 | 知识地图 | [knowledge_map](../backend/app/knowledge_map/README.zh-CN.md) |
-| Vibe Study 讲解与学习树存储 | [vibe_study](../backend/app/vibe_study/README.zh-CN.md) |
+| Vibe Study 回合、学习树与复述记录 | [vibe_study](../backend/app/vibe_study/README.zh-CN.md) |
 | Endpoint、Agent Provider 与 Profile | [llm](../backend/app/llm/README.zh-CN.md) |
 | 媒体处理 | [media_processing](../backend/app/media_processing/README.zh-CN.md) |
 | 笔记生成 | [note_generation](../backend/app/note_generation/README.zh-CN.md) |
@@ -54,12 +55,11 @@
 | Notes 工作台 | [HtmlNotes](../frontend/pages/HtmlNotes/README.zh-CN.md) |
 | 组件（Chat UI、Tiptap 编辑器） | [components](../frontend/components/README.zh-CN.md) |
 | 前端 API/client/cache | [services](../frontend/services/README.zh-CN.md) |
-| pi Agent 共享层（core、浏览器与 Node 运行时、工具注册） | [agents](../agents/README.zh-CN.md) |
-| Vibe Study 的浏览器 pi 运行时与文档工具 | [agents/chat](../frontend/agents/chat/README.zh-CN.md) |
-| Vibe Study 的浏览器端模型运行 | [agents/vibeStudy](../frontend/agents/vibeStudy/README.zh-CN.md) |
+| 服务端 pi Agent 与 Node 会话 CLI | [agents](../agents/README.zh-CN.md) |
+| Vibe Study 讲解与分支的提示词、解析器和概念图 | [agents/vibeStudy](../agents/vibeStudy/README.zh-CN.md) |
 | 宿主机 Agent daemon 与外部 Agent Provider 连接器 | [agent-connector](../agent-connector/README.zh-CN.md) |
-| 插件（带 `skiplec` 字段的 npm 包，前端 Cordis 插件、服务端 MCP server；已有 Vibe Study 与速查表的前端入口） | [plugins](../plugins/README.zh-CN.md) |
-| 插件 SDK（Operation 契约、TypeScript 与 Python 客户端的生成和调用、槽位类型与 React 渲染） | [sdk](../sdk/README.zh-CN.md) |
+| 开发第一方插件、运行最小 Python MCP server、按账户启停 | [plugins](../plugins/README.zh-CN.md) |
+| 插件 SDK（Operation 契约、TypeScript 与 Python 客户端的生成和调用、插件贡献声明、槽位类型与 React 渲染） | [sdk](../sdk/README.zh-CN.md) |
 | Docker/Compose/Nginx | [deploy](../deploy/README.zh-CN.md) |
 | CI、测试与命令行工具 | [scripts](../scripts/README.zh-CN.md) |
 | 浏览器 e2e | [e2e](../e2e/README.zh-CN.md) |

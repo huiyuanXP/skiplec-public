@@ -9,6 +9,10 @@ pydantic==2.12.4
 pydantic-settings==2.1.0
 python-dotenv==1.0.0
 
+# Plugin manifests and document schemas
+semantic-version==2.10.0
+jsonschema==4.26.0
+
 # Database (AWS RDS / Postgres)
 sqlmodel==0.0.24
 alembic==1.13.2
@@ -37,7 +41,6 @@ poml==0.0.8
 json-repair==0.63.5
 tenacity==9.2.1
 nodejs-wheel==24.19.0
-langgraph==1.0.2
 
 # Document / media processing
 pypdfium2==5.16.1

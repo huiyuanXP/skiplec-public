@@ -24,6 +24,7 @@ services:
         source: ../backend
         target: /app/backend
         read_only: true
+      - ../plugins:/app/plugins:ro
       - ../sdk:/app/sdk:ro
     environment:
       <<: [*object-storage-credentials, *test-bucket]

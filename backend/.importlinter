@@ -3,11 +3,12 @@ root_package = app
 include_external_packages = True
 
 [importlinter:contract:kernel-no-plugin-packages]
-name = Kernel does not import the first-party plugin packages
+name = Kernel does not import the plugin host or the first-party plugin packages
 type = forbidden
 source_modules =
     app.kernel
 forbidden_modules =
+    app.plugin_host
     app.vibe_study
     app.cheatsheet
 allow_indirect_imports = True
@@ -45,8 +46,6 @@ allowed_importers =
 # Removed by #184
 ignored_imports =
     app.notes.note_cleanup -> app.vibe_study.branches
-    app.notes.trash -> app.vibe_study.artifacts
-    app.notes.trash -> app.vibe_study.branches
-    app.notes.trash -> app.vibe_study.deleted_explanations
+    app.notes.trash -> app.vibe_study.trash
     app.main -> app.vibe_study.routes
 unmatched_ignored_imports_alerting = error

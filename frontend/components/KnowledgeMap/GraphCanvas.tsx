@@ -18,22 +18,14 @@ interface GraphCanvasProps {
 }
 
 const SURFACE: Record<NodeTone, string> = {
-  root: 'fill-foreground stroke-foreground',
-  section: 'fill-foreground/[0.06] stroke-foreground/25',
   new: 'fill-card stroke-foreground/35',
-  reviewed: 'fill-foreground/[0.12] stroke-foreground/35',
-  unmet: 'fill-card stroke-destructive/60 [stroke-dasharray:4_3]',
   note: 'fill-foreground/[0.06] stroke-foreground/25',
   course: 'fill-card stroke-foreground/35',
   user: 'fill-foreground stroke-foreground',
 }
 
 const TEXT: Record<NodeTone, string> = {
-  root: 'fill-background',
-  section: 'fill-foreground/80',
   new: 'fill-foreground',
-  reviewed: 'fill-foreground',
-  unmet: 'fill-foreground/80',
   note: 'fill-foreground/80',
   course: 'fill-foreground',
   user: 'fill-background',

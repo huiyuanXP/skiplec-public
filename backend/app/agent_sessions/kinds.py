@@ -6,6 +6,8 @@ from typing import Any, Literal, Protocol
 
 from app.agent_sessions.store import Turn
 from app.gateway.billing import CallAttribution
+from app.gateway.errors import AgentProviderError, InsufficientBalanceError, find_upstream_rejection
+from app.persistence.access_tokens import WriteTier
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +36,9 @@ class TurnPlan:
     tools: list[TurnTool] = field(default_factory=list)
     workspaces: frozenset[str] = frozenset()
     meta: dict[str, Any] = field(default_factory=dict)
+    scopes: frozenset[str] | None = None
+    write_tier: WriteTier = "read"
+    context: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +52,7 @@ class TurnOutcome:
     error_kind: str | None = None
     client_error: bool = False
     output_truncated: bool = False
+    save_error: str | None = None
 
 
 class TurnRejected(Exception):
@@ -57,12 +63,25 @@ class TurnRejected(Exception):
         self.client_error = client_error
 
 
+def provider_rejection(error: Exception) -> TurnRejected | None:
+    rejection = find_upstream_rejection(error)
+    if rejection is not None:
+        return TurnRejected(rejection.message)
+    if isinstance(error, InsufficientBalanceError):
+        return TurnRejected(error.message, error_kind="insufficient_tokens")
+    if isinstance(error, AgentProviderError):
+        return TurnRejected(error.message)
+    return None
+
+
 class TurnKind(Protocol):
     name: str
 
     def prepare(self, turn: Turn) -> TurnPlan: ...
     def failure(self, error: Exception) -> TurnRejected | None: ...
-    def finish(self, turn: Turn, plan: TurnPlan, outcome: TurnOutcome, live: Callable[[], bool]) -> TurnOutcome: ...
+    def finish(
+        self, turn: Turn, plan: TurnPlan, outcome: TurnOutcome, live: Callable[[], bool]
+    ) -> TurnOutcome | TurnPlan: ...
     def save(self, tx: Any, turn: Turn, outcome: TurnOutcome) -> None: ...
 
 
@@ -85,6 +104,8 @@ def replay(events: Iterable[dict[str, Any]]) -> TurnOutcome:
         match event["type"]:
             case "text":
                 text.append(event["delta"])
+            case "reset":
+                text.clear()
             case "step":
                 step = event["step"]
                 steps[step["id"]] = step

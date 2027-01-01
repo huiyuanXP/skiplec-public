@@ -1,6 +1,7 @@
 import type { ApiClient } from './client'
 import type {
   KnowledgeKind,
+  KnowledgeSuggestion,
   RelationBlockedReason,
   RelationEnd,
   RelationKind,
@@ -41,10 +42,17 @@ export interface MapPoint {
 export type NotePointStatus = 'new' | 'reviewed' | 'unmet'
 
 export interface NoteMapPoint extends MapPoint {
+  definition: string
+  definition_source: KnowledgeSuggestion['definition_source']
+  source_url: string | null
   in_note: boolean
   status: NotePointStatus
   occurrences: MapOccurrence[]
   learned_in: MapLearnedIn | null
+}
+
+export interface NoteMapSuggestion extends KnowledgeSuggestion {
+  occurrences: MapOccurrence[]
 }
 
 /** A relation between two points of a map; the direction follows `RelationKind`. */
@@ -69,6 +77,9 @@ export interface NoteMap {
   course_id: string | null
   sections: MapSection[]
   points: NoteMapPoint[]
+  /** Pending suggestions marked in the note, in order of first appearance. */
+  suggestions: NoteMapSuggestion[]
+  suggestions_enabled: boolean
   edges: MapEdge[]
   earlier_truncated: boolean
 }

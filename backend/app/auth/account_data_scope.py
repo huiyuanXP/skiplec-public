@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass
 
 # Bumped whenever the archive layout or manifest shape changes.
-ACCOUNT_EXPORT_MANIFEST_VERSION = 2
+ACCOUNT_EXPORT_MANIFEST_VERSION = 3
 
 # Object-storage prefixes map to logical export paths; legacy prefixes live per-owner without
 # the canonical `users/` root.
@@ -198,6 +198,27 @@ ACCOUNT_DATA_SCOPE: tuple[DataScopeSection, ...] = (
             "DELETE FROM plugin_document_links WHERE document_id IN "
             "(SELECT id FROM plugin_documents WHERE clerk_user_id = :subject)",
             "DELETE FROM plugin_documents WHERE clerk_user_id = :subject",
+        ),
+    ),
+    DataScopeSection(
+        key="plugin_settings",
+        label="插件设置",
+        description="用户保存的插件启用状态。",
+        export_format="json",
+        archive_paths=("data/plugin_settings.json",),
+        export_queries=(
+            ScopeQuery(
+                table="plugin_settings",
+                document="data/plugin_settings.json",
+                field="",
+                count_key="plugin_settings",
+                order_by="plugin_id",
+            ),
+        ),
+        lifecycle_tables=("plugin_events",),
+        deletion_statements=(
+            "DELETE FROM plugin_events WHERE clerk_user_id = :subject AND event <> 'account.purged'",
+            "DELETE FROM plugin_settings WHERE clerk_user_id = :subject",
         ),
     ),
     DataScopeSection(

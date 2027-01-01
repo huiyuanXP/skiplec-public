@@ -16,6 +16,7 @@ from app.document_parsing.celery_tasks import (
     celery_process_recording_task,
     celery_process_slides_task,
     celery_run_note_step_task,
+    celery_run_plugin_task,
     celery_run_source_step_task,
 )
 from app.document_parsing.helpers import (
@@ -84,7 +85,7 @@ def run_oneoff_task(task_id: str, kind: str, stop_after_cpu: bool = False) -> No
     Args:
         task_id: Task identifier.
         kind: "slides" | "recording" | "note" | "note_enrich" | "note_step" | "cheatsheet" | "relation_extraction"
-            | "term_extraction" | "account_export" | "paper_parse" | "source_step".
+            | "term_extraction" | "plugin" | "account_export" | "paper_parse" | "source_step".
         stop_after_cpu: If True, the underlying slides/recording processor will exit
             after the CPU phase (PDF -> PNG or frame extraction + MP3 conversion).
             Used by the two-stage Lambda pipeline where the CPU Lambda invokes this
@@ -97,6 +98,15 @@ def run_oneoff_task(task_id: str, kind: str, stop_after_cpu: bool = False) -> No
             logger.info("Paper parse task %s no longer exists; skipping", task_id)
             return
         raise RuntimeError(f"Task not found: {task_id}")
+    if kind == "plugin":
+        if task.type != TaskType.PLUGIN:
+            raise RuntimeError(f"Task {task_id} is not a plugin task")
+        from app.plugin_host import host
+
+        host.start(monitor=False)
+        celery_run_plugin_task.run(task_id)
+        return
+
     workflow = _task_workflow(task)
     inputs = _task_inputs(task)
     username = _require_username(task.clerk_user_id)

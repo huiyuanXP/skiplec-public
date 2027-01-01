@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from app.llm.purpose_registry import (
@@ -11,6 +17,19 @@ from app.llm.purpose_registry import (
     register_purpose,
     unregister_purpose,
 )
+
+_CATALOG_SCRIPT = """
+import dataclasses
+import json
+
+from app import operation_catalog  # noqa: F401
+from app.llm.purpose_registry import list_purposes
+
+before = [dataclasses.asdict(item) for item in list_purposes()]
+import app.main  # noqa: F401
+after = [dataclasses.asdict(item) for item in list_purposes()]
+print("CATALOG=" + json.dumps({"before": before, "after": after}))
+"""
 
 
 def test_kernel_purposes_are_registered_with_their_model_rule():
@@ -70,3 +89,29 @@ def test_invalid_purpose_ids_are_rejected(purpose_id):
     with pytest.raises(ValueError, match="Invalid purpose id"):
         register_purpose(PurposeDefinition(purpose_id))
     assert get_purpose(purpose_id) is None
+
+
+def test_worker_and_api_share_the_purpose_catalog():
+    backend = Path(__file__).resolve().parents[2]
+    environment = os.environ.copy()
+    existing = environment.get("PYTHONPATH")
+    environment["PYTHONPATH"] = f"{backend}{os.pathsep}{existing}" if existing else str(backend)
+    result = subprocess.run(
+        [sys.executable, "-u", "-c", _CATALOG_SCRIPT],
+        cwd=backend,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    line = next(line for line in result.stdout.splitlines() if line.startswith("CATALOG="))
+    data = json.loads(line.removeprefix("CATALOG="))
+    before = {item["purpose_id"]: item for item in data["before"]}
+    kernel_after = {item["purpose_id"]: item for item in data["after"] if not item["plugin"]}
+
+    assert {"cheatsheet", "vibe_study"} <= before.keys()
+    assert before["cheatsheet"]["platform_note_models"]
+    assert before["vibe_study"]["needs"] == "tools"
+    assert before == kernel_after

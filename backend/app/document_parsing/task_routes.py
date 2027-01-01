@@ -4,7 +4,6 @@ Task query and management endpoint handlers for document parsing.
 Handles task status queries, cancellation, and retry operations.
 """
 
-from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -352,7 +351,7 @@ def retry_task(
             and not _has_reusable_transcript(username, task_folder, task_id, recording_file_key)
         ):
             transcription = require_transcription(current_user.clerk_user_id)
-        recording_spec = replace(recording_spec, transcription=transcription)
+        recording_spec = recording_spec.model_copy(update={"transcription": transcription})
         retry_workflow["recording"] = recording_spec.to_dict()
 
     if not _claim_retry(task, model, preserved_result):

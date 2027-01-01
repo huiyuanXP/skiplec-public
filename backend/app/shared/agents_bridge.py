@@ -31,6 +31,7 @@ class AgentBridgeError(RuntimeError):
 
 
 RENDER_CHECK_CLI_PATH = AGENTS_CLI_PATH.parent / "renderCheckCli.ts"
+VIBE_STUDY_CLI_PATH = AGENTS_CLI_PATH.parents[2] / "vibeStudy" / "cli.ts"
 
 # Runtime-only variables a Node child needs; credentials and application settings stay in the parent process.
 _SAFE_CHILD_ENV_KEYS = frozenset(
@@ -197,6 +198,11 @@ def run_render_check(payload: dict[str, Any], *, timeout: float = 120, node_bin:
     `{"formulas": [{latex, display}]}` -> `{formulas: [{ok, error, mathml}]}`.
     """
     return _run_node_cli(RENDER_CHECK_CLI_PATH, payload, timeout=timeout, node_bin=node_bin)
+
+
+def run_vibe_study(payload: dict[str, Any], *, timeout: float = 120, node_bin: str | None = None) -> dict[str, Any]:
+    """Build a Vibe Study prompt or parse the model's reply."""
+    return _run_node_cli(VIBE_STUDY_CLI_PATH, payload, timeout=timeout, node_bin=node_bin)
 
 
 def _run_node_cli(

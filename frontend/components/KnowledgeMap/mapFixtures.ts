@@ -4,6 +4,7 @@ import type {
   MapEdge,
   NoteMap,
   NoteMapPoint,
+  NoteMapSuggestion,
   RelationSuggestion,
 } from '../../services/api/knowledgeMapApi'
 
@@ -17,10 +18,28 @@ export function notePoint(overrides: Partial<NoteMapPoint> & Pick<NoteMapPoint, 
     kind: 'concept',
     mastery: 0,
     needs_attention: true,
+    definition: '',
+    definition_source: 'note',
+    source_url: null,
     in_note: true,
     status: 'new',
     occurrences: [],
     learned_in: null,
+    ...overrides,
+  }
+}
+
+/** A pending suggestion on a note map. */
+export function noteSuggestion(
+  overrides: Partial<NoteMapSuggestion> & Pick<NoteMapSuggestion, 'id' | 'term'>,
+): NoteMapSuggestion {
+  return {
+    kind: 'concept',
+    definition: '',
+    aliases: [],
+    source_url: null,
+    definition_source: 'note',
+    occurrences: [],
     ...overrides,
   }
 }
@@ -59,11 +78,9 @@ export function noteMapFixture(): NoteMap {
       }),
       notePoint({ id: 'p-field', term: 'Field', in_note: false, status: 'unmet' }),
     ],
-    edges: [
-      requires('p-matrix', 'p-eigen'),
-      requires('p-vector', 'p-matrix'),
-      requires('p-field', 'p-eigen'),
-    ],
+    edges: [requires('p-matrix', 'p-eigen'), requires('p-vector', 'p-matrix'), requires('p-field', 'p-eigen')],
+    suggestions: [],
+    suggestions_enabled: true,
     earlier_truncated: false,
   }
 }
@@ -103,10 +120,7 @@ export function courseMapFixture(): CourseMap {
         occurrences: [{ task_id: 'task-2', section_id: 'eigenvalues', count: 2 }],
       },
     ],
-    edges: [
-      requires('p-vector', 'p-matrix'),
-      requires('p-matrix', 'p-eigen'),
-    ],
+    edges: [requires('p-vector', 'p-matrix'), requires('p-matrix', 'p-eigen')],
     notes_truncated: false,
   }
 }

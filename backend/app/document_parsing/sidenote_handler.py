@@ -1,31 +1,16 @@
-"""
-Picture description generation for image folders.
+"""Select distinct slides and frames and register frame and page analysis artifacts."""
 
-Runs LLM analysis via PictureProcessingAgent. Frame and slide dedup compute the
-selected image lists that callers pass to the description stage.
-"""
-
-import json
 import os
-from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from app.document_parsing.description_carryover import has_slide_description
-from app.document_parsing.task_service import task_manager
-from app.gateway.billing import CallAttribution
 from app.kernel.artifact_legacy import record_frame_files, record_frame_lists
 from app.kernel.artifacts import Artifact, best_effort_record
 from app.kernel.pending_outputs import Output, register_outputs
-from app.kernel.projection_locks import folder_projection_lock, paid_stage_lock
-from app.llm.gpt_handler import gpt_handler
 from app.media_processing.image_comparator import filter_similar_images, is_image_file
 from app.shared.logger import get_logger
-from app.shared.path_helper import StorageReadError, UniversalFileHandler
-from app.shared.task_folders import DRAFT_DIR, note_folder
-
-if TYPE_CHECKING:
-    from app.document_parsing.task_service import TaskManager
+from app.shared.path_helper import UniversalFileHandler
 
 logger = get_logger(__name__)
 
@@ -35,119 +20,6 @@ def _task_folder_for_image_folder(image_folder: str) -> str:
     if os.path.basename(normalized.rstrip(os.sep)) in {"frames", "slides_img"}:
         return os.path.dirname(normalized)
     return normalized
-
-
-def generate_picture_descriptions_for_folder(
-    image_folder: str,
-    splitter: Callable[[str], tuple[int, str] | None],
-    model: str,
-    provider: str,
-    task_id: str,
-    clerk_user_id: str,
-    task_mgr: "TaskManager | None" = None,
-    username: str | None = None,
-    progress_start: int = 30,
-    progress_end: int = 85,
-    should_cancel: Callable[[], bool] | None = None,
-    selected_files: list[str] | None = None,
-    page_key_transform: Callable[[str], str] | None = None,
-    describe_keys: set[str] | None = None,
-) -> tuple[str, int, list[dict[str, str]], Artifact | None]:
-    """Run LLM analysis on the folder's selected images.
-
-    Resolves the task owner's LLM config, creates a PictureProcessingAgent,
-    and processes the folder.
-
-    Args:
-        image_folder: Path to the image folder.
-        splitter: Filename splitter function for ordering images.
-        model: LLM model name.
-        provider: Endpoint id for picture descriptions.
-        task_id: Current task identifier.
-        clerk_user_id: Owner of the task, used to resolve the endpoint.
-        task_mgr: Optional TaskManager instance (defaults to the global singleton).
-        username: Optional storage username retained for caller compatibility.
-        progress_start: Progress bar start value (default 30%).
-        progress_end: Progress bar end value (default 85%).
-        should_cancel: Polled between images; when true, queued images are cancelled.
-        selected_files: Optional selected image basenames/stems; None describes every image.
-        page_key_transform: Optional mapping applied to page keys written to
-            all_pages.json and returned by the agent.
-        describe_keys: Page keys the model may be called for; other images contribute only
-            their checkpoint (image retry). None describes every image without one.
-
-    Returns:
-        Tuple of (output_directory_path, total_tokens_consumed, failed_images, page_analysis_artifact).
-        failed_images is a list of dicts with 'filename', 'error', 'page_key'.
-        page_analysis_artifact is the registered head, or None when registration was best-effort failed.
-    """
-    from app.note_generation.picture_agent import PictureProcessingAgent
-
-    effective_task_mgr = task_mgr or task_manager
-
-    if not UniversalFileHandler.has_any_files(image_folder, strict=True):
-        logger.error(f"No files found in directory (local or S3): {image_folder}")
-        raise ValueError(f"No files found in directory: {image_folder}")
-
-    provider_config = gpt_handler.get_endpoint_config(clerk_user_id, provider, model)
-
-    normalized = os.path.normpath(os.path.abspath(image_folder))
-    task_folder = _task_folder_for_image_folder(image_folder)
-    lock_folder = note_folder(task_folder)
-    checkpoint_dir = (
-        os.path.join(lock_folder, DRAFT_DIR, os.path.basename(normalized)) if lock_folder != task_folder else None
-    )
-    # The folder name identifies the source for both the artifact kind and the usage purpose.
-    is_slides = os.path.basename(normalized) == "slides_img"
-    kind = "slides.page_analysis" if is_slides else "recording.page_analysis"
-    agent = PictureProcessingAgent(
-        model_name=model,
-        clerk_user_id=clerk_user_id,
-        provider=provider_config.endpoint_id,
-        task_id=task_id,
-        task_manager=effective_task_mgr,
-        attribution=CallAttribution("slides_parse" if is_slides else "recording_parse", task_id=task_id),
-    )
-    if should_cancel is not None:
-        agent.should_cancel = should_cancel
-    page_analysis: Artifact | None = None
-
-    def register_page_analysis() -> None:
-        nonlocal page_analysis
-        page_analysis = _register_page_analysis(image_folder)
-
-    with paid_stage_lock(kind, lock_folder, should_stop=should_cancel):
-        _results, total_tokens, failed_images = agent.process_folder(
-            image_folder,
-            splitter=splitter,
-            selected_files=selected_files,
-            progress_start=progress_start,
-            progress_end=progress_end,
-            commit_lock=lambda: folder_projection_lock(kind, task_folder),
-            after_overall_saved=register_page_analysis,
-            page_key_transform=page_key_transform,
-            describe_keys=describe_keys,
-            checkpoint_dir=checkpoint_dir,
-        )
-
-    return image_folder, total_tokens, failed_images, page_analysis
-
-
-def _register_page_analysis(image_folder: str) -> Artifact | None:
-    json_path = os.path.join(image_folder, "all_pages.json")
-    content = UniversalFileHandler.read_stored(json_path)
-    if content is None:
-        raise StorageReadError("Could not read all_pages.json for page analysis registration")
-    try:
-        payload = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise ValueError("Could not parse all_pages.json for page analysis registration") from exc
-    if not isinstance(payload, dict):
-        raise ValueError("Expected a JSON object in all_pages.json")
-    task_folder = _task_folder_for_image_folder(image_folder)
-    if os.path.basename(os.path.normpath(image_folder)) == "slides_img":
-        return record_slide_page_analysis(task_folder, payload)
-    return record_recording_page_analysis(task_folder, payload)
 
 
 def _record_analysis(

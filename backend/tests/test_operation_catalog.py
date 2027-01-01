@@ -95,6 +95,13 @@ def test_operation_catalog():
         "plugin_document.put",
         "plugin_document.rewind",
         "plugin_document.delete",
+        "plugin.list",
+        "plugin.set_enabled",
+        "plugin.retry_events",
+        "model.invoke",
+        "agent.start",
+        "agent.get",
+        "agent.cancel",
     }
     for op in operations:
         json.dumps(op["input_schema"])

@@ -19,6 +19,7 @@ RDS Data API 适配器、领域存储和 SQL 迁移。`PERSISTENCE_BACKEND` 选�
 | `access_tokens.py` | SQLAlchemy 与 Data API 共用的 MCP 令牌仓储。`insert` 与 `get_by_hash` 使用 SHA-256 摘要，`list_personal` 和 `revoke` 仅处理本账户的个人令牌。Session 令牌的 `workspaces` 存为 JSON 数组，`end_session_token` 按 ID 删除，`purge_session_tokens` 删除到期行。`touch` 至多每分钟更新一次最近使用时间。存储失败抛 `AccessTokenStoreError` |
 | `artifacts.py` | `DataApiArtifactStore`：`artifacts`、`artifact_heads` 与 `op_records` 的 Data API 索引实现，与 [kernel](../kernel/README.zh-CN.md) 的 `SqlArtifactStore` 同一接口；按 workspace 用 `pg_advisory_xact_lock` 串行化版本分配、head 更新与同一事务的 OpRecord 写入，检查点读取与回溯、保留清理的批量查询/删除与血缘标记查询也在这里实现（`delete_artifacts` 先删对应 `artifact_heads` 行再删 `artifacts` 行）；JSON 字段用 `CAST(:x AS jsonb)`，TEXT 列参数用 `CAST(... AS TEXT)` |
 | `plugin_documents.py` | SQLAlchemy 与 Data API 共用[插件文档](../kernel/README.zh-CN.md#插件文档)索引和链接查询，在产物写入、废纸篓清理或知识点合并与撤销合并的事务内更新链接 |
+| `plugin_state.py` | 保存每个账户的插件开关，管理[事件投递](../plugin_host/README.zh-CN.md#事件投递)的认领、重试和过期清理 |
 | `agent_profiles.py` | Data API 的 Profile、Provider 设置与用途默认仓储：`agent_profiles` 的读写（`list_profiles`、`get_profile`、`insert_profile`、`update_profile`、`delete_profile`，删除在同一事务里先把引用它的 `purpose_defaults.profile_id` 置空再删除）、`agent_provider_settings` 的读取与 upsert（`list_provider_settings`、`save_provider_settings`；外部 Provider Profile 的 `provider_id` 为外部 Provider id、`endpoint_id` 为空）、`purpose_defaults` 的读取与 upsert/不覆盖写入（`list_purpose_defaults`、`save_purpose_default`、`seed_purpose_default`）；记录类型 `AgentProfileRecord`、`ProviderSettingsRecord`、`PurposeDefaultRecord`，Data API 失败抛 `AgentProfilesStoreError` |
 | `note_folders.py`、`note_shares.py` | 文件夹与分享状态 |
 | `courses.py` | `DataApiCourseStore`：课程 CRUD、排序、先修边整组替换（事务内锁定用户课程后调用传入的校验函数）、移动文件夹及其中的笔记到目标课程。单篇笔记归属由 [placement.py](../notes/placement.py) 写入。记录与异常类型为 `CourseRecord`、`CourseError` |
@@ -74,6 +75,10 @@ Profile、Agent Provider 设置与用途默认三张表：
 
 [0068_plugin_documents](sql/0068_plugin_documents.sql) 对应 [Alembic `d7f3b9e5a2c4`](../../alembic/versions/d7f3b9e5a2c4_plugin_documents.py)，接在 `c8e2f4a6b1d3` 上。两者创建 `plugin_documents`（唯一键 `clerk_user_id, kind, key`）与 `plugin_document_links`（主键 `document_id, target_type, target_id`），分别按删除时间与链接目标建索引。文档删除后链接随外键级联清除。`merged_from` 标记知识点合并新增链接的来源点，供撤销时识别。
 
+[0070_plugin_state](sql/0070_plugin_state.sql) 对应 [Alembic `49fc571c2dbe`](../../alembic/versions/49fc571c2dbe_plugin_state.py)，接在 `d7f3b9e5a2c4` 上。两者创建 `plugin_settings`（主键 `clerk_user_id, plugin_id`）和 `plugin_events`（按插件、用户和事件 ID 排序，另有待投递时间索引）。
+
+[0071_note_suggestion_choice](sql/0071_note_suggestion_choice.sql) 对应 [Alembic `e4b8c6a1d3f5`](../../alembic/versions/e4b8c6a1d3f5_note_suggestion_choice.py)，接在 `49fc571c2dbe` 上。两者为 `knowledge_note_scans` 增加 `enabled`（`BOOLEAN NOT NULL DEFAULT TRUE`）；已有行变为 true，没有行的笔记保持打开。该列记录一篇笔记是否自动标注知识点，见 [learning](../learning/README.zh-CN.md#建议知识点)。
+
 版本号 `0019` 与 `0034` 未使用：`apply_migrations` 按文件名排序执行，跳过的号码不影响执行顺序与 checksum 记录。
 
 ## 接入
@@ -90,6 +95,6 @@ Profile、Agent Provider 设置与用途默认三张表：
 pytest tests/persistence
 ```
 
-`tests/persistence/test_access_tokens.py` 和 `tests/persistence/test_access_tokens_migration.py` 覆盖令牌仓储与双后端迁移；`test_alembic_head.py` 对比两套迁移与 ORM 模型的表结构，新增建表或加列的迁移由它守住；`test_paid_replies_migration.py` 覆盖 0059，`test_unknown_usage_tokens_migration.py` 与 `test_agent_sources_migration.py` 分别覆盖 0060 和 0061 的升级与降级，`test_folder_kind_migration.py` 覆盖 0065，`test_plugin_documents_migration.py` 核对 0068 的两套表结构、链接约束、Alembic 降级与 SQL 重复执行。
+`tests/persistence/test_access_tokens.py` 和 `tests/persistence/test_access_tokens_migration.py` 覆盖令牌仓储与双后端迁移；`test_alembic_head.py` 对比两套迁移与 ORM 模型的表结构，新增建表或加列的迁移由它守住；`test_paid_replies_migration.py` 覆盖 0059，`test_unknown_usage_tokens_migration.py` 与 `test_agent_sources_migration.py` 分别覆盖 0060 和 0061 的升级与降级，`test_folder_kind_migration.py` 覆盖 0065，`test_plugin_documents_migration.py` 核对 0068 的两套表结构、链接约束、Alembic 降级与 SQL 重复执行。`test_note_suggestion_choice_migration.py` 核对升级 0071 后已有的 `knowledge_note_scans` 行变为 `enabled = true` 且内容保留。
 
 `tests/persistence/test_outage.py` 覆盖 `settle` 立即执行、永久错误向调用方抛出、数据库中断时排队并在恢复后按 FIFO 重试（永久错误记为日志后继续）、并发调用每项只执行一次，以及异常链中临时/永久数据库错误的识别与异常链环终止：`TaskStoreUnavailableError` 识别为中断而带永久 cause 时为非中断，非 unavailable 的 `DataApiError` 识别为非中断。

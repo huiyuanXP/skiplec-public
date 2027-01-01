@@ -155,11 +155,16 @@ async function relationsApi(page, api, note) {
           })),
           points: Object.keys(TERMS).map((id) => ({
             ...point(id),
+            definition: `${TERMS[id]} in linear algebra.`,
+            definition_source: 'user',
+            source_url: null,
             in_note: true,
             status: id === 'p-vector' ? 'reviewed' : 'new',
             occurrences: [occurrence(id)],
             learned_in: null,
           })),
+          suggestions: [],
+          suggestions_enabled: true,
           edges: edges(),
           earlier_truncated: false,
         },
@@ -318,6 +323,25 @@ async function relationsApi(page, api, note) {
 }
 
 const line = (page, kind, from, to) => page.locator(`path[data-edge="${kind}"][data-from="${from}"][data-to="${to}"]`)
+const mapPoints = ['Vector', 'Tensor', 'Matrix', 'Determinant', 'Eigenvalue']
+
+/** Show every point node: a short panel folds sections, while a taller one already shows them. */
+async function expandMap(page) {
+  await page.waitForFunction((labels) => {
+    if (document.querySelector('button[aria-label="Expand all"]')) return true
+    const shown = Array.from(document.querySelectorAll('svg[role="tree"] [role="treeitem"]'))
+      .map((node) => node.getAttribute('aria-label'))
+    return labels.every((label) => shown.includes(label))
+  }, mapPoints)
+  const expand = page.getByRole('button', { name: 'Expand all' })
+  if (await expand.count()) await expand.click()
+}
+
+/** Move off the map so an open node card does not cover the next control. */
+async function clearMapCard(page) {
+  await page.mouse.move(1, 1)
+  await page.waitForFunction(() => document.querySelector('[role="dialog"]') === null)
+}
 
 async function toggleTheme(page, dark) {
   await page.getByRole('button', { name: dark ? 'Light' : 'Dark', exact: true }).click()
@@ -338,8 +362,10 @@ export default async function relations({ page, open, reload, api, note, checkpo
     'An Eigenvalue belongs to a Matrix.',
   ].join('\n\n')
 
-  // Note map: search, review, and see the accepted lines.
+  // Note map: search, review, and see the accepted lines. A short panel folds sections to stay
+  // readable, so expand them before checking lines between their points.
   await open(page, 'map')
+  await expandMap(page)
   const trigger = page.getByRole('button', { name: /^Find relations/ })
   await line(page, 'prerequisite', 'p-vector', 'p-matrix').waitFor({ state: 'attached' })
   await trigger.click()
@@ -357,6 +383,7 @@ export default async function relations({ page, open, reload, api, note, checkpo
 
   // A reload while the task runs picks it up again.
   await reload(page)
+  await expandMap(page)
   await trigger.click()
   await dialog.getByRole('progressbar', { name: 'Looking for relations' }).waitFor()
   assert.equal(state.tasks.length, 2)
@@ -369,6 +396,7 @@ export default async function relations({ page, open, reload, api, note, checkpo
 
   // A list that cannot be read again stays on screen, marked as possibly outdated, and takes no decision.
   await page.keyboard.press('Escape')
+  await clearMapCard(page)
   state.suggestionsDown = true
   await trigger.click()
   const listOutdated = dialog.getByText('The list could not be updated. It may be out of date.')
@@ -400,6 +428,7 @@ export default async function relations({ page, open, reload, api, note, checkpo
   state.mapDown = false
   await line(page, 'prerequisite', 'p-matrix', 'p-eigenvalue').waitFor({ state: 'attached' })
   assert.equal(await outdated.count(), 0)
+  await clearMapCard(page)
   await trigger.click()
   await dialog.getByRole('button', { name: 'Reject: Vector contains Determinant' }).click()
   await dialog.getByText('Vector contains Determinant').waitFor({ state: 'detached' })
@@ -411,6 +440,7 @@ export default async function relations({ page, open, reload, api, note, checkpo
   assert.equal(await trigger.evaluate((element) => element === document.activeElement), true)
 
   await reload(page)
+  await expandMap(page)
   for (const [kind, from, to] of [
     ['prerequisite', 'p-matrix', 'p-eigenvalue'],
     ['similar', 'p-eigenvalue', 'p-matrix'],
@@ -426,13 +456,15 @@ export default async function relations({ page, open, reload, api, note, checkpo
   )
   const legend = page.getByRole('list', { name: 'Legend' })
   await legend.getByText('Similar (dotted line)').waitFor()
-  await page.getByRole('button', { name: 'Matrix', exact: true }).click()
+  await page.getByRole('treeitem', { name: 'Matrix', exact: true }).click()
   await page.getByRole('list', { name: 'Relations on this map' }).getByText('Contains Determinant').waitFor()
-  // The default panel is short; the graph still gets at least half of it.
-  const graph = await page.getByRole('group', { name: `Knowledge map of ${note.title}` }).evaluate((svg) => ({
-    graph: svg.parentElement.clientHeight,
-    panel: svg.parentElement.parentElement.clientHeight,
-  }))
+  await clearMapCard(page)
+  // The default panel is short; the graph still gets at least half of it. The SVG is scaled by the
+  // pan/zoom canvas, so measure the viewport element that holds it.
+  const graph = await page.getByRole('tree', { name: `Knowledge map of ${note.title}` }).evaluate((svg) => {
+    const viewport = svg.parentElement.parentElement
+    return { graph: viewport.clientHeight, panel: viewport.parentElement.parentElement.clientHeight }
+  })
   assert.ok(graph.graph >= graph.panel / 2, `The graph is ${graph.graph}px of a ${graph.panel}px panel`)
   await checkpoint('relations-note-map-detail')
   // A taller panel puts every new line in one picture.
@@ -447,6 +479,7 @@ export default async function relations({ page, open, reload, api, note, checkpo
   await toggleTheme(page, true)
   await checkpoint('relations-note-map-dark')
   await page.setViewportSize(viewport)
+  await clearMapCard(page)
   await trigger.click()
   await dialog.getByRole('button', { name: 'Accept: Matrix is a prerequisite of Vector' }).waitFor()
   assert.equal(await dialog.getByText('Vector contains Determinant').count(), 0)
@@ -464,6 +497,7 @@ export default async function relations({ page, open, reload, api, note, checkpo
   assert.equal(await dialog.getByText('Vector contains Determinant').count(), 0)
   assert.equal(state.tasks.length, 4)
   await page.keyboard.press('Escape')
+  await clearMapCard(page)
   await toggleTheme(page, false)
 
   // Course map: the same flow, accepting everything at once.

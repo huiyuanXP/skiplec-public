@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-Vite + React 单页应用。`frontend/` 提供入口、provider 组合、路由、全局样式，以及 `types/`、`utils/`、`hooks/`、`lib/`、`contexts/`、`offline/` 等跨功能模块。路由页面见 [pages](pages/README.zh-CN.md)，共享组件见 [components](components/README.zh-CN.md)，后端访问见 [services](services/README.zh-CN.md)，Chat 回合见 [agent_sessions](../backend/app/agent_sessions/README.zh-CN.md)，Vibe Study 的浏览器运行时见 [agents/chat](agents/chat/README.zh-CN.md)，HTML 笔记页见 [pages/HtmlNotes](pages/HtmlNotes/README.zh-CN.md)。界面规范见 [Design.md](../Design.zh-CN.md)，视觉 token 位于 `frontend/styles/tokens.css`（Veil tokens，新 UI 复用现有 dropdown/dialog 模式）。
+Vite + React 单页应用。`frontend/` 提供入口、provider 组合、路由、全局样式，以及 `types/`、`utils/`、`hooks/`、`lib/`、`contexts/`、`offline/` 等跨功能模块。路由页面见 [pages](pages/README.zh-CN.md)，共享组件见 [components](components/README.zh-CN.md)，后端访问见 [services](services/README.zh-CN.md)，Chat 与 Vibe Study 共用[服务端回合](../backend/app/agent_sessions/README.zh-CN.md)，讲解与分支草稿解析见 [agents/vibeStudy](../agents/vibeStudy/README.zh-CN.md)，HTML 笔记页见 [pages/HtmlNotes](pages/HtmlNotes/README.zh-CN.md)。界面规范见 [Design.md](../Design.zh-CN.md)，视觉 token 位于 `frontend/styles/tokens.css`（Veil tokens，新 UI 复用现有 dropdown/dialog 模式）。
 
 ## 文件
 
@@ -90,6 +90,7 @@ Vite + React 单页应用。`frontend/` 提供入口、provider 组合、路由�
 | `useReadingSource.ts` | `useReadingSource(taskId, read, refreshKey?)`：读取当前笔记或论文的一项来源（PDF 清单、视频清单、版面、图片说明），返回 `null`（读取中）、`{ data }` 或 `{ failure: { cause, retry } }`；切换后丢弃迟到的结果，重试期间保留上次结果。`sourceFailure(...)` 把多项失败合成一个原因和一次重试。 |
 | `useOnboarding.ts` | `useOnboarding(disabled?)`：按需加载 driver.js 并启动首次引导。桌面步骤为欢迎、侧栏、新建笔记、笔记面板、Chat；移动端步骤为欢迎、笔记面板、侧栏、Chat。 |
 | `useIsMobile.ts` | `useIsMobile(breakpoint = 1024)` 跟踪视口断点。 |
+| `useNoteSuggestions.ts` | `useNoteSuggestions(taskId, version, refresh)`：同一账号与笔记的所有视图共用一个扫描。打开时以 `changed=false` 请求，最后一次自动保存版本变化 20 秒后以 `changed=true` 请求；首次响应前状态为 `unknown`，之后为 `idle`、`running` 或 `off`，错误放在 `failure`。`enable` 以 `changed=true` 加 `enable: true` 发送，`retry` 重发扫描，只有 `enable` 失败后才再次带上 `enable: true`，`refresh` 通知账号内所有笔记扫描。每 2 秒轮询任务，页面隐藏时暂停，最后一个视图卸载时停止，进度变化或任务结束时刷新。 |
 | `useModelPicker.ts` | 从 `ModelCatalogContext` 生成 `ModelPicker`：按来源分组的 `groups`（来源名、默认 Endpoint 标记、自部署版计费 `api`/`login`、整组不可用原因与外部 Agent 可重试）、可搜索模型与逐模型阻断原因、当前选择不可用时的 `unavailableNotice`；默认读取失败或保存失败的原因、`retry` 与 `setDefault`（保存当前 `(source, model, thinking)`）。模型清单只来自服务端模型目录，外部 Agent 与同名模型各自成组。被 `UserModelSelector`、论文翻译菜单和 Vibe Study 输入区共用。 |
 | `usePurposeModelSelection.ts` | 返回一个用途的 `{model, provider, thinking, select(model, provider, thinking?)}`：优先用 `select` 指定的临时选择，其次用服务端为该用途解析的默认模型与来源（`provider` 是来源字符串：Endpoint id 或 `agent:<provider_id>`，`thinking` 为空表示模型默认）。已保存的默认来源被删除或停用时用 `retainedInvalidatedDefault` 保留原组合，恢复后继续生效，也可手动改选。读取默认值期间或读取失败时，若没有临时选择，三项均为空。`select('', '')` 或 `resetKey` 变化（包括变为 `null` 或 `false`）清除临时选择，继续跟随用途默认。`useMissingDefaults()` 返回 `loading`、`failed` 或在已有默认和 Provider 外返回 `null`。 |
 | `useHighlightUndo.ts` | 笔记与论文共用的高亮撤销：`track(change, quote, groupId)` 按操作顺序入栈，保存后显示带“撤销”按钮的单条提示，阅读时 Ctrl/Cmd+Z 从最近一次开始撤销；服务端保留了较新改动时说明原因，请求失败时保留该步供重试；焦点在输入框或可编辑区域时快捷键归正文编辑。 |

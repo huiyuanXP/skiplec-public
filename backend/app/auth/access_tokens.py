@@ -11,6 +11,7 @@ from app.agent_sessions import store as turn_store
 from app.auth.account_store import deletion_due
 from app.auth.dependencies import MCP_TOKEN_PREFIX, CurrentUser, current_user_for_id
 from app.document_parsing.task_service import ACTIVE_STATUSES, _execution_run_id, task_manager
+from app.kernel import plugin_registry
 from app.kernel.operations import OperationCaller, operation_scopes
 from app.kernel.retention import workspace_owned_by
 from app.persistence import access_tokens as store
@@ -131,8 +132,10 @@ def issue_run_token(user: CurrentUser, *, workspace: str, run_id: str, ttl: time
     )
 
 
-def _valid_session_workspaces(user: CurrentUser, workspaces: Collection[str]) -> bool:
-    return 1 <= len(workspaces) <= 200 and all(_owned_workspace(user, ws) for ws in workspaces)
+def valid_session_workspaces(user: CurrentUser, workspaces: Collection[str], *, plugin: bool) -> bool:
+    return (
+        (plugin or bool(workspaces)) and len(workspaces) <= 200 and all(_owned_workspace(user, ws) for ws in workspaces)
+    )
 
 
 def issue_session_token(
@@ -149,8 +152,9 @@ def issue_session_token(
     if ttl <= timedelta(0):
         raise ValueError("Session token lifetime must be positive")
     selected = list(dict.fromkeys(workspaces))
-    if not _valid_session_workspaces(user, selected):
-        raise ValueError("Session requires 1–200 owned workspaces")
+    turn = turn_store.get(turn_id, user.clerk_user_id) if not selected else None
+    if not valid_session_workspaces(user, selected, plugin=turn is not None and turn.kind == "plugin"):
+        raise ValueError("Invalid session workspaces")
     _validate_permissions(scopes, write_tier)
     now = datetime.now(UTC).replace(tzinfo=None)
     return _issue(
@@ -213,16 +217,21 @@ def verify(token: str) -> OperationCaller | None:
     else:
         workspaces = None
         writer_id = f"token:{record.id}"
+        plugin_id = None
         if record.kind == "session":
-            if not record.run_id or not record.expires_at or not record.workspaces:
-                return None
-            if not _valid_session_workspaces(user, record.workspaces):
+            if not record.run_id or not record.expires_at or record.workspaces is None:
                 return None
             try:
                 turn = turn_store.get(record.run_id, user.clerk_user_id)
             except Exception as exc:
                 raise AccessTokenStoreError("Turn lookup failed") from exc
             if turn is None or not (turn.active or turn.lost):
+                return None
+            if turn.kind == "plugin":
+                plugin_id = turn.request.get("plugin_id")
+                if not plugin_id or not plugin_registry.enabled(user.clerk_user_id, plugin_id):
+                    return None
+            if not valid_session_workspaces(user, record.workspaces, plugin=turn.kind == "plugin"):
                 return None
             workspaces = frozenset(record.workspaces)
             writer_id = f"session:{turn.id}"
@@ -231,6 +240,7 @@ def verify(token: str) -> OperationCaller | None:
             scopes=scopes,
             writer_type="user",
             writer_id=writer_id,
+            plugin_id=plugin_id,
             workspaces=workspaces,
             token_id=record.id,
             write_tier=record.write_tier,

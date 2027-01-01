@@ -1,9 +1,10 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { panelBand } from '@/components/ui/controls'
 import { VibeStudyPanel } from './VibeStudyPanel'
 import { createVibeRuntime, VibeRuntimeContext } from './vibeRuntime'
+import { createVibeTestServer, type VibeTestServer } from './vibeTestServer'
 
 const collapseState = vi.hoisted(() => ({
   mode: 'full' as 'full' | 'icons' | 'overflow',
@@ -44,9 +45,18 @@ function renderPanel() {
   )
 }
 
+let server: VibeTestServer
+
 describe('VibeStudyPanel header', () => {
   beforeEach(() => {
     collapseState.mode = 'full'
+    server = createVibeTestServer()
+    vi.stubGlobal('fetch', server.fetch)
+  })
+
+  afterEach(() => {
+    server.reset()
+    vi.unstubAllGlobals()
   })
 
   it('uses the shared panel band as the drag handle and keeps the model out of the title row', () => {

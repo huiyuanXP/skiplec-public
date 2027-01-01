@@ -61,7 +61,7 @@ from app.learning.store import (
     holder_content,
 )
 from app.learning.suggestion_store import SuggestionStore, suggestion_lock
-from app.learning.suggestions import DefinitionSource, Suggestion, SuggestionState
+from app.learning.suggestions import DefinitionSource, MatchSuggestion, Suggestion, SuggestionState
 from app.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -266,7 +266,7 @@ class PointNames:
         self,
         points: Iterable[KnowledgePoint | MatchPoint],
         meanings: Mapping[str, Mapping[str, str]],
-        suggestions: Iterable[Suggestion] = (),
+        suggestions: Iterable[MatchSuggestion] = (),
     ) -> None:
         self._names = [Named(point.id, point.term, point.aliases) for point in points]
         self._ids = {name.key for name in self._names}
@@ -1034,12 +1034,9 @@ class KnowledgeService:
         """Match confirmed points and waiting suggestions in the same pass."""
         now = self._clock()
         points = {point.id: point for point in self._store.list_match_points(clerk_user_id)}
-        waiting = {
-            item.id: item
-            for item in self._suggestions.list_suggestions(clerk_user_id, state=SuggestionState.SUGGESTED)
-        }
+        waiting = self._suggestions.list_match_suggestions(clerk_user_id, task_id)
         meanings = self._suggestions.meanings(clerk_user_id) if task_id else {}
-        occurrences = PointNames(points.values(), meanings, waiting.values()).find(task_id, text)
+        occurrences = PointNames(points.values(), meanings, waiting).find(task_id, text)
         # Offsets go to a browser, which counts UTF-16 code units.
         starts = to_utf16_offsets(text, [occurrence.start for occurrence in occurrences])
         ends = to_utf16_offsets(text, [occurrence.end for occurrence in occurrences])
@@ -1061,9 +1058,8 @@ class KnowledgeService:
             for point_id, spans in grouped.items()
             if point_id in points
         ]
-        suggestions = [
-            SuggestionMatch(waiting[key], spans) for key, spans in grouped.items() if key not in points
-        ]
+        details = self._suggestions.get_waiting(clerk_user_id, grouped.keys() - points.keys())
+        suggestions = [SuggestionMatch(details[key], spans) for key, spans in grouped.items() if key in details]
         return MatchResult(len(points), matches, len(waiting), suggestions)
 
     # --- review sessions ---

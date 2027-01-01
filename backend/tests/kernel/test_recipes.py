@@ -10,11 +10,21 @@ from pydantic import BaseModel
 from app.auth.access_tokens import issue_run_token
 from app.auth.dependencies import current_user_for_id
 from app.document_parsing import execution
+from app.document_parsing.recording_recipes import SCREENSHOTS as RECORDING_SCREENSHOTS
+from app.document_parsing.recording_recipes import TRANSCRIPT as RECORDING_TRANSCRIPT
+from app.document_parsing.slides_recipe import RECIPE as SLIDES_RECIPE
 from app.document_parsing.task_service import TaskType, task_manager
 from app.kernel import recipes
 from app.kernel.recipes import Budget, Goal, Recipe, RecipeDeclarationError, Step
 from tests.conftest import create_user
 from tests.mcp_server.test_server import call, personal
+
+_REAL_RECIPES = {
+    SLIDES_RECIPE.name: SLIDES_RECIPE,
+    RECORDING_SCREENSHOTS.name: RECORDING_SCREENSHOTS,
+    RECORDING_TRANSCRIPT.name: RECORDING_TRANSCRIPT,
+}
+_REAL_GOALS = {name: recipes.get_goal(name) for name in _REAL_RECIPES}
 
 
 class Outline(BaseModel):
@@ -71,6 +81,8 @@ def catalog():
         (RECIPE, {"name": "undotted"}),
         (RECIPE, {"description": ""}),
         (RECIPE, {"purpose": ""}),
+        (RECIPE, {"params": str}),
+        (RECIPE, {"params": InvalidOutput}),
         (RECIPE, {"steps": ()}),
         (RECIPE, {"steps": (WRITE, WRITE)}),
         (GOAL.budget, {"tokens": 0}),
@@ -152,6 +164,7 @@ def test_list_goals(unified_authenticated_client, catalog):
             {
                 "name": "note.generate",
                 "description": "Generate a note",
+                "params_schema": None,
                 "steps": [
                     {
                         "name": "outline",
@@ -206,3 +219,62 @@ def test_read_catalog(unified_authenticated_client, data_tmp_path, catalog, oper
         call(api, run, operation, args, error=403)
         call(api, run, operation, {**args, "workspace": workspace + "-other"}, error=403)
         assert call(api, run, operation, {**args, "workspace": workspace})["structuredContent"] == expected
+
+
+_EXPECTED_REAL_PARAM_FIELDS = {
+    "slides.parse": {"similarity_threshold"},
+    "recording.screenshots": {"frame_interval_seconds", "similarity_threshold"},
+    "recording.transcript": {"transcription"},
+}
+_EXPECTED_REAL_STEPS = {
+    "slides.parse": [
+        ("render", "slides.pages", ["slides.render_pages"]),
+        ("select", "slides.selected_pages", ["slides.describe_pages"]),
+        ("describe", "slides.page_description", ["slides.describe_pages"]),
+        ("publish", "slides.page_analysis", ["job.get", "artifact.get"]),
+    ],
+    "recording.screenshots": [
+        ("extract", "recording.frames", ["recording.extract_frames"]),
+        ("select", "recording.frame", ["recording.dedup_frames"]),
+        ("describe", "recording.frame_description", ["recording.describe_frames"]),
+        ("publish", "recording.page_analysis", ["job.get", "artifact.get"]),
+    ],
+    "recording.transcript": [
+        ("extract_audio", "recording.audio", ["recording.extract_audio"]),
+        ("transcribe", "recording.transcript", ["recording.transcribe", "recording.import_subtitles"]),
+    ],
+}
+_EXPECTED_REAL_GOALS = {
+    "slides.parse": ("slides.page_analysis", ["source.slides"]),
+    "recording.screenshots": ("recording.page_analysis", ["source.recording"]),
+    "recording.transcript": ("recording.transcript", ["source.recording", "source.subtitle"]),
+}
+
+
+def test_real_recipes_and_goals_expose_parameters_steps_and_targets(unified_authenticated_client):
+    for name, recipe in _REAL_RECIPES.items():
+        recipes._recipes[name] = recipe
+    for name, goal in _REAL_GOALS.items():
+        assert goal is not None
+        recipes._goals[name] = goal
+
+    client = unified_authenticated_client
+    details = {}
+    for name, expected_steps in _EXPECTED_REAL_STEPS.items():
+        response = client.post("/api/operations/recipe.get", json={"name": name})
+        assert response.status_code == 200
+        detail = response.json()
+        details[name] = detail
+        assert set(detail["params_schema"]["properties"]) == _EXPECTED_REAL_PARAM_FIELDS[name]
+        assert [
+            (step["name"], step["produces"], step["tools"]) for step in detail["steps"]
+        ] == expected_steps
+    assert details["recording.screenshots"]["params_schema"]["properties"]["frame_interval_seconds"]["minimum"] == 1
+    assert details["slides.parse"]["params_schema"]["properties"]["similarity_threshold"]["minimum"] == 0
+
+    response = client.post("/api/operations/goal.get", json={})
+    assert response.status_code == 200
+    goals = {goal["name"]: (goal["target"], goal["sources"]) for goal in response.json()["goals"]}
+    assert goals == _EXPECTED_REAL_GOALS
+    for name, (target, _sources) in _EXPECTED_REAL_GOALS.items():
+        assert details[name]["steps"][-1]["produces"] == target

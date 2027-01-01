@@ -9,12 +9,12 @@
 | 文件 | 职责 |
 | --- | --- |
 | `docker-compose.local.yml` | 项目 `skiplec-local`：web、API、两个 Celery worker、PostgreSQL、对象存储（SeaweedFS）、Redis，以及一次性 `migrate` 与 `createbuckets`；入口 `http://localhost:<SKIPLEC_PORT，默认 8088>` |
-| `docker-compose.local-dev.yml` | 与 local 叠加的开发配置：挂载 `backend/` 源码，backend 以 `--reload` 运行，`backend/data` 用检出目录，由 web 发布 API 和对象存储端口，见[端口表](#选择-compose-栈) |
+| `docker-compose.local-dev.yml` | 与 local 叠加的开发配置：挂载后端、插件和 Python SDK 源码，backend 以 `--reload` 运行，`backend/data` 用检出目录，由 web 发布 API 和对象存储端口，见[端口表](#选择-compose-栈) |
 | `docker-compose.local-ipv6.yml` | 与 local 叠加的可选配置：Web 端口另绑定 `[::1]`，需要主机启用 IPv6 |
 | `docker-compose.test.yml` | `scripts/backend-test.sh` 使用的隔离测试栈，含 `backend-test`、`db-test`、`object-storage-test`、`createbuckets-test` 和 `redis-test` |
 | `backup.sh` | local 栈 `backup`、`restore` 与 `restore-check` 服务的入口：栈停止时备份或恢复三个数据卷，首次升级前的备份还带上检出的 `backend/data`，归档写到仓库根 `backups/`；启动前确认上一次恢复已完成 |
 | `.env.example` | 单人版可选样板，复制为 `deploy/.env`，取消需要的配置项前的注释。连接、模型和录音转写在设置 → 模型里管理 |
-| `Dockerfile.backend` | Python 3.12 + FFmpeg + Node（`agents` 阶段按 `agents/package-lock.json` 安装 Node 运行时依赖，`dependencies` 复制 `node` 与 `/app/agents` 并设 `AGENTS_CLI_PATH`），`dependencies` → `runtime` → `production`；`test` 从 `dependencies` 派生并添加开发工具 |
+| `Dockerfile.backend` | Python 3.12 + FFmpeg + Node（`agents` 阶段按 `agents/package-lock.json` 安装 Node 运行时依赖，`dependencies` 复制 `node` 与 `/app/agents` 并设 `AGENTS_CLI_PATH`），`dependencies` → `runtime` → `production`；`test` 从 `dependencies` 派生并添加开发工具。两种镜像都带 `/app/plugins` 和 `/app/sdk/python`，设置 `PYTHONPATH=/app/backend:/app/sdk/python` |
 | `Dockerfile.frontend` | `build-app` 构建 Vite 应用，默认目标 `app` 用 Nginx 提供应用静态文件 |
 | `Dockerfile.frontend.dockerignore` | 前端构建上下文白名单，放行前端、agents、sdk、plugins 与离线阅读器构建文件，排除 node_modules/coverage，过滤凭据/环境文件 |
 | `nginx.conf` | 单人版的[来源检查](../docs/local-mode.zh-CN.md#从其他地址访问)、`/api/` 代理；`/my-app-storage/` 转给对象存储（浏览器经 Web 端口读写对象）；SPA fallback；PDF.js `.mjs` MIME；上传限额 2 GiB；访问日志经 `share_safe` 格式将请求路径、`token` / `share_id` 查询参数和 Referer 中的分享令牌替换为 `[token]`，保留常规访问日志字段 |
@@ -34,7 +34,7 @@
 
 local 与 local-dev 免登录，web 统一执行[来源检查](../docs/local-mode.zh-CN.md#从其他地址访问)。浏览器通过后端签发的[同源路径](../docs/local-mode.zh-CN.md#存储与模型)读写私有桶中的对象。
 
-隔离测试栈默认项目名为 `skiplec-test`，只用内部网络端口，PostgreSQL、对象存储和 Redis 使用临时存储，backend 源码只读挂载。
+隔离测试栈默认项目名为 `skiplec-test`，只用内部网络端口，PostgreSQL、对象存储和 Redis 使用临时存储，`backend/`、`plugins/` 和 `sdk/` 源码只读挂载。
 
 
 ### 对象存储
@@ -237,7 +237,13 @@ docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local
 
 它挂载 `backend/` 源码，backend 以 `--reload` 运行，`backend/data` 用检出目录，开发端口见[端口表](#选择-compose-栈)。[Vite 开发服务器](../CONTRIBUTING.zh-CN.md#本地运行)将 `/api` 和 `/my-app-storage` 代理到 web，保留浏览器发送的 `Host`，本机 Vite 地址无需加入允许名单。
 
-改 worker 代码后重启两个 worker：
+开发叠加的 backend 和两个 worker 还只读挂载 `plugins/` 与 `sdk/python/`。改插件或 Python SDK 后执行以下命令，让三个进程重新加载源码：
+
+```bash
+docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml restart backend worker-default worker-video
+```
+
+只改 worker 代码后重启两个 worker：
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml restart worker-default worker-video

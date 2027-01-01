@@ -1,15 +1,4 @@
-"""Transcript pipeline: a recording's speech or subtitle file becomes ``transcription.vtt|txt``.
-
-Two stages with the same split the two-stage Lambda deployment uses:
-
-- ``prepare_transcript`` and ``extract_audio`` are the CPU stage: ffmpeg converts
-  video to MP3, which is reused only when its marker names the current video
-  content, and the audio is registered as ``recording.audio``.
-- ``transcribe`` is the I/O stage and selects ``transcribe_speech`` for STT or
-  ``import_subtitles`` for a subtitle file's text. A stored transcription is reused
-  only when its metadata names the current input. Paid STT chunk results live in
-  the note folder until the transcript is committed.
-"""
+"""Prepare recording audio and store transcripts from speech or uploaded subtitles."""
 
 import asyncio
 import hashlib
@@ -35,7 +24,6 @@ from app.kernel.artifacts import (
     workspace_for_task_folder,
 )
 from app.kernel.pending_outputs import Output, register_outputs
-from app.kernel.projection_locks import paid_stage_lock
 from app.shared.logger import get_logger
 from app.shared.path_helper import StorageReadError, StorageWriteError, UniversalFileHandler
 from app.shared.stage_inputs import (
@@ -59,13 +47,6 @@ TRANSCRIPTION_META = "transcript.input.json"
 
 
 @dataclass(frozen=True)
-class TranscriptSpec:
-    """The transcript pipeline's input: a subtitle file replaces speech-to-text."""
-
-    subtitle_path: str | None = None
-
-
-@dataclass(frozen=True)
 class TranscriptResult:
     transcription_path: str
     artifact: Artifact | None = None
@@ -78,7 +59,7 @@ def _record_duration(base_dir: str, media_path: str) -> None:
     )
 
 
-async def extract_audio(
+def extract_audio(
     task_id: str,
     media_path: str,
     *,
@@ -90,7 +71,7 @@ async def extract_audio(
         audio_path = media_path
         reused = True
     else:
-        source_sha = await asyncio.to_thread(file_sha256, media_path)
+        source_sha = file_sha256(media_path)
         mp3_path = _mp3_path(media_path)
         marker_path = _mp3_marker(mp3_path)
         video_sha = input_sha256(video=source_sha)
@@ -100,10 +81,8 @@ async def extract_audio(
             reused = True
         else:
             # A separately uploaded recording can share the video's stem.
-            await asyncio.to_thread(
-                pin_source_references, workspace_for_task_folder(base_dir), os.path.basename(mp3_path)
-            )
-            audio_path = await convert_to_mp3(task_id, media_path)
+            pin_source_references(workspace_for_task_folder(base_dir), os.path.basename(mp3_path))
+            audio_path = convert_to_mp3(task_id, media_path)
             clear_stage_marker(marker_path)
             if not UniversalFileHandler.upload_file(audio_path):
                 raise StorageWriteError(f"Could not save {os.path.basename(audio_path)}; try again later")
@@ -111,7 +90,7 @@ async def extract_audio(
             logger.info(f"[TASK {task_id}] MP3 converted and stored for transcription")
             reused = False
 
-    await asyncio.to_thread(_record_duration, base_dir, media_path)
+    _record_duration(base_dir, media_path)
 
     def record() -> Artifact:
         lineage = head_inputs(base_dir, ("source.recording", os.path.basename(media_path)))
@@ -124,33 +103,7 @@ async def extract_audio(
     return audio_path, reused
 
 
-async def prepare_transcript(task_id: str, media_path: str, spec: TranscriptSpec) -> None:
-    """CPU stage: make audio available for STT when the transcript is not already settled."""
-    if spec.subtitle_path:
-        return
-    source_sha = await asyncio.to_thread(file_sha256, media_path)
-
-    stored = await asyncio.to_thread(_stored_transcription, media_path, input_sha256(source=source_sha), task_id)
-    if stored:
-        return
-    await extract_audio(task_id, media_path)
-
-
-async def transcribe(
-    task_id: str,
-    media_path: str,
-    spec: TranscriptSpec,
-    *,
-    clerk_user_id: str,
-    selection: TranscriptionSelection | None = None,
-) -> TranscriptResult:
-    """I/O stage: produce the transcription file next to the recording."""
-    if spec.subtitle_path:
-        return await import_subtitles(task_id, media_path, spec.subtitle_path, clerk_user_id=clerk_user_id)
-    return await transcribe_speech(task_id, media_path, clerk_user_id=clerk_user_id, selection=selection)
-
-
-async def transcribe_speech(
+def transcribe_speech(
     task_id: str,
     media_path: str,
     *,
@@ -158,8 +111,7 @@ async def transcribe_speech(
     selection: TranscriptionSelection | None = None,
 ) -> TranscriptResult:
     """Speech-to-text stage for one prepared recording."""
-    return await asyncio.to_thread(
-        _transcribe_recording,
+    return _transcribe_recording(
         task_id,
         media_path,
         media_path,
@@ -169,12 +121,11 @@ async def transcribe_speech(
     )
 
 
-async def import_subtitles(
+def import_subtitles(
     task_id: str, media_path: str, subtitle_path: str, *, clerk_user_id: str
 ) -> TranscriptResult:
     """Import a subtitle file as the recording's transcript."""
-    return await asyncio.to_thread(
-        _transcribe_recording,
+    return _transcribe_recording(
         task_id,
         media_path,
         subtitle_path,
@@ -256,59 +207,57 @@ def _transcribe_recording(
     def should_stop() -> bool:
         return task_manager.should_stop(task_id) or _task_deleted(task_id)
 
-    # One executor at a time pays for this note's transcription.
-    with paid_stage_lock("recording.transcript", folder, should_stop=should_stop):
-        _record_duration(base_dir, media_path)
-        stored = _stored_transcription(media_path, input_sha, task_id)
-        if stored:
-            logger.info(f"[CHECKPOINT] Transcription {stored} already exists, skipping")
-            return _commit_transcript(base_dir, folder, stored, reused=True)
-        if subtitle_path is not None:
-            content = read_subtitle_file(subtitle_path)
-            transcription_path = os.path.join(base_dir, TRANSCRIPTION_TXT)
-            result = _commit_transcript(
-                base_dir,
-                folder,
-                transcription_path,
-                write=lambda: _write_transcription(base_dir, TRANSCRIPTION_TXT, content, input_sha, task_id),
-                reused=False,
-            )
-            logger.info(f"[TASK {task_id}] Subtitle file stored as transcription")
-            return result
-        audio_path = _stored_audio(media_path, source_sha)
-        if not audio_path:
-            raise RuntimeError(
-                f"Audio for {media_path} is missing; the CPU stage must prepare it. task={task_id}"
-            )
-        if task_manager.get_task(task_id, strict=True) is None:
-            raise asyncio.CancelledError
-        audio_sha = source_sha if audio_path == media_path else file_sha256(audio_path)
-        replaces = _committed_transcript_hash(folder) if base_dir != folder else ""
-        transcript = transcribe_audio(
-            audio_path,
-            clerk_user_id,
-            attribution=CallAttribution("recording_parse", task_id=task_id),
-            saved=SavedChunks(folder, audio_sha, replaces=replaces),
-            should_stop=should_stop,
-            selection=selection,
-        )
-        transcription_path = os.path.join(base_dir, TRANSCRIPTION_VTT)
+    _record_duration(base_dir, media_path)
+    stored = _stored_transcription(media_path, input_sha, task_id)
+    if stored:
+        logger.info(f"[CHECKPOINT] Transcription {stored} already exists, skipping")
+        return _commit_transcript(base_dir, folder, stored, reused=True)
+    if subtitle_path is not None:
+        content = read_subtitle_file(subtitle_path)
+        transcription_path = os.path.join(base_dir, TRANSCRIPTION_TXT)
         result = _commit_transcript(
             base_dir,
             folder,
             transcription_path,
-            write=lambda: _write_transcription(
-                base_dir,
-                TRANSCRIPTION_VTT,
-                transcript.vtt,
-                input_sha,
-                task_id,
-                coarse_seconds=transcript.coarse_seconds,
-            ),
+            write=lambda: _write_transcription(base_dir, TRANSCRIPTION_TXT, content, input_sha, task_id),
             reused=False,
         )
-        logger.info(f"[TASK {task_id}] Audio transcription completed and stored")
+        logger.info(f"[TASK {task_id}] Subtitle file stored as transcription")
         return result
+    audio_path = _stored_audio(media_path, source_sha)
+    if not audio_path:
+        raise RuntimeError(
+            f"Audio for {media_path} is missing; the CPU stage must prepare it. task={task_id}"
+        )
+    if task_manager.get_task(task_id, strict=True) is None:
+        raise asyncio.CancelledError
+    audio_sha = source_sha if audio_path == media_path else file_sha256(audio_path)
+    replaces = _committed_transcript_hash(folder) if base_dir != folder else ""
+    transcript = transcribe_audio(
+        audio_path,
+        clerk_user_id,
+        attribution=CallAttribution("recording_parse", task_id=task_id),
+        saved=SavedChunks(folder, audio_sha, replaces=replaces),
+        should_stop=should_stop,
+        selection=selection,
+    )
+    transcription_path = os.path.join(base_dir, TRANSCRIPTION_VTT)
+    result = _commit_transcript(
+        base_dir,
+        folder,
+        transcription_path,
+        write=lambda: _write_transcription(
+            base_dir,
+            TRANSCRIPTION_VTT,
+            transcript.vtt,
+            input_sha,
+            task_id,
+            coarse_seconds=transcript.coarse_seconds,
+        ),
+        reused=False,
+    )
+    logger.info(f"[TASK {task_id}] Audio transcription completed and stored")
+    return result
 
 
 def _committed_transcript_hash(folder: str) -> str:
@@ -430,7 +379,7 @@ def _extract_ffmpeg_error(stderr_text: str) -> str:
     )
 
 
-async def convert_to_mp3(task_id: str, file_path: str) -> str:
+def convert_to_mp3(task_id: str, file_path: str) -> str:
     """Convert a video file to mp3 audio using ffmpeg."""
     base, _ = os.path.splitext(file_path)
     mp3_path = f"{base}.mp3"
@@ -464,11 +413,17 @@ async def convert_to_mp3(task_id: str, file_path: str) -> str:
         running_subprocesses[task_id] = process
 
         while process.poll() is None:
-            await asyncio.sleep(0.1)
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                if task_manager.should_stop(task_id):
+                    raise asyncio.CancelledError from None
 
         running_subprocesses.pop(task_id, None)
         stderr_file.close()
 
+        if process.returncode < 0 and task_manager.should_stop(task_id):
+            raise asyncio.CancelledError
         if process.returncode != 0:
             try:
                 with open(stderr_path, encoding="utf-8", errors="replace") as stream:

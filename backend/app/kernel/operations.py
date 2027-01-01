@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.auth.dependencies import CurrentUser
+from app.kernel import plugin_registry
 from app.kernel.artifacts import ArtifactWriteForbidden, OpContext, write_context
 from app.persistence.locking import NamedLockTimeout
 from app.shared.path_helper import StorageReadError, StorageWriteError
@@ -101,12 +102,14 @@ def own_account(request: OperationInput, caller: OperationCaller) -> CurrentUser
     return caller.user
 
 
-_Locator = Callable[[Any, OperationCaller], str | None]
+PLUGIN_OWNED = object()
+_Locator = Callable[[Any, OperationCaller], object]
+_LocatorFn = TypeVar("_LocatorFn", bound=_Locator)
 _workspace_locators: dict[str, _Locator] = {}
 
 
-def workspace_locator(field: str) -> Callable[[_Locator], _Locator]:
-    def register(locator: _Locator) -> _Locator:
+def workspace_locator(field: str) -> Callable[[_LocatorFn], _LocatorFn]:
+    def register(locator: _LocatorFn) -> _LocatorFn:
         if field in _workspace_locators:
             raise OperationDeclarationError(f"{field}: workspace locator already registered")
         _workspace_locators[field] = locator
@@ -120,7 +123,7 @@ def _workspace(value: str, caller: OperationCaller) -> str:
     return value
 
 
-def operation_workspace(request: OperationInput, caller: OperationCaller) -> str | None:
+def _locate_workspace(request: OperationInput, caller: OperationCaller) -> object:
     workspaces = {
         _workspace_locators[field](value, caller)
         for field, value in request
@@ -129,9 +132,23 @@ def operation_workspace(request: OperationInput, caller: OperationCaller) -> str
     return workspaces.pop() if len(workspaces) == 1 else None
 
 
+def operation_workspace(request: OperationInput, caller: OperationCaller) -> str | None:
+    workspace = _locate_workspace(request, caller)
+    return workspace if isinstance(workspace, str) else None
+
+
 _Resolver = Callable[[Any, OperationCaller], Any]
 _Handler = TypeVar("_Handler", bound=Callable[[Any, OperationCall], BaseModel])
 _Payload = Mapping[str, Any] | BaseModel
+
+
+def valid_name(name: str, plugin: str) -> bool:
+    if not isinstance(name, str):
+        return False
+    if plugin == "":
+        return bool(re.fullmatch(OPERATION_NAME, name))
+    owner, _, tool = name.partition(".")
+    return owner == plugin and plugin_registry.valid_id(plugin) and bool(re.fullmatch(r"[a-z][a-z0-9_]*", tool))
 
 
 @dataclass(frozen=True)
@@ -148,16 +165,14 @@ class Operation:
     resolve: _Resolver
     handler: Callable[[Any, OperationCall], BaseModel]
     plugin_only: bool = False
+    plugin: str = ""
 
     def __post_init__(self) -> None:
         def require(valid: bool, message: str) -> None:
             if not valid:
                 raise OperationDeclarationError(f"{self.name}: {message}")
 
-        require(
-            isinstance(self.name, str) and bool(re.fullmatch(OPERATION_NAME, self.name)),
-            "invalid name",
-        )
+        require(valid_name(self.name, self.plugin), "invalid name")
         require(isinstance(self.description, str) and bool(self.description.strip()), "missing description")
         require(isinstance(self.scope, str) and bool(re.fullmatch(r"[a-z_]+:[a-z]+", self.scope)), "invalid scope")
         require(self.side_effect in ("read", "write", "destructive"), "invalid side_effect")
@@ -180,6 +195,18 @@ class Operation:
 _registry: dict[str, Operation] = {}
 
 
+def add_operation(op: Operation) -> None:
+    if op.name in _registry:
+        raise OperationDeclarationError(f"{op.name}: already registered")
+    _registry[op.name] = op
+
+
+def remove_plugin(plugin_id: str) -> None:
+    for op in list(_registry.values()):
+        if plugin_id and op.plugin == plugin_id:
+            _registry.pop(op.name, None)
+
+
 def operation(
     name: str,
     *,
@@ -193,25 +220,25 @@ def operation(
     mode: str,
     resolve: _Resolver,
     plugin_only: bool = False,
+    plugin: str = "",
 ) -> Callable[[_Handler], _Handler]:
     def register(handler: _Handler) -> _Handler:
         op = Operation(
-            name, description, input, output, scope, side_effect, idempotent, undo, mode, resolve, handler, plugin_only
+            name, description, input, output, scope, side_effect, idempotent, undo, mode, resolve, handler,
+            plugin_only=plugin_only, plugin=plugin,
         )
-        if name in _registry:
-            raise OperationDeclarationError(f"{name}: already registered")
-        _registry[name] = op
+        add_operation(op)
         return handler
 
     return register
 
 
 def operation_names() -> set[str]:
-    return set(_registry)
+    return set(list(_registry))
 
 
 def operation_scopes() -> set[str]:
-    return {op.scope for op in _registry.values()}
+    return {op.scope for op in list(_registry.values())}
 
 
 def describe_operations() -> list[dict[str, Any]]:
@@ -223,12 +250,13 @@ def describe_operations() -> list[dict[str, Any]]:
             "side_effect": op.side_effect,
             "idempotent": op.idempotent,
             "plugin_only": op.plugin_only,
+            "plugin": op.plugin,
             "undo": op.undo,
             "mode": op.mode,
             "input_schema": op.input.model_json_schema(),
             "output_schema": op.output.model_json_schema(),
         }
-        for op in sorted(_registry.values(), key=lambda op: op.name)
+        for op in sorted(list(_registry.values()), key=lambda op: op.name)
     ]
 
 
@@ -268,6 +296,8 @@ def _check(
     op = _registry.get(name)
     if op is None:
         raise OperationError("unknown_operation", 404, f"Unknown operation: {name}")
+    if op.plugin and not plugin_registry.enabled(caller.user.clerk_user_id, op.plugin):
+        raise OperationError("plugin_disabled", 403, f"Plugin is disabled: {op.plugin}")
     if job and op.mode != "job":
         raise OperationError("not_a_job", 400, f"{name} is not a job")
     if not job and op.mode == "job":
@@ -286,8 +316,16 @@ def _check(
             details=exc.errors(include_url=False, include_context=False, include_input=False),
         ) from exc
 
-    if caller.workspaces is not None and operation_workspace(request, caller) not in caller.workspaces:
-        raise OperationError("forbidden", 403, "Operation outside the token workspace")
+    own = caller.plugin_id and (
+        op.plugin_only or op.plugin == caller.plugin_id or op.scope.startswith("plugin_documents:")
+    )
+    # Both dispatch and proposal preview check the nested job with this caller.
+    if caller.workspaces is not None and not own and name != "job.start":
+        workspace = _locate_workspace(request, caller)
+        # A different plugin's tool can also declare inputs named job_id or turn_id.
+        owned_target = workspace is PLUGIN_OWNED and not op.plugin
+        if not owned_target and workspace not in caller.workspaces:
+            raise OperationError("forbidden", 403, "Operation outside the token workspace")
     if op.side_effect != "read" and caller.write_tier == "read":
         raise OperationError("forbidden", 403, "This token is read-only")
     target = op.resolve(request, caller)

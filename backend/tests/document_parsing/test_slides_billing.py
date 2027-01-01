@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
+import base64
 import hashlib
 import json
-import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.document_parsing import sidenote_handler, slides_processor
+from app.document_parsing import image_descriptions, slides_processor
 from app.document_parsing.task_service import TaskStatus
+from app.document_parsing.task_specs import SlidesSpec
 from app.gateway.billing import CallAttribution
 from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
 from app.kernel.checkpoints import rewind_checkpoint
-from app.note_generation import picture_agent
+from app.llm.gpt_handler import gpt_handler
 from app.persistence import locking
 from app.persistence.locking import NamedLockTimeout
 
@@ -47,6 +47,29 @@ class FakeTaskManager:
         return self.last_status in (TaskStatus.CANCELLED, TaskStatus.FAILED)
 
 
+class FakeService:
+    provider_id = "builtin"
+
+    def __init__(self, calls: Calls, images: dict[bytes, str]) -> None:
+        self.calls = calls
+        self.images = images
+
+    def generate_response(self, *, messages, model, **kwargs):
+        for message in messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if part.get("type") == "image_url":
+                    url = part["image_url"]["url"]
+                    data = base64.b64decode(url.split(",", 1)[1])
+                    self.calls.images.append(self.images.get(data, "?"))
+        return {
+            "choices": [{"message": {"role": "assistant", "content": "slide"}, "finish_reason": "stop"}],
+            "usage": {"total_tokens": 120},
+        }
+
+
 def _run_slides_task(data_tmp_path: Path, monkeypatch, persistent: bool, *, inspect: dict | None = None, keep: bool = False):
     task_folder = data_tmp_path / "task-1"
     image_folder = task_folder / "slides_img"
@@ -69,24 +92,17 @@ def _run_slides_task(data_tmp_path: Path, monkeypatch, persistent: bool, *, insp
 
     def fake_get_chat_service(*_args, **kwargs):
         calls.attributions.append(kwargs["attribution"])
-        return SimpleNamespace(provider_id="builtin")
+        return FakeService(calls, {b"image": "page_001"})
 
-    monkeypatch.setattr(picture_agent, "get_chat_service", fake_get_chat_service)
-
-    def process_image(_self, state):
-        page_key = os.path.splitext(os.path.basename(state["current_image_path"]))[0]
-        calls.images.append(page_key)
-        return state["current_image_index"], page_key, {"detailed_markdown": "slide"}, 120
-
-    monkeypatch.setattr(picture_agent.PictureProcessingAgent, "_process_image_task", process_image)
+    monkeypatch.setattr("app.llm.gpt_handler.get_chat_service", fake_get_chat_service)
     monkeypatch.setattr(
-        sidenote_handler.gpt_handler,
+        gpt_handler,
         "get_endpoint_config",
         lambda *_args, **_kwargs: SimpleNamespace(driver="openai_chat", api_key="key", base_url="http://llm", endpoint_id="builtin"),
     )
 
     attempts = {"count": 0}
-    real_lock = sidenote_handler.folder_projection_lock
+    real_lock = image_descriptions.folder_projection_lock
 
     @contextmanager
     def flaky_lock(kind, folder):
@@ -96,22 +112,19 @@ def _run_slides_task(data_tmp_path: Path, monkeypatch, persistent: bool, *, insp
         with real_lock(kind, folder):
             yield
 
-    monkeypatch.setattr(sidenote_handler, "folder_projection_lock", flaky_lock)
+    monkeypatch.setattr(image_descriptions, "folder_projection_lock", flaky_lock)
 
     manager = FakeTaskManager()
+    monkeypatch.setattr(slides_processor, "task_manager", manager)
     workspace = workspace_for_task_folder(str(task_folder))
     try:
-        asyncio.run(
-            slides_processor.process_slides_task(
-                task_id="task-1",
-                file_paths=[str(pdf_path)],
-                model="model",
-                original_filenames=["slides.pdf"],
-                task_manager=manager,
-                similarity_threshold=None,
-                username="alice",
-                provider="builtin",
-            )
+        slides_processor.process_slides_task(
+            task_id="task-1",
+            file_paths=[str(pdf_path)],
+            model="model",
+            original_filenames=["slides.pdf"],
+            spec=SlidesSpec(),
+            provider="builtin",
         )
         if inspect is not None:
             store = get_artifact_store()

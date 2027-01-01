@@ -15,7 +15,6 @@ import pytest
 import uvicorn
 from sqlmodel import Session, select
 
-from app.auth.service import create_access_token
 from app.billing.token_service import TokenService
 from app.core.config import settings
 from app.core.db import engine
@@ -460,36 +459,41 @@ def test_agent_stops_silent_upstream_and_records_one_cancellation(created_test_u
         agent_server.release_agent(env["GATEWAY_API_KEY"])
 
 
-def test_chat_stream_disconnect_records_the_call_as_cancelled(
-    created_test_user,
-    live_gateway_server,
-    live_gateway_provider,
+def test_agent_abort_stops_an_emitting_upstream_and_records_one_cancellation(
+    created_test_user, live_gateway_provider
 ):
-    """Disconnecting from the pi proxy cancels its provider call."""
-    path = "/api/chat/pi/api/stream"
-    body = {
-        "model": {"id": "gpt-4o-mini", "provider": "dmxapi"},
-        "context": {"messages": [{"role": "user", "content": "hi"}]},
-        "options": {"maxTokens": 32},
-    }
-    live_gateway_provider.RequestHandlerClass = _EmittingUpstreamHandler
     clerk_id = _clerk_id(created_test_user)
-    with Session(engine) as session:
-        for row in session.exec(select(UsageEvent).where(UsageEvent.clerk_user_id == clerk_id)).all():
-            session.delete(row)
-        session.commit()
     _set_balance(clerk_id, 100.0)
-    token = create_access_token(clerk_user_id=clerk_id, username=created_test_user)
-    url = f"http://127.0.0.1:{live_gateway_server}{path}"
-
-    with httpx.Client(timeout=10, cookies={settings.AUTH_COOKIE_NAME: token}) as client:
-        with client.stream("POST", url, json=body) as response:
+    live_gateway_provider.RequestHandlerClass = _EmittingUpstreamHandler
+    observer = Mock()
+    finished = threading.Event()
+    observer.finished.side_effect = lambda *args: finished.set()
+    env = agent_server.agent_env(clerk_id, attribution=billing.CallAttribution("chat"), observer=observer)
+    body = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+    try:
+        with httpx.stream(
+            "POST",
+            f"{env['GATEWAY_BASE_URL']}/chat/completions",
+            headers={"Authorization": f"Bearer {env['GATEWAY_API_KEY']}"},
+            json=body,
+            trust_env=False,
+        ) as response:
             assert response.status_code == 200
-            for line in response.iter_lines():
-                if "partial" in line:
-                    break
+            call_id = response.headers["X-Skiplec-Call-Id"]
+            lines = response.iter_lines()
+            assert "partial" in next(lines)
+            observer.opened.assert_called_once()
+            abort = observer.opened.call_args.args[0]
+            abort.abort()
+            assert live_gateway_provider.upstream_closed.wait(2)
+            assert all(not line for line in lines)
 
-    events = _wait_for_usage_events(clerk_id)
-    assert [(event.status, event.purpose) for event in events] == [("cancelled", "chat")]
-    assert events[0].output_tokens > 0
-    assert live_gateway_provider.upstream_closed.wait(2), "the route left the upstream connection open"
+        assert finished.wait(5)
+        assert abort.aborted
+        observer.finished.assert_called_once_with(None, None, None)
+        events = [event for event in _wait_for_usage_events(clerk_id) if event.call_id == call_id]
+        assert len(events) == 1
+        assert (events[0].status, events[0].purpose) == ("cancelled", "chat")
+        assert events[0].output_tokens > 0
+    finally:
+        agent_server.release_agent(env["GATEWAY_API_KEY"])

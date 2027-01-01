@@ -4,9 +4,10 @@ import os
 
 from pydantic import BaseModel, Field
 
+from app.document_parsing.description_carryover import SLIDES_RENDER_DPI
 from app.document_parsing.helpers import slide_splitter
-from app.document_parsing.sidenote_handler import dedup_slides, generate_picture_descriptions_for_folder
-from app.document_parsing.slides_processor import SLIDES_RENDER_DPI, _slides_page_key_transform, render_slide_pages
+from app.document_parsing.image_descriptions import image_options, image_progress
+from app.document_parsing.slides_recipe import SlidesInputs, run_slides
 from app.document_parsing.source_jobs import (
     SourceFile,
     SourceInput,
@@ -17,11 +18,11 @@ from app.document_parsing.source_jobs import (
     source_job,
     step_result,
 )
-from app.document_parsing.task_specs import SlidesSpec
+from app.document_parsing.task_specs import SimilaritySpec, SlidesSpec
 from app.kernel import operations as ops
 from app.kernel.artifacts import get_artifact_store, input_lineage_of, record_json_artifact, stale_artifacts
 from app.kernel.projection_locks import workspace_projection_lock
-from app.llm.task_calls import list_task_calls
+from app.kernel.recipe_runner import RunOptions
 from app.note_generation.step_jobs import step_slot
 from app.note_generation.step_operations import StepArtifact
 from app.notes.source_materials_state import pdf_hash_for_name
@@ -53,22 +54,25 @@ def _check_slides(request: SourceInput, call: ops.OperationCall) -> None:
 )
 def render_pages(job: SourceJob) -> dict:
     slides = _slides(job.sources)
-    artifacts, reused = render_slide_pages(
+    inputs = SlidesInputs(
         job.sources.folder,
         [slide.path for slide in slides],
-        progress=lambda percent: job.progress("converting_pdf", percent),
-        strict_record=True,
+        [slide.original_name for slide in slides],
+        SlidesSpec(),
+        strict=True,
+        on_page=lambda percent: job.progress("converting_pdf", percent),
     )
+    options = RunOptions(clerk_user_id=job.sources.user_id, task_id=job.task.id, should_stop=job.should_stop)
+    artifacts, reused = run_slides(inputs, options, until="render")
     return step_result(artifacts, reused)
 
 
-class DescribePages(SourceInput):
+class DescribePages(SourceInput, SimilaritySpec):
     model: str = Field(min_length=1, pattern=r"\S")
     provider: str = ""
-    similarity_threshold: int = Field(default=SlidesSpec().similarity_threshold, ge=0, strict=True)
 
 
-def _current_pages(sources: Sources) -> tuple[str, list[SourceFile]]:
+def _current_pages(sources: Sources) -> list[SourceFile]:
     directory = os.path.join(sources.folder, "slides_img")
     files = UniversalFileHandler.list_files(directory, strict=True)
     pages = [path for path in files if slide_splitter(os.path.basename(path))]
@@ -99,7 +103,7 @@ def _current_pages(sources: Sources) -> tuple[str, list[SourceFile]]:
             inputs = lineage.get("inputs", []) if isinstance(lineage, dict) else lineage or []
             if {ref["key"] for ref in inputs if ref.get("kind") == "source.slides"} != keys:
                 raise ops.conflict(message)
-    return directory, slides
+    return slides
 
 
 def _check_pages(request: DescribePages, call: ops.OperationCall) -> None:
@@ -118,28 +122,33 @@ def _check_pages(request: DescribePages, call: ops.OperationCall) -> None:
     check=_check_pages,
 )
 def describe_pages(job: SourceJob) -> dict:
-    directory, slides = _current_pages(job.sources)
+    slides = _current_pages(job.sources)
     job.progress("analyzing_slides", 5)
-    selected, warnings = dedup_slides(directory, job.params["similarity_threshold"], job.task.id)
-    _, tokens, failures, artifact = generate_picture_descriptions_for_folder(
-        image_folder=directory,
-        splitter=slide_splitter,
+    inputs = SlidesInputs(
+        job.sources.folder,
+        [slide.path for slide in slides],
+        [slide.original_name for slide in slides],
+        SlidesSpec.model_validate(job.params),
+        strict=True,
+    )
+    options = image_options(
         model=job.params["model"],
         provider=job.params["provider"],
         task_id=job.task.id,
         clerk_user_id=job.sources.user_id,
-        selected_files=selected,
-        progress_start=5,
-        progress_end=95,
-        should_cancel=job.should_stop,
-        page_key_transform=_slides_page_key_transform(
-            [slide.original_name for slide in slides], [slide.path for slide in slides], strict=True
-        ),
+        should_stop=job.should_stop,
+        on_progress=image_progress(5, 95, lambda percent: job.progress("analyzing_slides", percent)),
     )
-    if artifact is None:
+    result = run_slides(inputs, options, given={"render": ([], True)})
+    if result.artifact is None:
         raise RuntimeError("Could not register slides.page_analysis. Retry this step.")
-    reused = not tokens and not failures and not list_task_calls(job.sources.user_id, [job.task.id])
-    return step_result([artifact], reused, tokens, failed_images=failures, warnings=warnings)
+    return step_result(
+        [result.artifact],
+        result.reused,
+        result.total_tokens,
+        failed_images=result.failed_images,
+        warnings=result.warnings,
+    )
 
 
 class PageTextResult(BaseModel):

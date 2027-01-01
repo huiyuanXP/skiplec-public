@@ -42,7 +42,7 @@ FastAPI serves stateless Streamable HTTP with JSON responses at `POST /api/mcp` 
 
 ## Tools and results
 
-`tools/list` walks `describe_operations()` and filters by scope; read-only tokens list read operations only. Names, descriptions and input and output schemas come from the declarations. For propose-tier write tools, `outputSchema` is `PendingProposal`. The tool list reflects declaration-level permissions only; specific targets are checked at execution time.
+`tools/list` walks `describe_operations()`, skips plugins disabled for the current account and filters by scope. Read-only tokens list read operations only. Operations marked `plugin_only` require a plugin identity. Names, descriptions and input and output schemas come from the declarations. For propose-tier write tools, `outputSchema` is `PendingProposal`. The kernel checks specific targets at execution time.
 
 | MCP field | Value |
 | --- | --- |

@@ -19,8 +19,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
-import { OUTPUT_LIMITS } from '../frontend/agents/outputLimits.ts'
-import { parseBranch, parseExplanation } from '../frontend/agents/vibeStudy/format.ts'
+import { parseBranch, parseExplanation } from '../agents/vibeStudy/format.ts'
 import {
   coverageIssue,
   diagramCounts,
@@ -38,6 +37,7 @@ import {
   summaryAttributionIssue,
   termsWithoutBox,
   textLanguageIssue,
+  turnOutcome,
 } from './vibe-live-checks.mjs'
 
 const args = parseArgs(process.argv.slice(2))
@@ -215,91 +215,413 @@ async function readNoteText(taskId, seedPath = null) {
   return ''
 }
 
-function attachStreamCapture(page) {
-  const streams = []
+function describeError(body) {
+  const detail = body?.detail ?? body?.error ?? body
+  if (typeof detail === 'string') return detail
+  try {
+    return JSON.stringify(detail)
+  } catch {
+    return String(detail)
+  }
+}
+
+function parseSseFrames(body) {
+  return String(body || '')
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line.slice(6))]
+      } catch {
+        return []
+      }
+    })
+}
+
+function attachTurnCapture(page) {
+  const turns = []
+  const framesByTurnId = new Map()
+  const settledByTurnId = new Map()
+
   page.on('response', (response) => {
-    if (!response.url().includes('/api/chat/pi/api/stream')) return
+    let url
+    try {
+      url = new URL(response.url())
+    } catch {
+      return
+    }
+    const method = response.request().method()
+    const postMatch = url.pathname.match(/^\/api\/vibe-study\/notes\/([^/]+)\/turns$/)
+    if (!postMatch || method !== 'POST') return
     let requestBody = {}
     try {
       requestBody = response.request().postDataJSON() || {}
     } catch {
-    /* ignore unparsable or unavailable response */
-  }
+      /* ignore unparsable request body */
+    }
     const entry = {
-      status: response.status(),
-      model: requestBody?.model?.id,
-      provider: requestBody?.model?.provider,
-      maxTokens: requestBody?.options?.maxTokens,
+      id: null,
+      task_id: decodeURIComponent(postMatch[1]),
+      kind: requestBody?.input?.kind ?? null,
+      model: requestBody?.model ?? null,
+      provider: requestBody?.provider ?? null,
+      thinking: requestBody?.thinking ?? null,
+      http_status: response.status(),
+      turn_status: null,
+      error: null,
+      read_error: null,
+      settled: null,
+      ready: null,
     }
     entry.ready = (async () => {
       try {
-        const body = await response.text()
-        entry.events = body
-          .split('\n')
-          .filter((line) => line.startsWith('data: '))
-          .flatMap((line) => {
-            try {
-              return [JSON.parse(line.slice(6))]
-            } catch {
-              return []
-            }
-          })
-      } catch (error) {
-        entry.error = String(error)
+        const body = await response.json()
+        if (!response.ok()) {
+          entry.error = describeError(body)
+          return
+        }
+        const turn = body?.turn ?? body
+        if (turn?.id) entry.id = String(turn.id)
+        if (turn?.model) entry.model = turn.model
+        if (turn?.provider) entry.provider = turn.provider
+        if (turn?.status) entry.turn_status = turn.status
+        if (turn?.input?.kind) entry.kind = turn.input.kind
+      } catch (failure) {
+        entry.error = String(failure)
       }
     })()
-    streams.push(entry)
+    turns.push(entry)
   })
-  const textOf = (entry) =>
-    (entry.events || [])
-      .filter((event) => event.type === 'text_delta')
-      .map((event) => event.delta)
-      .join('')
+
+  // Read a turn's stored events from Node: a settled turn answers at once with its full
+  // event list and the settled frame that carries its result, usage and content.
+  async function readTurnEvents(turnId, timeout) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeout)
+    try {
+      const response = await fetch(
+        `${baseUrl}/api/agent/turns/${encodeURIComponent(turnId)}/events?after=0`,
+        { headers: { Accept: 'text/event-stream' }, signal: controller.signal },
+      )
+      const body = await response.text()
+      if (!response.ok) {
+        throw new Error(`Turn events HTTP ${response.status}: ${describeError(body).slice(0, 200)}`)
+      }
+      const frames = parseSseFrames(body)
+      const settled = [...frames].reverse().find((frame) => frame?.type === 'settled') ?? null
+      return { frames, settled }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function settleTurn(entry, timeout) {
+    if (!entry.id) return
+    if (settledByTurnId.has(entry.id)) {
+      entry.settled = settledByTurnId.get(entry.id)
+      return
+    }
+    try {
+      const { frames, settled } = await readTurnEvents(entry.id, timeout)
+      framesByTurnId.set(entry.id, frames)
+      entry.read_error = null
+      entry.settled = settled
+      if (settled) settledByTurnId.set(entry.id, settled)
+    } catch (failure) {
+      entry.read_error = String(failure)
+    }
+  }
+
+  const settledFor = (entry) => settledByTurnId.get(entry.id) ?? entry.settled ?? null
+  const ready = async (timeout = 10_000) => {
+    let timer
+    await Promise.race([
+      Promise.allSettled(turns.map((entry) => entry.ready)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeout)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  const waitForSubmissions = async (minCount, timeout = 15_000) => {
+    const deadline = Date.now() + timeout
+    while (turns.length < minCount && Date.now() < deadline) await sleep(100)
+    await ready(Math.max(0, deadline - Date.now()))
+  }
+  const textOf = (entry) => {
+    const settled = settledFor(entry)
+    const content = settled?.result?.content
+    if (typeof content === 'string' && content.trim()) return content
+    let text = ''
+    for (const frame of framesByTurnId.get(entry.id) ?? []) {
+      const event = frame?.event ?? frame
+      if (event?.type === 'reset') text = ''
+      else if (event?.type === 'text' && typeof event.delta === 'string') text += event.delta
+    }
+    return text
+  }
+  const details = (fromIndex = 0) =>
+    turns.slice(fromIndex).map((entry) => {
+      const settled = settledFor(entry)
+      const outcome = turnOutcome(settled?.result ?? null, settled?.status ?? entry.turn_status ?? null)
+      let reason = outcome.reason
+      let error = outcome.error
+      if (!settled && (entry.error || entry.read_error || entry.http_status >= 400)) {
+        reason = 'error'
+        error = error ?? entry.error ?? entry.read_error ?? `HTTP ${entry.http_status}`
+      }
+      return {
+        status: entry.http_status,
+        turn_id: entry.id,
+        kind: entry.kind,
+        model: entry.model,
+        provider: entry.provider,
+        thinking: entry.thinking,
+        turn_status: outcome.status,
+        reason,
+        error,
+        error_kind: outcome.error_kind,
+        save_error: outcome.save_error,
+        output_truncated: outcome.output_truncated,
+        input_tokens: outcome.input_tokens,
+        output_tokens: outcome.output_tokens,
+        cache_read_tokens: outcome.cache_read_tokens,
+        cost: outcome.cost,
+        text_chars: outcome.text_chars,
+      }
+    })
   return {
-    streams,
-    async settle() {
-      await Promise.all(streams.map((entry) => entry.ready))
+    turns,
+    submissionCount: () => turns.length,
+    ready,
+    waitForSubmissions,
+    async settle(timeout = 15_000) {
+      await ready(timeout)
+      await Promise.allSettled(turns.map((entry) => settleTurn(entry, timeout)))
     },
     lastText(fromIndex = 0) {
-      for (let index = streams.length - 1; index >= fromIndex; index -= 1) {
-        const text = textOf(streams[index])
+      for (let index = turns.length - 1; index >= fromIndex; index -= 1) {
+        const text = textOf(turns[index])
         if (text.trim()) return text
       }
       return ''
     },
-    summary() {
-      const turn = (entry) => {
-        const terminal = [...(entry.events || [])].reverse().find((event) => event.type === 'done' || event.type === 'error')
-        const usage = terminal?.usage || {}
-        const text = textOf(entry)
-        return {
-          status: entry.status,
-          model: entry.model,
-          maxTokens: entry.maxTokens,
-          reason: terminal?.type === 'error' ? 'error' : (terminal?.reason ?? null),
-          error: terminal?.errorMessage ?? entry.error ?? null,
-          input_tokens: Number(usage.input || 0),
-          output_tokens: Number(usage.output || 0),
-          cache_read_tokens: Number(usage.cacheRead || 0),
-          cost: Number(usage.cost?.total || 0),
-          text_chars: text.length,
-        }
-      }
-      const turns = streams.map(turn)
-      const last = turns.at(-1)
+    summary(fromIndex = 0) {
+      const turnDetails = details(fromIndex)
+      const last = turnDetails.at(-1)
+      const failed = turnDetails.find((item) => item.reason === 'error' || item.status >= 400)
       return {
-        turns: turns.length,
-        prompt_tokens: turns.reduce((sum, item) => sum + item.input_tokens, 0),
-        completion_tokens: turns.reduce((sum, item) => sum + item.output_tokens, 0),
-        cache_read_tokens: turns.reduce((sum, item) => sum + item.cache_read_tokens, 0),
-        cost: turns.reduce((sum, item) => sum + item.cost, 0),
+        turns: turnDetails.length,
+        prompt_tokens: turnDetails.reduce((sum, item) => sum + item.input_tokens, 0),
+        completion_tokens: turnDetails.reduce((sum, item) => sum + item.output_tokens, 0),
+        cache_read_tokens: 0,
+        cost: turnDetails.reduce((sum, item) => sum + item.cost, 0),
         stop_reason: last?.reason ?? null,
-        reasons: turns.map((item) => item.reason),
-        max_tokens: [...new Set(turns.map((item) => item.maxTokens))],
-        error: turns.find((item) => item.reason === 'error')?.error ?? null,
-        turn_details: turns,
+        reasons: turnDetails.map((item) => item.reason),
+        error: failed?.error ?? null,
+        turn_details: turnDetails,
       }
     },
+  }
+}
+
+async function hasVisible(locator) {
+  if ((await locator.count().catch(() => 0)) === 0) return false
+  return locator.first().isVisible().catch(() => false)
+}
+
+async function activeAlertText(page) {
+  const alert = page.locator('[role="alert"]')
+  if ((await alert.count().catch(() => 0)) === 0) return ''
+  return (await alert.first().innerText().catch(() => '')).trim()
+}
+
+async function waitForControl(page, role, name, timeout = 60_000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await hasVisible(page.getByRole(role, { name }))) return true
+    await sleep(200)
+  }
+  return false
+}
+
+async function waitForStopControl(page, timeout = 60_000) {
+  return waitForControl(page, 'button', 'Stop', timeout)
+}
+
+async function waitForResumedExplanation(page, timeout = 60_000) {
+  const deadline = Date.now() + timeout
+  let running = false
+  while (Date.now() < deadline) {
+    if (await hasVisible(page.getByRole('button', { name: 'Regenerate' }))) return { kind: 'finished' }
+    const alert = await activeAlertText(page)
+    if (alert) return { kind: 'error', error: alert }
+    if (await hasVisible(page.getByRole('button', { name: 'Stop' }))) {
+      running = true
+      if (await explanationDraftVisible(page)) return { kind: 'running', draft: true }
+    }
+    await sleep(300)
+  }
+  return running ? { kind: 'running', draft: false } : { kind: 'timeout' }
+}
+
+/** Whether the running explanation panel already shows a draft step trail, summary text or diagram. */
+async function explanationDraftVisible(page) {
+  return page
+    .evaluate(() => {
+      const isVisible = (element) => {
+        if (!element) return false
+        const rect = element.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) return false
+        const style = getComputedStyle(element)
+        return style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity) !== 0
+      }
+      const status = Array.from(document.querySelectorAll('[role="status"]')).find(
+        (element) =>
+          isVisible(element) &&
+          /Reading your lecture materials|Drawing\.\.\.|正在阅读你的课件|正在画图/.test(element.textContent || ''),
+      )
+      if (!status) return false
+      const root = status.parentElement?.parentElement
+      if (!root) return false
+      if (
+        Array.from(root.querySelectorAll('button')).some(
+          (button) =>
+            isVisible(button) && /^(Steps \(\d+\)|\d+ 个步骤)$/.test((button.textContent || '').trim()),
+        )
+      ) {
+        return true
+      }
+      if (Array.from(root.querySelectorAll('[data-testid="vibe-diagram"]')).some(isVisible)) return true
+      return Array.from(root.querySelectorAll('p')).some(
+        (paragraph) =>
+          paragraph !== status &&
+          !paragraph.contains(status) &&
+          isVisible(paragraph) &&
+          (paragraph.textContent || '').trim().length > 0,
+      )
+    })
+    .catch(() => false)
+}
+
+/** Wait for the explanation draft before the refresh so both screenshots show the draft continuing. */
+async function waitForExplanationDraft(page, timeout = 20_000) {
+  const deadline = Date.now() + timeout
+  let running = false
+  while (Date.now() < deadline) {
+    if (
+      (await hasVisible(page.locator('[data-study-summary]'))) ||
+      (await hasVisible(page.getByRole('button', { name: 'Regenerate' })))
+    ) {
+      return { kind: 'finished', running, draft: false }
+    }
+    const alert = await activeAlertText(page)
+    if (alert) return { kind: 'error', running, draft: false, error: alert }
+    if (await hasVisible(page.getByRole('button', { name: 'Stop' }))) {
+      running = true
+      if (await explanationDraftVisible(page)) return { kind: 'draft', running, draft: true }
+    }
+    await sleep(300)
+  }
+  return { kind: 'timeout', running, draft: false }
+}
+
+async function ensureDeepDiveTab(page, timeout = 15_000) {
+  try {
+    await page.getByRole('tab', { name: 'Deep dive', selected: true }).waitFor({ state: 'visible', timeout })
+    return true
+  } catch {
+    await page.getByRole('tab', { name: 'Deep dive' }).click({ timeout: 5_000 }).catch(() => undefined)
+    return false
+  }
+}
+
+async function waitForResumedBranch(
+  page,
+  { taskId, deepNode, beforeNodes, followUpsBefore = null, timeout = 60_000 },
+) {
+  const tabRestored = await ensureDeepDiveTab(page)
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await hasVisible(page.getByRole('button', { name: 'Stop' }))) {
+      return { kind: 'running', tab_restored: tabRestored }
+    }
+    const alert = await activeAlertText(page)
+    if (alert) return { kind: 'error', error: alert, tab_restored: tabRestored }
+    const tree = await api(`/api/vibe-study/notes/${encodeURIComponent(taskId)}/tree`)
+    const nodes = tree.data?.nodes || []
+    if (followUpsBefore) {
+      const node = deepNode ? nodes.find((entry) => entry.id === deepNode.id) : nodes[0]
+      const followUp = node?.follow_ups?.find((turn) => !followUpsBefore.has(turn.id))
+      if (followUp) {
+        const section = page.locator(
+          `article[data-question-id="${deepNode?.id ?? node?.id}"] section[data-question-id="${node?.id}-${followUp.id}"]`,
+        )
+        if ((await section.count().catch(() => 0)) > 0) {
+          return { kind: 'finished', tab_restored: tabRestored }
+        }
+      }
+    } else {
+      const newNode = nodes.find((node) => !beforeNodes.has(node.id))
+      if (newNode) {
+        const article = page.locator(`article[data-question-id="${newNode.id}"]`)
+        if ((await article.count().catch(() => 0)) > 0) {
+          return { kind: 'finished', tab_restored: tabRestored }
+        }
+      }
+    }
+    await sleep(400)
+  }
+  return { kind: 'timeout', tab_restored: tabRestored }
+}
+
+async function waitForResumedRetell(page, { expectedText, timeout = 60_000 }) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const box = page.getByRole('textbox', { name: 'Your retelling' })
+    if (await hasVisible(box)) {
+      const value = await box.inputValue().catch(() => '')
+      const restored = value === expectedText
+      if (await hasVisible(page.getByRole('button', { name: 'Checking...' }))) {
+        return { kind: 'running', retelling_restored: restored }
+      }
+      if ((await page.getByText('You got the idea.').count().catch(() => 0)) > 0) {
+        return { kind: 'finished', retelling_restored: restored }
+      }
+      if ((await page.getByText('Not quite yet.').count().catch(() => 0)) > 0) {
+        return { kind: 'finished', retelling_restored: restored }
+      }
+      const alert = await activeAlertText(page)
+      if (alert) return { kind: 'error', error: alert, retelling_restored: restored }
+    }
+    await sleep(300)
+  }
+  return { kind: 'timeout', retelling_restored: false }
+}
+
+async function refreshAndResume({ page, capture, flowDir, prefix, action, waitResumed, expectedSubmissions = 1 }) {
+  await capture.waitForSubmissions(expectedSubmissions)
+  await page.screenshot({ path: path.join(flowDir, `${prefix}-before-refresh.png`), fullPage: true })
+  const submissionsBefore = capture.submissionCount()
+  const turnIdsBefore = capture.turns.map((entry) => entry.id)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const resumed = await waitResumed()
+  await page.screenshot({ path: path.join(flowDir, `${prefix}-after-refresh.png`), fullPage: true })
+  const submissionsAfter = capture.submissionCount()
+  const sameTurns =
+    turnIdsBefore.length === submissionsAfter &&
+    turnIdsBefore.every((id, index) => capture.turns[index]?.id === id)
+  const restored = ['running', 'finished', 'error'].includes(resumed.kind)
+  const retelling = resumed.retelling_restored !== false
+  const tab = resumed.tab_restored !== false
+  return {
+    action,
+    before_screenshot: `${prefix}-before-refresh.png`,
+    after_screenshot: `${prefix}-after-refresh.png`,
+    ...resumed,
+    submitted_again: submissionsAfter - submissionsBefore,
+    same_turns: sameTurns,
+    resumed: restored && retelling && tab && submissionsAfter === submissionsBefore && sameTurns,
   }
 }
 
@@ -705,12 +1027,12 @@ async function runExplain(browser, { taskId, label, model, run, out, language, n
   let error = null
   let capture = null
   let diagram = { files: [], geometry: [], narrow: null }
-  let streams = { turns: 0, prompt_tokens: 0, completion_tokens: 0, cache_read_tokens: 0, cost: 0, stop_reason: null, reasons: [], max_tokens: [], error: null, turn_details: [] }
+  let streams = { turns: 0, prompt_tokens: 0, completion_tokens: 0, cache_read_tokens: 0, cost: 0, stop_reason: null, reasons: [], error: null, turn_details: [] }
   let explanation = null
   try {
     await resetExplanation(taskId)
     ;({ context, page } = await openVibePage(browser, taskId, model))
-    capture = attachStreamCapture(page)
+    capture = attachTurnCapture(page)
     await page.getByRole('button', { name: 'Explain this note' }).click()
     const outcome = await waitForExplanationEnd(page, timeoutMs)
     if (outcome.status === 'error') error = outcome.error
@@ -734,10 +1056,6 @@ async function runExplain(browser, { taskId, label, model, run, out, language, n
   if (!error && diagramRejected) error = diagramRejected
   const savedDiagramError = explanation ? savedDiagramIssue(explanation.diagram) : null
   if (!error) error = savedDiagramError
-  const expectedMaxTokens = OUTPUT_LIMITS.explain
-  if (!error && streams.max_tokens.some((value) => value !== expectedMaxTokens)) {
-    error = `Expected maxTokens ${expectedMaxTokens} on every provider turn, got ${JSON.stringify(streams.max_tokens)}`
-  }
   if (explanation && !error) error = languageIssue(explanation, language)
   if (!error) error = explanationIssue(explanation, streams)
   if (!error && noteText) error = coverageIssue(noteText, reply)
@@ -866,7 +1184,6 @@ function failedMatrixResult({ taskId, label, model, run, language, error, starte
     cost: 0,
     stop_reason: null,
     reasons: [],
-    max_tokens: [],
     error,
     turn_details: [],
     note_language: language,
@@ -1143,15 +1460,33 @@ async function runFlow(browser) {
     await page.goto(`/html-notes?note=${encodeURIComponent(fresh.task_id)}&panel=vibe`, { waitUntil: 'networkidle', timeout: 60_000 })
     await page.getByRole('button', { name: 'Explain this note' }).waitFor({ state: 'visible', timeout: 45_000 })
     await waitForVibeModel(page, flowModel)
-    const explainCapture = attachStreamCapture(page)
+    const explainCapture = attachTurnCapture(page)
     const explainStarted = Date.now()
     let explainOutcome = null
     let explainAttempts = 0
+    let explainRefresh = null
     const explainAttemptFailures = []
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       explainAttempts = attempt
-      const attemptStreamIndex = explainCapture.streams.length
+      const attemptStreamIndex = explainCapture.turns.length
       await page.getByRole('button', { name: 'Explain this note' }).click()
+      if (attempt === 1) {
+        const draftBeforeRefresh = await waitForExplanationDraft(page, 20_000)
+        await log(`explain draft before refresh: ${draftBeforeRefresh.kind}`)
+        explainRefresh = await refreshAndResume({
+          page,
+          capture: explainCapture,
+          flowDir,
+          prefix: 'explain',
+          action: 'explain',
+          waitResumed: () => waitForResumedExplanation(page),
+        })
+        explainRefresh.running_before = draftBeforeRefresh.running
+        explainRefresh.draft_before_refresh = draftBeforeRefresh
+        if (!draftBeforeRefresh.running && draftBeforeRefresh.kind !== 'finished') {
+          explainRefresh.resumed = false
+        }
+      }
       explainOutcome = await waitForExplanationEnd(page, timeoutMs)
       if (explainOutcome?.error) {
         await explainCapture.settle()
@@ -1190,6 +1525,7 @@ async function runFlow(browser) {
         {
           outcome: explainOutcome,
           attempt_failures: explainAttemptFailures,
+          refresh: explainRefresh,
           streams: explainStreams,
           explanation,
           summary: explanation?.summary ?? null,
@@ -1220,6 +1556,10 @@ async function runFlow(browser) {
       [flowGeometryError, flowNarrowGeometryError && `narrow: ${flowNarrowGeometryError}`]
         .filter(Boolean)
         .join('; ') || null
+    const explainRefreshError =
+      explainRefresh && !explainRefresh.resumed
+        ? `Refresh did not resume the explanation: ${JSON.stringify(explainRefresh)}`
+        : null
     const flowExplainOk =
       explainOutcome.status === 'ok' &&
       !flowExplanationIssue &&
@@ -1228,7 +1568,8 @@ async function runFlow(browser) {
       !explainSavedDiagramError &&
       !explainCoverageIssue &&
       !explainAttribution &&
-      !flowGeometryCombinedError
+      !flowGeometryCombinedError &&
+      !explainRefreshError
     const flowExplainError =
       explainOutcome.status === 'error'
         ? explainOutcome.error
@@ -1239,6 +1580,7 @@ async function runFlow(browser) {
           explainCoverageIssue ||
           explainAttribution ||
           flowGeometryCombinedError ||
+          explainRefreshError ||
           null
     steps.push({
       step: 'vibe-explain',
@@ -1248,6 +1590,8 @@ async function runFlow(browser) {
         outcome: explainOutcome,
         attempts: explainAttempts,
         explain_attempt_failures: explainAttemptFailures,
+        refresh: explainRefresh,
+        refresh_error: explainRefreshError,
         streams: explainStreams,
         error: flowExplainError,
         language: flowNoteLanguage,
@@ -1287,11 +1631,30 @@ async function runFlow(browser) {
       (flowNoteLanguage === 'zh'
         ? '解释这篇笔记的主线，并把其中两个概念联系起来。'
         : 'Explain the main idea of this note and connect two of its concepts.')
-    const deepCapture = attachStreamCapture(page)
+    const deepCapture = attachTurnCapture(page)
     const deepStarted = Date.now()
     const deepInput = page.getByRole('textbox', { name: 'Ask about this note' }).last()
     await deepInput.fill(deepQuestion)
     await deepInput.press('Enter')
+    const deepRunningBefore = await waitForStopControl(page, 60_000)
+    const deepRefresh = await refreshAndResume({
+      page,
+      capture: deepCapture,
+      flowDir,
+      prefix: 'deep-dive',
+      action: 'deep-dive',
+      waitResumed: () =>
+        waitForResumedBranch(page, {
+          taskId: fresh.task_id,
+          deepNode: null,
+          beforeNodes: new Set((treeBefore.data?.nodes || []).map((node) => node.id)),
+        }),
+    })
+    deepRefresh.running_before = deepRunningBefore
+    if (!deepRunningBefore) deepRefresh.resumed = false
+    const deepRefreshError = deepRefresh.resumed
+      ? null
+      : `Refresh did not resume the deep dive: ${JSON.stringify(deepRefresh)}`
     let deepError = null
     let deepFinished = false
     let deepAttempts = 0
@@ -1371,7 +1734,8 @@ async function runFlow(browser) {
       deepSavedDiagramError ||
       deepLanguageError ||
       deepDiagramError ||
-      deepGeometryError
+      deepGeometryError ||
+      deepRefreshError
     await page.screenshot({ path: path.join(flowDir, '04-deep-dive.png'), fullPage: true })
     steps.push({
       step: 'vibe-deep-dive',
@@ -1380,6 +1744,8 @@ async function runFlow(browser) {
       detail: {
         error: deepStepError,
         attempts: deepAttempts,
+        refresh: deepRefresh,
+        refresh_error: deepRefreshError,
         streams: deepStreams,
         nodes: treeDeep.data?.nodes?.length ?? null,
         language: flowNoteLanguage,
@@ -1397,7 +1763,7 @@ async function runFlow(browser) {
     })
 
     // Follow-up on the root card.
-    const followCallsBefore = deepCapture.streams.length
+    const followCallsBefore = deepCapture.turns.length
     const card = deepNode
       ? page.locator(`article[data-question-id="${deepNode.id}"]`)
       : page.locator('article').first()
@@ -1411,6 +1777,27 @@ async function runFlow(browser) {
           : 'Give a concrete example of that relationship.'),
     )
     await followInput.press('Enter')
+    const followRunningBefore = await waitForStopControl(page, 60_000)
+    const followRefresh = await refreshAndResume({
+      page,
+      capture: deepCapture,
+      flowDir,
+      prefix: 'follow-up',
+      action: 'follow-up',
+      expectedSubmissions: followCallsBefore + 1,
+      waitResumed: () =>
+        waitForResumedBranch(page, {
+          taskId: fresh.task_id,
+          deepNode,
+          beforeNodes: new Set(),
+          followUpsBefore,
+        }),
+    })
+    followRefresh.running_before = followRunningBefore
+    if (!followRunningBefore) followRefresh.resumed = false
+    const followRefreshError = followRefresh.resumed
+      ? null
+      : `Refresh did not resume the follow-up: ${JSON.stringify(followRefresh)}`
     let followError = null
     let followFinished = false
     let followAttempts = 0
@@ -1449,8 +1836,7 @@ async function runFlow(browser) {
     }
     const followElapsed = Number(((Date.now() - followStarted) / 1000).toFixed(1))
     await deepCapture.settle()
-    const followSummary = deepCapture.summary()
-    const followTurnStreams = deepCapture.streams.slice(followCallsBefore)
+    const followSummary = deepCapture.summary(followCallsBefore)
     const followReply = deepCapture.lastText(followCallsBefore)
     const followRejected = followReply ? parseBranch(followReply).diagramIssue : null
     const treeAfterFollow = await api(`/api/vibe-study/notes/${encodeURIComponent(fresh.task_id)}/tree`)
@@ -1496,7 +1882,8 @@ async function runFlow(browser) {
       followSavedDiagramError ||
       followLanguageError ||
       followDiagramError ||
-      followGeometryError
+      followGeometryError ||
+      followRefreshError
     await page.screenshot({ path: path.join(flowDir, '05-follow-up.png'), fullPage: true })
     steps.push({
       step: 'vibe-follow-up',
@@ -1505,12 +1892,12 @@ async function runFlow(browser) {
       detail: {
         error: followStepError,
         attempts: followAttempts,
+        refresh: followRefresh,
+        refresh_error: followRefreshError,
         streams: {
-          turns: followTurnStreams.length,
-          prompt_tokens: followTurnStreams.reduce((sum, entry) => sum + (entry.events || []).reduce((s, ev) => s + (ev.type === 'done' ? Number(ev.usage?.input || 0) : 0), 0), 0),
-          completion_tokens: followTurnStreams.reduce((sum, entry) => sum + (entry.events || []).reduce((s, ev) => s + (ev.type === 'done' ? Number(ev.usage?.output || 0) : 0), 0), 0),
-          total_streams: deepCapture.streams.length,
-          total_summary: followSummary.turns,
+          ...followSummary,
+          total_streams: deepCapture.turns.length,
+          total_summary: deepCapture.summary().turns,
         },
         language: flowNoteLanguage,
         language_error: followLanguageError,
@@ -1544,7 +1931,7 @@ async function runFlow(browser) {
       }
     }
     if (!retellReady) throw new Error('Could not fill the retelling box after the panel settled')
-    const retellCapture = attachStreamCapture(page)
+    const retellCapture = attachTurnCapture(page)
     const retellStarted = Date.now()
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
@@ -1560,6 +1947,20 @@ async function runFlow(browser) {
         }
       }
     }
+    const retellRunningBefore = await waitForControl(page, 'button', 'Checking...', 60_000)
+    const retellRefresh = await refreshAndResume({
+      page,
+      capture: retellCapture,
+      flowDir,
+      prefix: 'retell',
+      action: 'retell',
+      waitResumed: () => waitForResumedRetell(page, { expectedText: retellInput }),
+    })
+    retellRefresh.running_before = retellRunningBefore
+    if (!retellRunningBefore) retellRefresh.resumed = false
+    const retellRefreshError = retellRefresh.resumed
+      ? null
+      : `Refresh did not resume the retelling check: ${JSON.stringify(retellRefresh)}`
     let retellOutcome = null
     let retellAttempts = 0
     for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -1600,11 +2001,23 @@ async function runFlow(browser) {
     const retellStreams = retellCapture.summary()
     const retells = await api(`/api/vibe-study/notes/${encodeURIComponent(fresh.task_id)}/retell`)
     await page.screenshot({ path: path.join(flowDir, '06-retell.png'), fullPage: true })
+    const retellOutcomeError = retellOutcome.startsWith('error:') ? retellOutcome : null
+    const retellStepError = retellOutcomeError || retellRefreshError
     steps.push({
       step: 'vibe-retell',
-      status: retellOutcome === 'correct' || retellOutcome === 'incorrect' ? 'ok' : 'failed',
+      status: retellOutcome === 'correct' || retellOutcome === 'incorrect'
+        ? retellStepError ? 'failed' : 'ok'
+        : 'failed',
       elapsed_s: retellElapsed,
-      detail: { outcome: retellOutcome, attempts: retellAttempts, streams: retellStreams, saved_entries: retells.data?.entries?.length ?? null },
+      detail: {
+        outcome: retellOutcome,
+        attempts: retellAttempts,
+        refresh: retellRefresh,
+        refresh_error: retellRefreshError,
+        streams: retellStreams,
+        saved_entries: retells.data?.entries?.length ?? null,
+        error: retellStepError,
+      },
     })
     const report = flowReport({ baseUrl, pdf: args.pdf, note: generated, steps })
     await writeFile(path.join(flowDir, 'flow.json'), JSON.stringify(report, null, 2))

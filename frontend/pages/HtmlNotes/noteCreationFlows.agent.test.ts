@@ -104,6 +104,32 @@ it('sends single mode with every upload of an external Agent whole-note generati
   }
 })
 
+it('keeps suggest_points false when a rejected Agent model is replaced', async () => {
+  const rejection = new ApiError('Rejected', 422, 'Unprocessable', {
+    code: 'model_unavailable',
+    endpoint_id: 'agent:codex',
+    model: 'gpt-5-codex',
+  })
+  client.postForm.mockRejectedValueOnce(rejection)
+  const { deps, notes } = setup()
+  const flow = create(deps, {
+    files: [recording],
+    noteModel: 'gpt-5-codex',
+    noteProvider: 'agent:codex',
+    mode: 'single',
+    explainPoints: false,
+  })
+  await vi.waitFor(() => expect(notes()[0]?.stages?.find((stage) => stage.name === 'note')?.status).toBe('error'))
+  expect(form(0).get('suggest_points')).toBe('false')
+
+  await handleRetryStageFlow(notes()[0].id, 'note', deps, { model: 'other', provider: 'B' })
+  await flow
+
+  expect(client.postForm).toHaveBeenCalledTimes(2)
+  expect(form(1).get('note_model')).toBe('other')
+  expect(form(1).get('suggest_points')).toBe('false')
+})
+
 it('sends the chapter source for a chaptered Agent and drops the Agent fields when choosing an Endpoint', async () => {
   const rejection = new ApiError('Rejected', 422, 'Unprocessable', {
     code: 'model_unavailable',

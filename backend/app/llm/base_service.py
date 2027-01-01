@@ -112,8 +112,8 @@ class BaseGPTService(ABC):
                     formatted.append({"role": role, "content": content})
         return formatted
 
+    @staticmethod
     def create_messages(
-        self,
         picture_files: list[str] | None = None,
         prompt: str = "",
     ) -> list[dict[str, Any]]:

@@ -1440,7 +1440,7 @@ def _context_with_task_transcription(
         context,
         recording=replace(
             context.recording,
-            spec=replace(context.recording.spec, transcription=selection),
+            spec=context.recording.spec.model_copy(update={"transcription": selection}),
         ),
     )
 

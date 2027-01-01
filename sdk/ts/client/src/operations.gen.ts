@@ -18,6 +18,7 @@ export type TaskType =
   | 'cheatsheet_generation'
   | 'relation_extraction'
   | 'term_extraction'
+  | 'plugin'
   | 'account_export'
   | 'paper_parse'
   | 'note'
@@ -55,10 +56,23 @@ export type Grade = 'again' | 'hard' | 'good' | 'easy'
 export type ErrorCause = 'structural_gap' | 'misunderstanding' | 'application_error' | 'metacognitive_error'
 export type PointSort = 'term' | 'mastery' | 'next_review' | 'last_answered'
 export type ListPaperFoldersRequest = Record<string, never>
+export type ListPlugins = Record<string, never>
 export type GetSuggestedPrompts = Record<string, never>
 export type ListSources = Record<string, never>
 
 export interface Operations {
+  'agent.cancel': {
+    input: TurnRequest
+    output: AgentTurn
+  }
+  'agent.get': {
+    input: GetAgent
+    output: AgentResult
+  }
+  'agent.start': {
+    input: StartAgent
+    output: AgentTurn
+  }
   'artifact.diff': {
     input: DiffArtifacts
     output: ArtifactDiff
@@ -187,6 +201,10 @@ export interface Operations {
     input: VoidAnswer
     output: VoidAnswerResponse
   }
+  'model.invoke': {
+    input: InvokeModel
+    output: ModelReply
+  }
   'note.apply_edit': {
     input: ApplyEdit
     output: AppliedEdit
@@ -266,6 +284,18 @@ export interface Operations {
   'paper.update_folder': {
     input: UpdatePaperFolderRequest
     output: PaperFolderResponse
+  }
+  'plugin.list': {
+    input: ListPlugins
+    output: PluginList
+  }
+  'plugin.retry_events': {
+    input: PluginRequest
+    output: RetriedEvents
+  }
+  'plugin.set_enabled': {
+    input: SetEnabled
+    output: PluginView
   }
   'plugin_document.delete': {
     input: DocumentId
@@ -391,6 +421,53 @@ export interface Operations {
     input: VideoFramesRequest
     output: SourceResponse
   }
+}
+export interface TurnRequest {
+  turn_id: string
+}
+export interface AgentTurn {
+  turn_id: string
+  session_id: string
+  status: 'queued' | 'running' | 'completed' | 'stopped' | 'failed'
+}
+export interface GetAgent {
+  turn_id: string
+  after?: number
+}
+export interface AgentResult {
+  status: 'queued' | 'running' | 'completed' | 'stopped' | 'failed'
+  content: string
+  output_truncated: boolean
+  error: string | null
+  error_kind: string | null
+  events: {
+    [k: string]: unknown
+  }[]
+  next: number
+}
+export interface StartAgent {
+  purpose: string
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  messages: Message[]
+  model?: string | null
+  provider?: string | null
+  system?: string | null
+  /**
+   * @maxItems 200
+   */
+  workspaces?: string[]
+  write_tier?: 'read' | 'propose' | 'auto'
+  session_id?: string | null
+  context?: {
+    [k: string]: unknown
+  }
+}
+export interface Message {
+  role: 'system' | 'user' | 'assistant'
+  content: string
 }
 export interface DiffArtifacts {
   /**
@@ -1008,11 +1085,12 @@ export interface RestoreExplanation {
   replaces: string
 }
 export interface SuggestFromNote {
-  task_id: string
   changed?: boolean
+  enable?: boolean
+  task_id: string
 }
 export interface SuggestionScanResponse {
-  state: 'idle' | 'running'
+  state: 'idle' | 'running' | 'off'
   job_id: string | null
   error: string | null
 }
@@ -1049,6 +1127,32 @@ export interface VoidAnswerResponse {
   point: KnowledgeOperationsPointResponse
   answer_id: string
   voided: boolean
+}
+export interface InvokeModel {
+  purpose: string
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  messages: Message[]
+  model?: string | null
+  provider?: string | null
+  max_tokens?: number
+  output_schema?: {
+    [k: string]: unknown
+  } | null
+  timeout_seconds?: number
+  task_id?: string | null
+}
+export interface ModelReply {
+  text: string
+  data: {
+    [k: string]: unknown
+  } | null
+  model: string
+  provider: string
+  prompt_tokens: number
+  completion_tokens: number
 }
 export interface ApplyEdit {
   task_id: string
@@ -1347,6 +1451,43 @@ export interface UpdatePaperFolderRequest {
   name?: string | null
   is_collapsed?: boolean | null
 }
+export interface PluginList {
+  plugins: PluginView[]
+}
+export interface PluginView {
+  id: string
+  version: string
+  text: {
+    [k: string]: {
+      [k: string]: string
+    }
+  }
+  status: 'ready' | 'offline' | 'failed'
+  error: string | null
+  enabled: boolean
+  default_enabled: boolean
+  permissions: string[]
+  operations: string[]
+  purposes: PluginPurpose[]
+  failed_events: number
+  last_event_error: string | null
+}
+export interface PluginPurpose {
+  id: string
+  usage_label: {
+    [k: string]: string
+  }
+}
+export interface PluginRequest {
+  plugin_id: string
+}
+export interface RetriedEvents {
+  retried: number
+}
+export interface SetEnabled {
+  plugin_id: string
+  enabled: boolean
+}
 export interface DocumentId {
   document_id: string
 }
@@ -1548,6 +1689,9 @@ export interface GetRecipe {
 export interface RecipeDetail {
   name: string
   description: string
+  params_schema: {
+    [k: string]: unknown
+  } | null
   steps: RecipeStep[]
 }
 export interface RecipeStep {
@@ -1565,6 +1709,9 @@ export interface RecipeStep {
 }
 export interface DedupFrames {
   task_id: string
+  /**
+   * Maximum perceptual hash distance for an image to count as a repeat of the last kept image.
+   */
   similarity_threshold?: number
 }
 export interface DescribeFrames {
@@ -1605,10 +1752,13 @@ export interface SaveSuggestedPrompts {
   base_version: number
 }
 export interface DescribePages {
+  /**
+   * Maximum perceptual hash distance for an image to count as a repeat of the last kept image.
+   */
+  similarity_threshold?: number
   task_id: string
   model: string
   provider?: string
-  similarity_threshold?: number
 }
 export interface PageTextResult {
   artifact: StepArtifact

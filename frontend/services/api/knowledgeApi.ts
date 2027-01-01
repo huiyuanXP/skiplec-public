@@ -535,9 +535,12 @@ export function registerKnowledgeApi(api: ApiClient) {
     },
 
     scanNoteSuggestions(
-      taskId: string, changed: boolean, signal: AbortSignal,
-    ): Promise<{ state: 'idle' | 'running'; job_id: string | null; error?: string | null }> {
-      return api.post(`/knowledge/notes/${encodeURIComponent(taskId)}/suggestions`, { changed }, { signal })
+      taskId: string,
+      { changed, enable }: { changed: boolean; enable?: boolean },
+      signal: AbortSignal,
+    ): Promise<{ state: 'idle' | 'running' | 'off'; job_id: string | null; error?: string | null }> {
+      const body = enable ? { changed, enable: true } : { changed }
+      return api.post(`/knowledge/notes/${encodeURIComponent(taskId)}/suggestions`, body, { signal })
     },
 
     decideKnowledgeSuggestion(id: string, decision: SuggestionDecision): Promise<SuggestionDecisionResult> {

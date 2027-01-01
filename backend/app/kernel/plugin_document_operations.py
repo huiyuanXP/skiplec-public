@@ -3,22 +3,40 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime
 from difflib import unified_diff
 from functools import partial
 from typing import Annotated, Any, Literal, Self
 
+import jsonschema
 from pydantic import BaseModel, Field, model_validator
 
 from app.kernel import operations as ops
 from app.kernel import plugin_documents as docs
+from app.kernel import plugin_registry, validation
 from app.kernel.proposals import ProposalPreview, preview
 from app.notes.trash_store import get_trash_store
 
 Collection = Annotated[str, Field(max_length=48, pattern=r"^[a-z][a-z0-9]*([_-][a-z0-9]+)*$")]
 Key = Annotated[str, Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")]
 Link = Annotated[str, Field(pattern=r"^(note|point|course):[^:\s\x00]{1,256}$")]
+
+
+_document_types: dict[str, jsonschema.Draft202012Validator | None] = {}
+
+
+def register_document_type(kind: str, data_schema: dict | None) -> None:
+    if kind in _document_types:
+        raise ValueError(f"{kind}: document type already registered")
+    if data_schema is not None:
+        jsonschema.Draft202012Validator.check_schema(data_schema)
+    _document_types[kind] = jsonschema.Draft202012Validator(data_schema) if data_schema is not None else None
+
+
+def remove_document_types(plugin_id: str) -> None:
+    for kind in list(_document_types):
+        if kind.startswith(f"plugin.{plugin_id}."):
+            _document_types.pop(kind, None)
 
 
 class DocumentId(ops.OperationInput):
@@ -125,7 +143,7 @@ def _document(request: DocumentId, caller: ops.OperationCaller) -> docs.Row:
 
 def _kind(request: PutPluginDocument, caller: ops.OperationCaller) -> str:
     plugin = caller.plugin_id or ""
-    if len(plugin) > 64 or not re.fullmatch(r"[a-z][a-z0-9]*(-[a-z0-9]+)*", plugin):
+    if not plugin_registry.valid_id(plugin):
         raise ops.OperationError("invalid_input", 422, "Invalid plugin id")
     return f"plugin.{plugin}.{request.collection}"
 
@@ -170,12 +188,41 @@ def export(request: ExportPluginDocument, call: ops.OperationCall) -> PluginDocu
     return PluginDocumentExport(**docs.export(call.caller.user.username, call.target, request.format))
 
 
+def _validate_document(kind: str, key: str, content: docs.Row, username: str) -> None:
+    schema = _document_types.get(kind)
+    try:
+        error = next(schema.iter_errors(content["data"]), None) if schema is not None else None
+    except Exception as exc:
+        raise ops.OperationError(
+            "unavailable", 503, f"Schema unavailable for {kind}", headers={"Retry-After": "1"}
+        ) from exc
+    if error is not None:
+        path = "data" + error.json_path[1:]
+        raise ops.OperationError(
+            "invalid_input", 422, f"{path}: {error.message}", details={"path": path, "reason": error.message}
+        )
+    try:
+        if validation.validator_for(kind) is None:
+            return
+        context = validation.validation_context(docs._workspace(username), validation.ValidationOptions())
+        report = validation.validate(validation.Candidate(kind, key, content, {}, context))
+        if report.passed:
+            return
+        details = report.model_dump(mode="json")
+    except Exception as exc:
+        raise ops.OperationError(
+            "unavailable", 503, f"Validator unavailable for {kind}", headers={"Retry-After": "1"}
+        ) from exc
+    raise ops.OperationError("validation_failed", 422, "Fix the reported errors and submit again.", details=details)
+
+
 @_save(
     "plugin_document.put", input=PutPluginDocument, resolve=_kind,
     description="Save content and links. Use base_version 0 to create or the current version to update.",
 )
 def put(request: PutPluginDocument, call: ops.OperationCall) -> PluginDocumentSummary:
     content = request.model_dump(include={"title", "markdown", "data"})
+    _validate_document(call.target, request.key, content, call.caller.user.username)
     saved = docs.put(call.caller.user, call.target, request.key, content, request.links, request.base_version)
     return PluginDocumentSummary(**saved)
 

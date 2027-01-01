@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+from dataclasses import replace
 from functools import partial
 
 import httpx
@@ -14,13 +15,13 @@ import pytest
 from app.billing.token_service import TokenService
 from app.document_parsing import enrichment_job
 from app.document_parsing.celery_tasks import celery_enrich_note_task
+from app.document_parsing.image_descriptions import Selection, image_options
+from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
 from app.document_parsing.task_service import TaskStatus, task_manager
+from app.document_parsing.task_specs import ScreenshotSpec
 from app.gateway import agent_provider
-from app.gateway.billing import CallAttribution
 from app.gateway.errors import AgentProviderError
 from app.llm.daemon_client import DaemonClient
-from app.note_generation import picture_agent
-from app.note_generation.picture_agent import PictureProcessingAgent
 from tests.conftest import UNIFIED_TEST_USER_CLERK_ID
 from tests.gateway.test_agent_provider import _prepared
 from tests.note_generation.test_enrich_operation import (  # noqa: F401
@@ -126,12 +127,37 @@ def _llm_reply(fake: FakeLLM):
     return reply
 
 
-def _picture(tmp_path):
-    image = tmp_path / "page_001.png"
-    image.write_bytes(_PNG)
-    attribution = CallAttribution("picture")
-    agent = PictureProcessingAgent("gpt-6-luna", UNIFIED_TEST_USER_CLERK_ID, "agent:codex", attribution=attribution)
-    return agent, agent.gpt_service.create_messages(picture_files=[str(image)], prompt="describe the picture")
+def _describe_picture(base):
+    task = base / "task"
+    frames = task / "frames"
+    frames.mkdir(parents=True)
+    (frames / "page_001.png").write_bytes(_PNG)
+    options = replace(
+        image_options(
+            clerk_user_id=UNIFIED_TEST_USER_CLERK_ID,
+            task_id="task-1",
+            model="gpt-6-luna",
+            provider="agent:codex",
+        ),
+        retry_wait=0,
+    )
+
+    def describe() -> str:
+        run_screenshots(
+            RecordingInputs(str(task / "lecture.mp4"), ScreenshotSpec()),
+            options,
+            given={
+                "select": Selection(
+                    str(frames),
+                    lambda name: (1, name) if name.endswith(".png") else None,
+                    ["page_001.png"],
+                )
+            },
+        )
+        pages = json.loads((frames / "all_pages.json").read_text(encoding="utf-8"))
+        return pages["page_001"]["detailed_markdown"]
+
+    return describe
 
 
 def _chapter_posts(posts: list[dict], chapter: str) -> int:
@@ -140,18 +166,17 @@ def _chapter_posts(posts: list[dict], chapter: str) -> int:
 
 @pytest.mark.parametrize("finished, total", [(True, 1), (False, 2)])
 def test_picture_description_stops_on_lost_reply_and_retry_recovers(
-    finished, total, monkeypatch, tmp_path, self_hosted_edition, agent_registry
+    finished, total, monkeypatch, tmp_path, data_tmp_path, self_hosted_edition, agent_registry
 ):
     daemon = _install(
         monkeypatch, tmp_path,
         FakeDaemon(_text_reply("图片中是一台实验装置"), finished=finished, plan=_once("disconnect")),
     )
-    agent, messages = _picture(tmp_path)
+    describe = _describe_picture(data_tmp_path)
     with pytest.raises(AgentProviderError):
-        agent._invoke_with_retry(messages, "page_001.png")
+        describe()
     assert len(daemon.posts) == 1
-    response = agent._invoke_with_retry(messages, "page_001.png")
-    assert response["choices"][0]["message"]["content"] == "图片中是一台实验装置"
+    assert describe() == "图片中是一台实验装置"
     assert len(daemon.posts) == total
 
 
@@ -204,7 +229,7 @@ def test_stream_stops_on_lost_reply_and_retry_recovers(finished, total, monkeypa
 
 @pytest.mark.parametrize("failure", ["connect", "concurrency_limit", "provider_rate_limited"])
 def test_picture_description_retries_automatic_failures(
-    failure, monkeypatch, tmp_path, self_hosted_edition, agent_registry
+    failure, monkeypatch, tmp_path, data_tmp_path, self_hosted_edition, agent_registry
 ):
     def plan(body, count):
         if count > 1:
@@ -214,11 +239,9 @@ def test_picture_description_retries_automatic_failures(
         return httpx.Response(429, json={"error": {"code": failure, "message": "slow down", "retryable": True}})
 
     daemon = _install(monkeypatch, tmp_path, FakeDaemon(_text_reply("自动重试成功"), plan=plan))
-    monkeypatch.setattr(picture_agent.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(agent_provider, "_CONCURRENCY_RETRY_INITIAL_SECONDS", 0.0)
-    agent, messages = _picture(tmp_path)
-    response = agent._invoke_with_retry(messages, "page_001.png")
-    assert response["choices"][0]["message"]["content"] == "自动重试成功"
+    describe = _describe_picture(data_tmp_path)
+    assert describe() == "自动重试成功"
     assert len(daemon.posts) == 2
 
 

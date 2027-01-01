@@ -16,19 +16,17 @@ services:
 
   backend:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-    volumes:
+    volumes: &backend-source
       - ../backend:/app/backend
       - ../backend/data:/app/backend/data
+      - ../plugins:/app/plugins:ro
+      - ../sdk/python:/app/sdk/python:ro
 
   worker-default:
-    volumes:
-      - ../backend:/app/backend
-      - ../backend/data:/app/backend/data
+    volumes: *backend-source
 
   worker-video:
-    volumes:
-      - ../backend:/app/backend
-      - ../backend/data:/app/backend/data
+    volumes: *backend-source
 
   migrate:
     volumes:

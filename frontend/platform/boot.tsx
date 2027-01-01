@@ -8,7 +8,14 @@ import { installAbsentSessionScope, provideModuleService } from './modules'
 
 export const PLUGINS_DISABLED_STORAGE_KEY = 'skiplec.plugins.disabled'
 
-const optionalPluginLoaders = import.meta.glob('../../plugins/*/client.tsx')
+interface OptionalPlugin {
+  name?: string
+  inject?: string[]
+  apply?: (ctx: Context) => void
+  disabled?: () => void
+}
+
+const optionalPluginLoaders = import.meta.glob<OptionalPlugin & { default?: OptionalPlugin }>('../../plugins/*/client.tsx')
 
 export function pluginIdFromPath(path: string): string {
   const match = /\/plugins\/([^/]+)\/client\.tsx$/.exec(path)
@@ -82,15 +89,19 @@ export async function bootClient(target: HTMLElement, options: BootOptions = {})
   const loads: Promise<unknown>[] = coreFeaturePlugins.map((plugin) => ctx.plugin(plugin).await())
   for (const [path, loader] of Object.entries(optionalPluginLoaders)) {
     const id = pluginIdFromPath(path)
-    if (disabled.has(id)) continue
     loads.push(
       (async () => {
         try {
-          const loaded = await (loader as () => Promise<{ apply?: (ctx: Context) => void; inject?: unknown; name?: string }>)()
+          const loaded = await loader()
+          if (disabled.has(id)) {
+            const plugin = loaded.disabled ? loaded : loaded.default
+            plugin?.disabled?.()
+            return
+          }
           if (typeof loaded.apply === 'function') {
             const plugin: Plugin<void> = {
               name: loaded.name ?? id,
-              inject: loaded.inject as string[] | undefined,
+              inject: loaded.inject,
               apply: loaded.apply,
             }
             await ctx.plugin(plugin).await()

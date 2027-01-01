@@ -234,10 +234,10 @@ def _resolve_lambda_function_name(kind: str) -> str:
     Two-stage pipeline (preferred, when PARSE_LAMBDA_CPU_FUNCTION_NAME is set):
       - source_step        -> CPU lambda for the whole job
       - slides, recording  -> CPU lambda (it will asynchronously chain to the I/O lambda)
-      - note, note_enrich, note_step, cheatsheet, relation_extraction, term_extraction, account_export, paper_parse -> I/O lambda directly
+      - note, note_enrich, note_step, cheatsheet, relation_extraction, term_extraction, plugin, account_export, paper_parse -> I/O lambda directly
 
     Legacy single-stage pipeline (fallback, when CPU lambda env var is empty):
-      - slides, note, note_enrich, note_step, cheatsheet, relation_extraction, term_extraction, account_export, paper_parse -> PDF lambda
+      - slides, note, note_enrich, note_step, cheatsheet, relation_extraction, term_extraction, plugin, account_export, paper_parse -> PDF lambda
       - recording, source_step -> video lambda
 
     This fallback exists so that setting/clearing PARSE_LAMBDA_CPU_FUNCTION_NAME on
@@ -255,6 +255,7 @@ def _resolve_lambda_function_name(kind: str) -> str:
             "cheatsheet",
             "relation_extraction",
             "term_extraction",
+            "plugin",
             "account_export",
             "paper_parse",
         ):
@@ -479,6 +480,20 @@ def dispatch_term_extraction(*, task_id: str) -> None:
     if not _celery_broker_configured():
         raise RuntimeError("REDIS_URL is not configured for Celery term extraction")
     _send_celery("extract_terms", task_id, args=[task_id])
+
+
+def dispatch_plugin_task(*, task_id: str) -> None:
+    """Dispatch a plugin tool or recipe with its inputs stored in the task workflow."""
+    backend = _note_execution_backend()
+    if backend == "ecs_oneoff":
+        _run_oneoff_task(task_id, "plugin")
+        return
+    if backend == "lambda":
+        _invoke_lambda(task_id, "plugin")
+        return
+    if not _celery_broker_configured():
+        raise RuntimeError("REDIS_URL is not configured for Celery plugin tasks")
+    _send_celery("run_plugin_task", task_id, args=[task_id])
 
 
 def dispatch_account_export(*, task_id: str) -> None:

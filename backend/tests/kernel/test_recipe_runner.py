@@ -1423,7 +1423,9 @@ def _upstream(monkeypatch, *effects) -> list[dict]:
     return requests
 
 
-def _single_step_recipe(monkeypatch, accept, *, attempts: int = 3, name: str = "test.single"):
+def _single_step_recipe(
+    monkeypatch, accept, *, attempts: int = 3, name: str = "test.single", correct_replies: bool = True
+):
     step = Step(
         "answer",
         "Answer",
@@ -1432,6 +1434,7 @@ def _single_step_recipe(monkeypatch, accept, *, attempts: int = 3, name: str = "
         "result",
         attempts=attempts,
         max_tokens=None,
+        correct_replies=correct_replies,
         plan=lambda run: [StepCall("answer", "Answer", messages("answer"), accept)],
     )
     return use_recipe(monkeypatch, step, name=name)
@@ -1482,6 +1485,22 @@ def test_a_429_rejection_retries_until_success(tmp_path, monkeypatch):
         outcome = run.outcomes["answer"][0]
         assert (outcome.status, outcome.attempts) == ("done", 2)
     assert len(requests) == 2
+
+
+def test_a_400_rejection_fails_without_resending(tmp_path, monkeypatch):
+    requests = _upstream(
+        monkeypatch,
+        lambda request: httpx.Response(400, json={"error": {"message": "bad request"}}, request=request),
+    )
+    name = _single_step_recipe(monkeypatch, lambda text: text)
+    with start_recipe(tmp_path, name) as run:
+        with pytest.raises(StepFailed, match="HTTP 400"):
+            run.execute("x")
+        outcome = run.outcomes["answer"][0]
+        assert (outcome.status, outcome.attempts) == ("failed", 1)
+        assert isinstance(outcome.cause, UpstreamError)
+        assert outcome.cause.upstream_status == 400
+    assert len(requests) == 1
 
 
 def test_a_504_reply_fails_without_resending(tmp_path, monkeypatch):
@@ -1535,6 +1554,45 @@ def test_truncated_and_refused_replies_keep_correcting(tmp_path, monkeypatch, re
         assert (outcome.status, outcome.attempts, outcome.replies) == ("done", 2, 2)
     assert len(requests) == 2
     assert problem in requests[1]["messages"][-1]["content"]
+
+
+def _accept_with_heading(text):
+    if not text.startswith("# "):
+        raise ReplyRejected("missing heading")
+    return text
+
+
+@pytest.mark.parametrize(
+    ("reply", "accept", "problem"),
+    [
+        (_chat_reply("half", "length"), lambda text: text, TRUNCATED),
+        (_chat_reply("  "), lambda text: text, runner.EMPTY),
+        (_chat_reply("bad"), _accept_with_heading, "missing heading"),
+    ],
+    ids=["truncated", "empty", "accept_rejected"],
+)
+def test_correct_replies_false_sends_each_rejected_reply_once(tmp_path, monkeypatch, reply, accept, problem):
+    requests = _upstream(monkeypatch, reply)
+    name = _single_step_recipe(monkeypatch, accept, correct_replies=False)
+    with start_recipe(tmp_path, name) as run:
+        with pytest.raises(StepFailed):
+            run.execute("x")
+        outcome = run.outcomes["answer"][0]
+        assert (outcome.status, outcome.attempts, outcome.replies) == ("failed", 1, 1)
+        assert outcome.rejected and problem in outcome.error
+        assert outcome.usage == Usage(input_tokens=2, output_tokens=1)
+    assert len(requests) == 1
+
+
+def test_correct_replies_false_still_retries_network_errors(tmp_path, monkeypatch):
+    requests = _upstream(monkeypatch, httpx.ConnectTimeout("connect timed out"))
+    name = _single_step_recipe(monkeypatch, lambda text: text, attempts=3, correct_replies=False)
+    with start_recipe(tmp_path, name) as run:
+        with pytest.raises(StepFailed):
+            run.execute("x")
+        outcome = run.outcomes["answer"][0]
+        assert (outcome.status, outcome.attempts) == ("failed", 3)
+    assert len(requests) == 3
 
 
 @pytest.mark.parametrize(
@@ -1712,6 +1770,76 @@ def test_a_tool_step_reruns_after_a_429(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert len(prepared.calls) == 2
     assert len({token for token in tokens}) == 2
+
+
+def test_a_tool_step_stops_after_a_400(tmp_path, monkeypatch):
+    def respond(messages):
+        raise UpstreamError("bad request", upstream_status=400)
+        yield
+
+    prepared, calls, tokens, post = _loopback_agent(monkeypatch, respond)
+
+    def stream(payload, on_event, *, timeout, env, cancel_event):
+        post(payload, env)
+        raise AgentBridgeError("400 bad request")
+
+    monkeypatch.setattr(runner, "run_agent_stream", stream)
+    tools = AgentTools(("check",), lambda attempt: {"attempt": attempt}, _read_from_output, 4, 30)
+    name = _tool_step(monkeypatch, tools)
+    try:
+        with start_recipe(tmp_path, name, clerk_user_id="clerk_test") as run:
+            with pytest.raises(StepFailed, match="400 bad request"):
+                run.execute("x")
+            outcome = run.outcomes["write"][0]
+            assert (outcome.status, outcome.attempts) == ("failed", 1)
+            assert isinstance(outcome.cause, AgentBridgeError)
+    finally:
+        _release_tokens(tokens)
+    assert len(calls) == 1
+    assert len(prepared.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "problem"),
+    [("half", TRUNCATED), ("  ", runner.EMPTY), ("bad", "missing heading")],
+    ids=["truncated", "empty", "accept_rejected"],
+)
+def test_tool_step_correct_replies_false_sends_each_rejected_reply_once(tmp_path, monkeypatch, reply, problem):
+    fake_agent_env(monkeypatch)
+    stream = Mock(return_value={"final_text": reply, "usage": {"input_tokens": 2, "output_tokens": 1}})
+    monkeypatch.setattr(runner, "run_agent_stream", stream)
+
+    def accept(text):
+        if text == "half":
+            raise ReplyRejected(TRUNCATED)
+        if not text.strip():
+            raise ReplyRejected(runner.EMPTY)
+        raise ReplyRejected("missing heading")
+
+    tools = AgentTools(("check",), lambda attempt: {}, lambda attempt, output, error: output["final_text"], 4, 30)
+
+    def plan(run):
+        return [StepCall("a", "Chapter a", messages("a"), accept, tools=tools)]
+
+    step = Step(
+        "write",
+        "Write",
+        "Write",
+        ("source",),
+        "chapter",
+        plan=plan,
+        attempts=3,
+        correct_replies=False,
+    )
+    name = use_recipe(monkeypatch, step, name="test.tool_replies")
+    with start_recipe(tmp_path, name) as run:
+        with pytest.raises(StepFailed):
+            run.execute("x")
+        outcome = run.outcomes["write"][0]
+        assert (outcome.status, outcome.attempts, outcome.replies) == ("failed", 1, 1)
+        assert outcome.rejected and problem in outcome.error
+        assert outcome.usage == Usage(input_tokens=2, output_tokens=1)
+    assert stream.call_count == 1
 
 
 def test_concurrent_tool_attempts_keep_their_own_gateway_errors(tmp_path, monkeypatch):

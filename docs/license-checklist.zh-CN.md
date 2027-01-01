@@ -23,7 +23,7 @@
 | Lucide React 0.441.0 和 Feather | ISC 和 MIT | root、web、offline | 满足 | lucide-react/LICENSE 署名 Cole Bemis 和 Lucide Contributors。 |
 | Unihan 15.1 | Unicode-3.0 | root、web、offline | 满足 | contentLanguageForms.ts 和生成脚本标明了数据版本。 |
 | DeepSeek Harness UI renderer 和 slots 0.3.0-rc.4 | MIT | sdk/ts/ui-renderer 和 sdk/ts/ui-slots 的 LICENSE 文件、web | 满足 | 两处 SOURCE.md 记录和 sdk/README.md 都标明上游提交 9e7a095 与所做的改编。 |
-| Vibe Learning 交互设计 | MIT | root | 满足 | 对照上游 d5a950c 的 answer-spec.md 和 topic-spec.md 与 frontend/agents/vibeStudy/prompt.ts。保留原文措辞和带标签的图示格式。 |
+| Vibe Learning 交互设计 | MIT | root | 满足 | 对照上游 d5a950c 的 answer-spec.md 和 topic-spec.md 与 agents/vibeStudy/prompt.ts。保留原文措辞和带标签的图示格式。 |
 | Paseo v0.21.3 schema 移植 | Apache-2.0 | agent-connector/THIRD_PARTY_NOTICES.md 和 LICENSE-PASEO | 满足 | 署名位于 normalizeCodexOutputSchema 旁边。 |
 | bilingual_book_maker 翻译提示词 | MIT | backend | 满足 | 提交 d5bc8e8，标明了复制的提示词和本地改动。 |
 | LiteLLM 价格表 | MIT | backend | 满足 | model_prices.json 注明了来源。scripts/update_model_prices.py 负责转换。每次刷新时更新获取日期。 |
@@ -40,6 +40,7 @@
 | WenQuanYi Micro Hei 0.2.0-beta-4 和 Liberation Fonts 1:2.1.5-3 | 选用 Apache-2.0，OFL-1.1 | backend、系统安装 | 满足 | 保留字体包声明和保留字体名称。另行检查 Debian 打包文件。 |
 | FFmpeg、psycopg2、系统库 | GPL、带适用例外的 LGPL | backend、本地安装 | 满足 | Dockerfile、ffmpeg -L 和 wheel LICENSE。随再分发的二进制文件提供对应代码和构建材料。 |
 | certifi、meteorjson、orjson、tqdm | MPL-2.0 及适用的 MIT | backend、wheel | 满足 | 发布源码链接和 dist-info 许可证。与安装的确切版本逐一对应。 |
+| semantic-version 2.10.0、jsonschema 4.26.0 | BSD-2-Clause、MIT | backend、wheel | 满足 | 保留插件版本检查和 schema 校验所用的 [wheel 许可声明](../backend/THIRD_PARTY_NOTICES.md#python-libraries-and-native-code)。 |
 | Pillow、FreeType、JPEG、NumPy、SciPy | MIT-CMU、FTL、IJG、BSD 及组件条款 | backend、wheel | 满足 | 许可证文件和本地库清单。保留致谢和运行时例外。 |
 | PostgreSQL、Redis、SeaweedFS、nginx、Node 和 Python | PostgreSQL、Redis 可选许可、Apache-2.0、BSD、MIT、PSF | 上游安装 | 满足 | Compose 和 Dockerfile 中的引用。在镜像站存放镜像前，审查实际使用的 Redis 模块、版本和条款。 |
 

@@ -7,8 +7,8 @@ const REPO_ROOT = path.resolve(__dirname, '../..')
 const EXCEPTIONS_FILE = path.join(__dirname, 'plugin-boundary.json')
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.json']
 
-// Vibe Study code still lives in frontend/; remove these entries when #184 moves it into plugins/vibe-study.
-const VIBE_STUDY_DIRS = ['frontend/components/VibeStudy', 'frontend/agents/vibeStudy']
+// Vibe Study code spans frontend/ and agents/; remove these entries when #184 moves it into plugins/vibe-study.
+const VIBE_STUDY_DIRS = ['frontend/components/VibeStudy', 'agents/vibeStudy']
 const VIBE_STUDY_MODULES = ['frontend/services/api/vibeStudyApi']
 // Cheat sheet code still lives in frontend/; remove these entries when #183 moves it into plugins/cheatsheet.
 const CHEAT_SHEET_MODULES = [

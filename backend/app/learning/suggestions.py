@@ -16,8 +16,6 @@ from typing import Any, TypedDict
 
 from app.learning.models import KnowledgeKind
 
-# Suggestions one user can have waiting; scans pause at the limit.
-MAX_WAITING_SUGGESTIONS = 1000
 MAX_ALIASES = 8
 
 
@@ -44,6 +42,14 @@ class DefinitionSource(StrEnum):
     USER = "user"
     NOTE = "note"
     WIKIPEDIA = "wikipedia"
+
+
+@dataclass(frozen=True)
+class MatchSuggestion:
+    id: str
+    term: str
+    term_key: str
+    aliases: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,7 @@ class NoteScan:
     meanings: Mapping[str, str] = field(default_factory=dict)
     # Paid model replies not yet turned into suggestions; a retry settles them first.
     pending: Mapping[str, Any] | None = None
+    enabled: bool = True
 
 
 @dataclass(frozen=True)

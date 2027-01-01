@@ -1,6 +1,6 @@
 /** Pure checks shared by the live Vibe Study acceptance script and its tests. */
 
-import { diagramIssue } from '../frontend/agents/vibeStudy/diagramRules.ts'
+import { diagramIssue } from '../agents/vibeStudy/diagramRules.ts'
 
 export { diagramIssue }
 
@@ -79,6 +79,43 @@ export function isRetryableBranchError(message) {
     isTransientError(message) ||
     /did not match the requested answer format|回答不符合要求的格式/i.test(String(message || ''))
   )
+}
+
+function finiteNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : 0
+}
+
+/**
+ * One Vibe Study turn's observable outcome from the settled frame of
+ * GET /api/agent/turns/{id}/events. The settled result carries no stop_reason;
+ * the turn status and output_truncated flag decide it.
+ */
+export function turnOutcome(result, status = null) {
+  const value = result && typeof result === 'object' ? result : {}
+  const turnStatus = status ?? value.status ?? null
+  const truncated = Boolean(value.output_truncated)
+  let reason = null
+  if (value.error || turnStatus === 'failed') reason = 'error'
+  else if (truncated) reason = 'length'
+  else if (turnStatus === 'stopped') reason = 'stopped'
+  else if (turnStatus === 'completed') reason = 'stop'
+  const content = typeof value.content === 'string' ? value.content : ''
+  const usage = value.usage && typeof value.usage === 'object' ? value.usage : {}
+  return {
+    status: turnStatus,
+    reason,
+    error: typeof value.error === 'string' ? value.error : null,
+    error_kind: typeof value.error_kind === 'string' ? value.error_kind : null,
+    save_error: typeof value.save_error === 'string' ? value.save_error : null,
+    output_truncated: truncated,
+    input_tokens: finiteNumber(usage.prompt_tokens),
+    output_tokens: finiteNumber(usage.completion_tokens),
+    cache_read_tokens: 0,
+    cost: finiteNumber(usage.cost),
+    text_chars: content.length,
+    text: content,
+  }
 }
 
 export function explanationIssue(explanation, streams) {

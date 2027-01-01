@@ -1,6 +1,5 @@
 """Paid transcription chunks survive a killed worker and discarded stepwise staging."""
 
-import asyncio
 import io
 import json
 import os
@@ -93,11 +92,11 @@ def _response(text):
 
 
 _CHILD = """
-import asyncio
 import sys
 
 from app.core.config import settings
-from app.document_parsing.transcript_pipeline import TranscriptSpec, transcribe
+from app.document_parsing.recording_recipes import RecordingInputs, run_transcript, transcript_options
+from app.document_parsing.task_specs import TranscriptSpec
 from app.gateway import endpoints
 from app.llm.endpoint_config_service import EndpointRuntimeConfig
 from app.transcription import endpoint_stt_service
@@ -128,7 +127,10 @@ endpoints.validate_provider_base_url = lambda url, **kwargs: url
 endpoints.get_endpoint_config = lambda *args: endpoint
 endpoints.read_settings = lambda _uid: transcription_settings
 endpoint_stt_service.read_settings = lambda _uid: transcription_settings
-asyncio.run(transcribe(task_id, media_path, TranscriptSpec(), clerk_user_id=clerk_user_id))
+run_transcript(
+    RecordingInputs(media_path, TranscriptSpec()),
+    transcript_options(clerk_user_id=clerk_user_id, task_id=task_id, should_stop=lambda: False),
+)
 """
 
 
@@ -267,16 +269,13 @@ def stepwise(recording, created_test_user, monkeypatch, request):
             staged_media = staging / original_filename
             audio = UniversalFileHandler.read_bytes(str(media), strict=True)
             assert audio and UniversalFileHandler.write_bytes(str(staged_media), audio, require_s3_sync=True)
-            asyncio.run(
-                recording_processor.process_recording_task(
-                    task_id,
-                    str(staged_media),
-                    model,
-                    original_filename,
-                    spec=spec,
-                    username=username,
-                    provider=provider,
-                )
+            recording_processor.process_recording_task(
+                task_id,
+                str(staged_media),
+                model,
+                original_filename,
+                spec=spec,
+                provider=provider,
             )
 
         monkeypatch.setattr(protocols, "audio_transcribe", upstream)
@@ -351,9 +350,9 @@ def test_stepwise_reconverted_video_reuses_completed_chunks(stepwise, monkeypatc
     conversions = []
     convert = transcript_pipeline.convert_to_mp3
 
-    async def track_conversion(task_id, path):
+    def track_conversion(task_id, path):
         conversions.append(path)
-        return await convert(task_id, path)
+        return convert(task_id, path)
 
     monkeypatch.setattr(transcript_pipeline, "convert_to_mp3", track_conversion)
     with pytest.raises(pipeline.StepFailed, match=r"could not transcribe the audio \(HTTP 400\)"):

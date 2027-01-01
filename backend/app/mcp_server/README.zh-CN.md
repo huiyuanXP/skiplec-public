@@ -42,7 +42,7 @@ FastAPI 在 `POST /api/mcp` 和 `POST /api/mcp/` 提供无状态 Streamable HTTP
 
 ## 工具与结果
 
-`tools/list` 遍历 `describe_operations()`，按 scope 过滤，只读令牌只列读操作。名称、说明和输入输出 schema 取自声明，提案档写工具的 `outputSchema` 为 `PendingProposal`。工具列表只反映声明级权限，具体目标在执行时校验。
+`tools/list` 遍历 `describe_operations()`，跳过当前账户停用的插件，再按 scope 过滤。只读令牌只列读操作。`plugin_only` 操作要求调用方带有插件身份。名称、说明和输入输出 schema 取自声明，提案档写工具的 `outputSchema` 为 `PendingProposal`。执行时再校验具体目标。
 
 | MCP 字段 | 取值 |
 | --- | --- |

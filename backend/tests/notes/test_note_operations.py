@@ -23,10 +23,13 @@ from app.auth.dependencies import CurrentUser, get_current_user
 from app.core.config import settings
 from app.core.db import engine
 from app.core.db_models import AuthUser, Course, CoursePrerequisite, NoteFolder, TaskJob
+from app.learning import knowledge_backend, suggestion_tasks
+from app.learning.suggestion_store import SuggestionStore
 from app.main import app
 from app.notes import note_helpers, note_store, routes, search_index
 from app.persistence import artifacts as data_api_artifacts
 from app.persistence import courses as data_api_courses
+from app.persistence import knowledge_points
 from app.persistence import note_folders as data_api_folders
 from app.persistence import task_jobs as data_api_tasks
 from app.persistence.migrations import apply_migrations
@@ -139,6 +142,7 @@ def harness(request, monkeypatch, scratch_database):
         monkeypatch.setattr(settings, "PERSISTENCE_BACKEND", "data_api")
         for module in (data_api_artifacts, data_api_courses, data_api_folders, data_api_tasks, search_index):
             monkeypatch.setattr(module, "_database", lambda: scratch_database)
+        monkeypatch.setattr(knowledge_points, "default_database", lambda: scratch_database)
         monkeypatch.setattr(routes, "find_claimed_legacy_namespace", lambda _clerk_subject: None)
         yield Harness("data_api", users)
     else:
@@ -370,6 +374,62 @@ def test_a_failed_task_row_write_removes_the_copied_files(harness, monkeypatch):
 
     assert harness.call(harness.alice, "POST", "/task/src-5/duplicate").status_code == 500
     assert set(harness.notes(harness.alice)) == {"src-5"}
+
+
+@BOTH_BACKENDS
+def test_duplicate_keeps_a_note_with_suggestions_disabled_off(harness):
+    harness.seed_note(harness.alice, "src-suggest-off")
+    user = f"clerk_{harness.alice}"
+    suggestion_tasks.disable_suggestions(user, "src-suggest-off")
+
+    response = harness.call(harness.alice, "POST", "/task/src-suggest-off/duplicate")
+
+    assert response.status_code == 201, response.text
+    copy_id = response.json()["task_id"]
+    scan = knowledge_backend.get_suggestion_store().scan(user, copy_id)
+    assert scan is not None and scan.enabled is False
+
+
+@BOTH_BACKENDS
+def test_duplicate_of_a_note_with_suggestions_on_leaves_the_copy_without_a_scan(harness):
+    harness.seed_note(harness.alice, "src-suggest-on")
+    user = f"clerk_{harness.alice}"
+
+    response = harness.call(harness.alice, "POST", "/task/src-suggest-on/duplicate")
+
+    assert response.status_code == 201, response.text
+    copy_id = response.json()["task_id"]
+    assert knowledge_backend.get_suggestion_store().scan(user, copy_id) is None
+
+
+@BOTH_BACKENDS
+def test_a_failed_duplicate_removes_the_copied_note_scan(harness, monkeypatch):
+    harness.seed_note(harness.alice, "src-suggest-fail")
+    user = f"clerk_{harness.alice}"
+    suggestion_tasks.disable_suggestions(user, "src-suggest-fail")
+    store = knowledge_backend.get_suggestion_store()
+    copies: list[str] = []
+    set_enabled = SuggestionStore.set_enabled
+
+    def recording_set_enabled(self, owner, task_id, enabled):
+        copies.append(task_id)
+        return set_enabled(self, owner, task_id, enabled)
+
+    def broken_save(*_args, **_kwargs):
+        raise RuntimeError("storage full")
+
+    import app.notes.operation_routes as operations
+
+    monkeypatch.setattr(SuggestionStore, "set_enabled", recording_set_enabled)
+    monkeypatch.setattr(operations, "save_imported_note", broken_save)
+
+    response = harness.call(harness.alice, "POST", "/task/src-suggest-fail/duplicate")
+
+    assert response.status_code == 500
+    assert len(copies) == 1 and copies[0] != "src-suggest-fail"
+    assert store.scan(user, copies[0]) is None
+    source = store.scan(user, "src-suggest-fail")
+    assert source is not None and source.enabled is False
 
 
 # --- Pin --------------------------------------------------------------------------

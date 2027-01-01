@@ -1,30 +1,23 @@
 import assert from 'node:assert/strict'
-import { createNote, workbenchResponse } from './workbench-fixture.mjs'
-import { installVibeModel, usage } from './workbench-vibe-model.mjs'
+import { createNote } from './workbench-fixture.mjs'
+import { vibeTurns } from './workbench-vibe-turns.mjs'
 
 const DRAFT = 'The TLB caches recent page translations.'
-const DIAGRAM =
-  '<diagram_title>Address translation</diagram_title><diagram><box id="cpu">CPU</box>' +
-  '<box id="tlb">TLB</box><arrow from="cpu" to="tlb"/></diagram>'
-
-/** The model reads the note first, so the panel has a step to show. */
-const readNote = [
-  { type: 'start' },
-  { type: 'toolcall_start', contentIndex: 0, id: 'call-1', toolName: 'read_current_document' },
-  { type: 'toolcall_delta', contentIndex: 0, delta: '{"query":"TLB"}' },
-  { type: 'toolcall_end', contentIndex: 0 },
-  { type: 'done', reason: 'toolUse', usage },
-]
-const summaryOnly = [
-  { type: 'start' },
-  { type: 'text_start', contentIndex: 0 },
-  { type: 'text_delta', contentIndex: 0, delta: '<summary>' + DRAFT + '</summary>' },
-]
-const rest = [
-  { type: 'text_delta', contentIndex: 0, delta: DIAGRAM },
-  { type: 'text_end', contentIndex: 0 },
-  { type: 'done', reason: 'stop', usage },
-]
+const svgBox = (x, label) =>
+  `<g><rect x="${x}" y="30" width="120" height="60" fill="none" stroke="currentColor"/>` +
+  `<text x="${x + 60}" y="66" text-anchor="middle" font-size="20">${label}</text></g>`
+const DIAGRAM = {
+  title: 'Address translation',
+  alt: 'CPU → TLB',
+  svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">${svgBox(20, 'CPU')}${svgBox(180, 'TLB')}</svg>`,
+}
+const EXPLANATION = {
+  mode: 'draw',
+  summary: DRAFT,
+  diagram: DIAGRAM,
+  steps: [],
+  model: 'smoke-model',
+}
 
 /** A branch another note keeps on a word of its text. */
 const branch = {
@@ -39,6 +32,7 @@ const branch = {
   diagram: null,
   model: 'smoke-model',
   created_at: '2026-01-01T00:00:00Z',
+  follow_ups: [],
 }
 
 /**
@@ -46,45 +40,11 @@ const branch = {
  * sidebar brings the reader back to that note.
  */
 export default async function vibeRun({ page, api, note, open, checkpoint }) {
-  let stored = null
-  const saves = []
-  const other = createNote('linked branch')
+  const other = createNote('linked-branch')
   other.taskId = 'smoke-linked-branch'
   other.content = '# ' + other.title + '\n\nThe kernel uses PagingQA252 for memory.\n'
-  api((input) => {
-    const { method, path, request } = input
-    if (method === 'GET' && path === '/api/html_notes/list') {
-      // The explained note is not the first one, which the page opens when it knows no better.
-      return { json: [other, note].flatMap((entry) => workbenchResponse(entry, input).json) }
-    }
-    if (method === 'GET' && path === `/api/vibe-study/notes/${other.taskId}/tree`) {
-      return { json: { task_id: other.taskId, nodes: [branch], version: 1 } }
-    }
-    if (path.includes(other.taskId)) return workbenchResponse(other, input)
-    const explanation = `/api/vibe-study/notes/${note.taskId}/explanation`
-    if (method === 'PUT' && path === explanation) {
-      stored = { ...request.postDataJSON(), created_at: '2026-01-01T00:00:00Z', stale: false }
-      saves.push(stored)
-      return { json: stored }
-    }
-    if (method === 'GET' && path === explanation && stored) return { json: stored }
-    if (method === 'POST' && path === '/api/operations/source.document_context') {
-      const content = 'A TLB caches page translations.'
-      return {
-        json: {
-          content,
-          items: [{ source: 'markdown', label: 'note.md', text: content, page: null, block_id: null }],
-          truncated: false,
-          next_offset: null,
-        },
-      }
-    }
-    if (method === 'GET' && path === `/api/vibe-study/notes/${note.taskId}/retell`) {
-      return { json: { task_id: note.taskId, entries: [] } }
-    }
-    if (method === 'GET' && path === '/api/paper_reader/list') return { json: [] }
-  })
-  const { asked, requests, send } = await installVibeModel(page)
+  const vibe = vibeTurns(api, { notes: [other, note] })
+  vibe.seedTree('note', other.taskId, { version: 1, nodes: [branch] })
 
   const panel = page.getByRole('region', { name: 'Vibe Study', exact: true })
   const rail = page.getByRole('navigation', { name: 'Workspace' })
@@ -109,10 +69,9 @@ export default async function vibeRun({ page, api, note, open, checkpoint }) {
 
   await open(page)
   await panel.getByRole('button', { name: 'Explain this note' }).click()
-  await asked(1)
-  await send(0, readNote, true)
-  await asked(2)
-  await send(1, summaryOnly)
+  const turn = await vibe.asked(1, 'explaining starts one turn')
+  turn.push({ type: 'step', step: { kind: 'tool', id: 'call-1', tool: 'read_current_document', status: 'done' } })
+  turn.push('<summary>' + DRAFT + '</summary>')
   await inProgress()
   await checkpoint('vibe-run-generating')
 
@@ -120,7 +79,7 @@ export default async function vibeRun({ page, api, note, open, checkpoint }) {
   await checkpoint('vibe-run-on-papers')
   await comeBack()
   await inProgress()
-  assert.equal(await requests(), 2, 'returning starts no second run')
+  assert.equal(vibe.createdFor(note.taskId).length, 1, 'returning starts no second turn')
   await checkpoint('vibe-run-returned')
 
   // A branch opened on another note stays with that note, at the switch and after leaving the page.
@@ -161,33 +120,33 @@ export default async function vibeRun({ page, api, note, open, checkpoint }) {
   await leave()
   await comeBack()
   await inProgress()
-  assert.equal(await requests(), 2, 'switching notes starts no second run')
+  assert.equal(vibe.createdFor(note.taskId).length, 1, 'switching notes starts no second turn')
   await checkpoint('vibe-run-returned-after-switch')
 
-  // The run finishes with the reader away, and is saved to the note it was started on.
+  // The turn finishes with the reader away, and its explanation is stored on the note it was started on.
   await leave()
-  const saved = page.waitForResponse(
-    (response) => response.request().method() === 'PUT' && response.url().includes('/explanation'),
+  turn.push(
+    '<diagram_title>Address translation</diagram_title><diagram><box id="cpu">CPU</box>' +
+      '<box id="tlb">TLB</box><arrow from="cpu" to="tlb"/></diagram>',
   )
-  await send(1, rest, true)
-  await saved
-  assert.equal(saves.length, 1)
-  assert.equal(saves[0].summary, DRAFT)
+  turn.reply(EXPLANATION)
   await comeBack()
   await panel.getByRole('button', { name: 'Regenerate' }).waitFor()
   await panel.getByRole('img', { name: 'CPU → TLB' }).waitFor()
-  assert.equal(await requests(), 2)
+  assert.equal(vibe.explanation(note.taskId)?.summary, DRAFT)
+  assert.equal(vibe.explanation(note.taskId)?.diagram?.alt, 'CPU → TLB')
+  assert.equal(vibe.createdFor(note.taskId).length, 1)
   await checkpoint('vibe-run-done')
 
   // An open retelling box comes back with its words, and leaves the focus where the reader has it.
-  const box = panel.getByRole('textbox', { name: 'Your retelling' })
-  const focused = () => box.evaluate((element) => element === document.activeElement)
+  const retellBox = panel.getByRole('textbox', { name: 'Your retelling' })
+  const focused = () => retellBox.evaluate((element) => element === document.activeElement)
   await panel.getByRole('button', { name: 'Retell', exact: true }).click()
-  await box.fill('draft')
+  await retellBox.fill('draft')
   assert.equal(await focused(), true, 'opening the box focuses it')
   await leave()
   await comeBack()
-  await box.waitFor()
-  assert.equal(await box.inputValue(), 'draft')
+  await retellBox.waitFor()
+  assert.equal(await retellBox.inputValue(), 'draft')
   assert.equal(await focused(), false, 'returning leaves the focus alone')
 }

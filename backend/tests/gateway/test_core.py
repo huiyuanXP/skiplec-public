@@ -459,6 +459,45 @@ def test_openai_chat_stream_success_emits_normalized_events_with_call_id(gateway
     assert next(event for event in events if event["type"] == "done")["call_id"] == call_id
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("requested", "expected"), [(1000, 512), (128, 128), (None, 512)])
+def test_endpoint_output_limit_caps_chat_calls(gateway_http, stream, requested, expected):
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if stream:
+            return httpx.Response(
+                200,
+                content=_sse(
+                    {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]},
+                    {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}},
+                    "[DONE]",
+                ),
+                headers={"Content-Type": "text/event-stream"},
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+            request=request,
+        )
+
+    gateway_http["handler"] = handler
+    prepared = make_prepared(endpoint_from_config("clerk_test", _config(max_output_tokens=512), None))
+    messages = [{"role": "user", "content": "hi"}]
+
+    if stream:
+        list(prepared.stream(messages, max_tokens=requested))
+    else:
+        prepared.complete(messages, max_tokens=requested)
+
+    assert json.loads(captured[0].content)["max_tokens"] == expected
+
+
 def test_responses_stream_success_emits_normalized_events(gateway_http):
     gateway_http["handler"] = lambda request: httpx.Response(
         200,

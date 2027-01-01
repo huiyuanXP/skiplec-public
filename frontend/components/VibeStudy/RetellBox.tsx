@@ -7,11 +7,13 @@ import { controlButton, controlField, controlPrimaryButton } from '@/components/
 import { Tooltip } from '@/components/ui/Tooltip'
 import { cn } from '@/lib/utils'
 import type { VibeRetellMode, VibeRetellRecording, VibeRetellTarget } from '../../services/api/vibeStudyApi'
-import type { PurposeModelSelection } from '../../hooks/usePurposeModelSelection'
+import type { VibeRunContext } from './vibeAgents'
+import { retellTargetKey } from './vibeDocuments'
+import { retellSession } from './vibeSessions'
 import { MarkdownRenderer } from '../MarkdownRenderer'
 import { plainSourceMarkers } from './sourceMarkers'
 import { RetellComparison } from './RetellComparison'
-import { useObservable, useVibeRuntime } from './vibeRuntime'
+import { useAgentTurns, useObservable, useVibeRuntime } from './vibeRuntime'
 import { contentLanguage } from '@/lib/contentLanguage'
 
 const MAX_RETELL_CHARS = 4000
@@ -34,8 +36,7 @@ interface RetellBoxProps {
   original: ReactNode
   /** What the learner is asked to retell. */
   stem: string
-  /** The chosen model source and name that judge. */
-  selection: Pick<PurposeModelSelection, 'model' | 'provider'>
+  context: VibeRunContext | null
   /** The content has not been saved on the server, so it cannot be judged yet. */
   unsaved?: boolean
   onExplore?: (term: string) => void
@@ -53,28 +54,37 @@ export function RetellBox({
   target,
   original,
   stem,
-  selection,
+  context,
   unsaved = false,
   onExplore,
 }: RetellBoxProps): JSX.Element {
   const { t, i18n } = useTranslation()
-  const { documents } = useVibeRuntime()
+  const { agents, documents } = useVibeRuntime()
   const selfTest = mode === 'self-test'
   const [showOriginal, setShowOriginal] = useState(false)
   const doc = useObservable(useMemo(() => documents.retell(retellId), [documents, retellId]))
-  const { text, judged } = doc
-  const judging = doc.status === 'judging'
-  const phase = judging ? 'judging' : doc.error ? 'failed' : doc.status === 'judged' && judged ? 'judged' : 'writing'
+  const session = retellSession(retellId)
+  const turn = useAgentTurns(session)[0]
+  const input = turn?.kind === 'retell' ? turn.input : null
+  const text = doc.touched ? doc.text : (input?.retelling ?? doc.text)
+  const { judged } = doc
+  const judging = !!turn && !turn.error
+  const phase = judging ? 'judging' : turn?.error ? 'failed' : judged ? 'judged' : 'writing'
   const close = () => documents.closeRetell(retellId)
-  const targetKey = JSON.stringify(target)
+  const targetKey = retellTargetKey(target)
   const targetValue = useMemo(() => JSON.parse(targetKey) as VibeRetellTarget, [targetKey])
 
   useEffect(() => {
     // A self-test that takes over a box starts with the answer out of sight.
     setShowOriginal(false)
+    if (input) {
+      documents.resumeRetell(retellId, input)
+      return
+    }
     documents.openRetell(retellId, mode)
-    void documents.loadRetell(retellId, taskId, targetValue)
-  }, [documents, retellId, taskId, mode, targetValue])
+    if (documents.retell(retellId).getSnapshot().target !== targetKey)
+      void documents.loadRetell(retellId, taskId, targetValue)
+  }, [documents, retellId, taskId, mode, targetKey, targetValue, input])
 
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
@@ -85,17 +95,15 @@ export function RetellBox({
 
   const submit = () => {
     const retelling = text.trim().slice(0, MAX_RETELL_CHARS)
-    if (!retelling || unsaved || judging) return
+    if (!context || !retelling || unsaved || judging) return
     setShowOriginal(false)
     const language = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase()
-    documents.judgeRetell(retellId, {
-      taskId,
-      mode,
-      target: targetValue,
-      retelling,
-      language: language.startsWith('zh') ? 'zh' : 'en',
-      provider: selection.provider || null,
-      model: selection.model,
+    agents.prompt(session, {
+      id: 'retell',
+      lock: 'retell',
+      kind: 'retell',
+      context,
+      input: { mode, target: targetValue, retelling, language: language.startsWith('zh') ? 'zh' : 'en' },
     })
   }
 
@@ -132,7 +140,7 @@ export function RetellBox({
             value={text}
             maxLength={MAX_RETELL_CHARS}
             disabled={judging}
-            onChange={(event) => documents.editRetell(retellId, { text: event.target.value, error: null })}
+            onChange={(event) => documents.editRetell(retellId, { text: event.target.value })}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
               event.preventDefault()
@@ -157,16 +165,16 @@ export function RetellBox({
               </button>
             </div>
           )}
-          {phase === 'failed' && doc.error && (
+          {phase === 'failed' && turn?.error && (
             <p role="alert" className="break-words text-sm text-destructive">
-              {explainError(doc.error, t)}
+              {explainError(turn.error, t)}
             </p>
           )}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               className={controlPrimaryButton}
-              disabled={!text.trim() || unsaved || judging}
+              disabled={!context || !text.trim() || unsaved || judging}
               onClick={submit}
             >
               {judging && <Loader2 aria-hidden="true" className="animate-spin" />}
@@ -219,9 +227,7 @@ export function RetellBox({
               onClick={() => {
                 setShowOriginal(false)
                 documents.editRetell(retellId, {
-                  status: 'writing',
                   judged: null,
-                  error: null,
                   focus: true,
                   ...(selfTest ? { text: '' } : {}),
                 })
@@ -239,7 +245,10 @@ export function RetellBox({
   )
 }
 
-function recordingText(recording: VibeRetellRecording, t: (key: string, options?: Record<string, unknown>) => string): string {
+function recordingText(
+  recording: VibeRetellRecording,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
   switch (recording.kind) {
     case 'recorded':
       return t('Recorded as an answer on {{count}} knowledge points.', { count: recording.count })

@@ -462,6 +462,42 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
         json: { ...accepted, answers: [], explanation: null, explanation_unavailable: false, changes: [] },
       }
     }
+    if (method === 'GET' && path === '/api/knowledge-map/relation-suggestions') {
+      return { json: { suggestions: [], running_task_id: null } }
+    }
+    if (method === 'GET' && path === `/api/knowledge-map/notes/${note.taskId}`) {
+      const occurrences = () => [{ task_id: note.taskId, section_id: null, count: 1 }]
+      return {
+        json: {
+          task_id: note.taskId,
+          title: note.title,
+          course_id: null,
+          sections: [],
+          points: added
+            ? [{
+                id: accepted.id,
+                term: accepted.term,
+                kind: accepted.kind,
+                mastery: accepted.mastery,
+                needs_attention: accepted.needs_attention,
+                definition: accepted.definition,
+                definition_source: accepted.definition_source,
+                source_url: accepted.source_url,
+                in_note: true,
+                status: 'new',
+                occurrences: occurrences(),
+                learned_in: null,
+              }]
+            : [],
+          suggestions: [first, second]
+            .filter((item) => item === first ? !added : !ignored)
+            .map((suggestion) => ({ ...suggestion, occurrences: occurrences() })),
+          suggestions_enabled: true,
+          edges: [],
+          earlier_truncated: false,
+        },
+      }
+    }
   })
   note.content = `# ${note.title}\n\nCompare **${term}** with **${control.term}**.\n`
   await open(page)
@@ -509,6 +545,23 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
   await button(page, 'Undo').click()
   await suggestions([control.term])
   assert.deepEqual(decisions, ['accept', 'ignore', 'restore'])
+  await page.locator('[data-panel-icon="map"]').click()
+  const mapNode = page.getByRole('treeitem', { name: control.term, exact: true })
+  await mapNode.waitFor()
+  assert.equal(await mapNode.getAttribute('data-tone'), 'suggested')
+  const mapCard = page.getByRole('dialog', { name: control.term, exact: true })
+  await mapNode.hover()
+  await mapCard.getByText(second.definition).waitFor()
+  await checkpoint('knowledge-map-suggestion')
+  await button(mapCard, 'Ignore').click()
+  await mapNode.waitFor({ state: 'detached' })
+  await page.getByText('Ignored', { exact: true }).waitFor()
+  await button(page, 'Undo').click()
+  await mapNode.waitFor()
+  assert.equal(await mapNode.getAttribute('data-tone'), 'suggested')
+  assert.deepEqual(decisions, ['accept', 'ignore', 'restore', 'ignore', 'restore'])
+  await page.locator('[data-panel-icon="map"]').click()
+  await page.locator('[data-panel="map"]').waitFor({ state: 'hidden' })
   active = false
 }
 

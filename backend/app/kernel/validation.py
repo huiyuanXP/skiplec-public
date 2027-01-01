@@ -180,8 +180,13 @@ def validator_for(kind: str) -> Validator | None:
     return _registry.get(kind)
 
 
+def remove_validators(kinds: Iterable[str]) -> None:
+    for kind in kinds:
+        _registry.pop(kind, None)
+
+
 def validated_kinds() -> frozenset[str]:
-    return frozenset(_registry)
+    return frozenset(list(_registry))
 
 
 def source_workspace(candidate: Candidate) -> str:

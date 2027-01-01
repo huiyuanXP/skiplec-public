@@ -16,6 +16,7 @@ import {
   summaryAttributionIssue,
   termsWithoutBox,
   textLanguageIssue,
+  turnOutcome,
 } from './vibe-live-checks.mjs'
 
 const diagram = { title: 'T', alt: 'A', svg: '<svg><text>Cache</text></svg>' }
@@ -51,7 +52,74 @@ describe('explanationIssue', () => {
     expect(explanationIssue(explanation({ summary: '' }), streams)).toMatch(/summary/)
     expect(explanationIssue(explanation({ output_truncated: true }), streams)).toMatch(/truncated/)
     expect(explanationIssue(explanation(), { stop_reason: 'length' })).toMatch(/stop_reason=length/)
+    expect(explanationIssue(explanation(), { stop_reason: null })).toMatch(/stop_reason=null/)
+    expect(explanationIssue(explanation(), {})).toMatch(/stop_reason=null/)
     expect(explanationIssue(explanation({ diagram: null }), streams)).toMatch(/diagram/)
+  })
+})
+
+describe('turnOutcome', () => {
+  it('maps completed, truncated, stopped and failed turns to reasons and usage', () => {
+    expect(
+      turnOutcome(
+        {
+          status: 'completed',
+          content: 'answer',
+          usage: { prompt_tokens: 12, completion_tokens: 8, cost: 0.42 },
+        },
+        'completed',
+      ),
+    ).toMatchObject({
+      status: 'completed',
+      reason: 'stop',
+      error: null,
+      input_tokens: 12,
+      output_tokens: 8,
+      cost: 0.42,
+      text_chars: 6,
+    })
+    expect(
+      turnOutcome({ status: 'completed', content: 'partial', output_truncated: true }, 'completed'),
+    ).toMatchObject({ reason: 'length', output_truncated: true })
+    expect(turnOutcome({ status: 'stopped', content: 'partial' }, 'stopped')).toMatchObject({
+      reason: 'stopped',
+    })
+    expect(
+      turnOutcome(
+        {
+          status: 'failed',
+          error: 'balance refused',
+          error_kind: 'insufficient_tokens',
+          save_error: 'disk full',
+        },
+        'failed',
+      ),
+    ).toMatchObject({
+      reason: 'error',
+      error: 'balance refused',
+      error_kind: 'insufficient_tokens',
+      save_error: 'disk full',
+    })
+  })
+
+  it('reads unreadable usage as zero and leaves a turn without a settled status unresolved', () => {
+    expect(
+      turnOutcome({ content: 'text', usage: { prompt_tokens: NaN, completion_tokens: Infinity, cost: null } }),
+    ).toMatchObject({
+      status: null,
+      reason: null,
+      input_tokens: 0,
+      output_tokens: 0,
+      cost: 0,
+      text_chars: 4,
+    })
+    expect(turnOutcome(null, null)).toMatchObject({
+      status: null,
+      reason: null,
+      input_tokens: 0,
+      output_tokens: 0,
+      text_chars: 0,
+    })
   })
 })
 

@@ -1,15 +1,16 @@
-"""Contracts of Vibe Study explanations, note selections, knowledge-point trees and retellings.
+"""Contracts of Vibe Study turns, stored answers and study trees.
 
-The browser runs the pi Agent for explanations and branches and hands over the finished result;
-these models decide what may be stored. SVG text is model output and stays untrusted: the browser sanitizes it at
-render time, and storage only bounds its size and shape.
+The browser sanitizes model-generated SVG at render time. Storage bounds its size and shape.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, TypeAdapter, ValidationError, field_validator, model_validator
+
+from app.agent_sessions.store import Status
+from app.chat.pi_agent.schemas import CurrentDocumentScope
 
 MAX_SVG_CHARS = 24_000
 MAX_STEPS = 7
@@ -20,6 +21,10 @@ MAX_DEPTH = 8
 MAX_FOLLOW_UPS = 20
 MAX_RETELL_ENTRIES = 10
 NODE_ID = r"^[a-z0-9]{6,32}$"
+NodeId = Annotated[str, Field(pattern=NODE_ID)]
+AnchorSource = Literal["note", "explanation", "diagram", "question"]
+AnchorText = Annotated[str, Field(min_length=1, max_length=2000)]
+AnchorStart = Annotated[int, Field(strict=True, ge=0)]
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
@@ -98,15 +103,13 @@ def snapshot_explanation(document: dict[str, Any]) -> dict[str, Any] | None:
 
 
 class ExplanationBody(ExplanationStoredBody):
-    """What the browser sends after generating an explanation of a note."""
+    """A generated explanation ready to save."""
 
     steps: list[Step] = Field(default_factory=list, max_length=MAX_STEPS)
-    # SHA-256 of the note text the browser read; absent when the generation did not read one.
+    # The note may change between generation and saving.
     note_sha256: str | None = Field(default=None, pattern=NOTE_SHA256)
-    # One browser generation attempt; a resent save returns the stored result instead of adding a version.
+    # A retry of the same generation keeps its original version.
     generation_id: str | None = Field(default=None, pattern=GENERATION_ID)
-    # Creation time of the explanation the browser replaced; checked against the stored one, never stored.
-    base_created_at: str | None = Field(default=None, max_length=64)
 
 
 class ExplanationVersion(ExplanationStoredBody):
@@ -180,28 +183,84 @@ class ExplanationTarget(BaseModel):
 
 class NoteBranchTarget(BaseModel):
     kind: Literal["note_branch"]
-    reply_id: str = Field(..., pattern=NODE_ID)
+    reply_id: NodeId
 
 
 class PointBranchTarget(BaseModel):
     kind: Literal["point_branch"]
     point_id: str = Field(..., min_length=1, max_length=64)
-    reply_id: str = Field(..., pattern=NODE_ID)
+    reply_id: NodeId
 
 
 RetellTarget = Annotated[ExplanationTarget | NoteBranchTarget | PointBranchTarget, Field(discriminator="kind")]
 RETELL_TARGET: TypeAdapter[RetellTarget] = TypeAdapter(RetellTarget)
 
 
-class RetellRequest(BaseModel):
-    """What the learner wrote and which stored content it retells."""
+class ExplainInput(BaseModel):
+    kind: Literal["explain"]
 
+
+class BranchAnchor(BaseModel):
+    text: AnchorText
+    source: AnchorSource | None = None
+    start: AnchorStart | None = None
+    turn_id: NodeId | None = None
+    reference: str | None = Field(default=None, max_length=24_000)
+
+
+class BranchInput(BaseModel):
+    kind: Literal["branch"]
+    point_id: str | None = Field(default=None, min_length=1, max_length=64)
+    reply_id: NodeId
+    parent_id: NodeId | None = None
+    anchor: BranchAnchor
+    question: Question | None = None
+
+
+class FollowInput(BaseModel):
+    kind: Literal["follow"]
+    point_id: str | None = Field(default=None, min_length=1, max_length=64)
+    reply_id: NodeId
+    card_id: NodeId
+    question: Question
+
+
+class RetellInput(BaseModel):
+    kind: Literal["retell"]
     mode: RetellMode
     target: RetellTarget
     retelling: Retelling
     language: Literal["zh", "en"]
+
+
+StudyInput = Annotated[ExplainInput | BranchInput | FollowInput | RetellInput, Field(discriminator="kind")]
+
+
+class StudyTurnRequest(BaseModel):
+    turn_id: str = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
+    scope: CurrentDocumentScope
     provider: str | None = Field(default=None, max_length=128)
     model: str = Field(..., min_length=1, max_length=128)
+    thinking: str | None = Field(default=None, max_length=32)
+    input: StudyInput
+
+
+class StudyTurn(BaseModel):
+    id: str
+    task_id: str
+    status: Status
+    lost: bool
+    model: str
+    provider: str | None = None
+    input: StudyInput
+    error: str | None = None
+    error_kind: str | None = None
+    save_error: str | None = None
+    output: dict[str, Any] | None = None
+
+
+class StudyTurnList(BaseModel):
+    turns: list[StudyTurn]
 
 
 class RetellEntry(BaseModel):
@@ -235,7 +294,7 @@ class RetellResult(BaseModel):
 
 
 class CardAnswer(BaseModel):
-    id: str = Field(..., pattern=NODE_ID)
+    id: NodeId
     answer: str = Field(..., max_length=20_000)
     diagram: Diagram | None = None
     model: str = Field(..., min_length=1, max_length=128)
@@ -248,24 +307,25 @@ class FollowUp(CardAnswer):
 
 
 class BranchNode(CardAnswer):
-    parent_id: str | None = Field(default=None, pattern=NODE_ID)
-    anchor_text: str = Field(..., min_length=1, max_length=2000)
-    anchor_source: Literal["note", "explanation", "diagram", "question"] | None = None
+    parent_id: NodeId | None = None
+    anchor_text: AnchorText
+    anchor_source: AnchorSource | None = None
     # The browser counts UTF-16 units in the rendered text, which can differ from stored Markdown.
-    anchor_start: int | None = Field(default=None, strict=True, ge=0)
-    anchor_turn_id: str | None = Field(default=None, pattern=NODE_ID)
+    anchor_start: AnchorStart | None = None
+    anchor_turn_id: NodeId | None = None
     question: Question | None = None
     follow_ups: list[FollowUp] = Field(default_factory=list, max_length=MAX_FOLLOW_UPS)
 
 
-class TreeBody(BaseModel):
-    note_scoped: ClassVar[bool] = False
-    # The version the client last read; a different stored version means another tab saved since.
-    base_version: int = Field(..., ge=0)
-    nodes: list[BranchNode] = Field(default_factory=list, max_length=MAX_NODES)
+class StoredTree(BaseModel):
+    """The complete study tree, including branches retained in Trash."""
+
+    note_scoped: bool
+    version: int = Field(ge=0)
+    nodes: list[BranchNode] = Field(max_length=MAX_NODES)
 
     @model_validator(mode="after")
-    def _validate_branches(self) -> TreeBody:
+    def _validate_branches(self) -> StoredTree:
         """Every card follows its parent. Only selections on the note can start additional roots."""
         depth: dict[str, int] = {}
         turns: dict[str, set[str]] = {}
@@ -293,10 +353,6 @@ class TreeBody(BaseModel):
             if depth[node.id] > MAX_DEPTH:
                 raise ValueError(f"Branches nest at most {MAX_DEPTH} levels")
         return self
-
-
-class NoteTreeBody(TreeBody):
-    note_scoped = True
 
 
 class TreeSnapshot(BaseModel):

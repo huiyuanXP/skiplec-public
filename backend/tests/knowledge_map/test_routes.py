@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 
+from app.document_parsing.task_service import task_manager
+from app.learning import knowledge_backend
+from app.learning.models import KnowledgeKind
 from app.learning.relation_routes import get_relation_service
+from app.learning.source_match import normalize_key
+from app.learning.suggestions import DefinitionSource, Suggestion, SuggestionState
+from app.llm.gpt_handler import gpt_handler
 from app.main import app
 from app.notes import search_backfill, search_index, trash
 from app.notes.course_store import SqlCourseStore
@@ -14,6 +21,42 @@ from app.notes.course_store import SqlCourseStore
 PREFIX = "/api/knowledge-map"
 LECTURE_1 = "# Lecture 1\n\n## Vectors\n\nA vector has magnitude.\n\n## Matrices\n\nA matrix maps vectors.\n"
 LECTURE_2 = "# Lecture 2\n\n## Eigenvalues\n\nAn eigenvalue of a matrix scales an eigenvector.\n"
+SUGGESTION_NOTE = (
+    "# Memory\n\nGradient descent starts here.\n\n## Methods\n\nGradient descent and momentum.\n"
+)
+
+
+def _waiting(user: str, term: str, **overrides) -> Suggestion:
+    now = datetime.now(UTC)
+    fields = {
+        "id": str(uuid.uuid4()),
+        "clerk_user_id": user,
+        "term": term,
+        "term_key": normalize_key(term),
+        "kind": KnowledgeKind.CONCEPT,
+        "definition": f"{term} definition",
+        "aliases": (),
+        "source_url": None,
+        "definition_source": DefinitionSource.NOTE,
+        "source_task_id": "memory",
+        "state": SuggestionState.SUGGESTED,
+        "created_at": now,
+        "updated_at": now,
+    }
+    fields.update(overrides)
+    return Suggestion(**fields)
+
+
+def _settle_suggestions(user: str, task_id: str, *items: Suggestion) -> None:
+    knowledge_backend.get_suggestion_store().settle(
+        user,
+        task_id,
+        seen={"passage": {}},
+        order=["passage"],
+        suggestions=list(items),
+        point_aliases={},
+        suggestion_aliases={},
+    )
 
 
 def test_endpoints_require_authentication(learner):
@@ -97,8 +140,9 @@ def test_point_notes_hides_foreign_missing_and_invalid_points(learner, other_lea
 
 
 def test_note_map_reports_sections_points_and_earlier_lessons(learner, teacher, knowledge):
-    vector, matrix = teacher.point("vector"), teacher.point("matrix")
-    eigenvalue = teacher.point("eigenvalue")
+    vector = teacher.point("vector", definition="A quantity with magnitude")
+    matrix = teacher.point("matrix", definition="A rectangular array")
+    eigenvalue = teacher.point("eigenvalue", definition="A scaling factor")
     relations = get_relation_service()
     relations.replace_prerequisites(learner.clerk_user_id, eigenvalue, [matrix], base_ids=[])
     relations.replace_prerequisites(learner.clerk_user_id, matrix, [vector], base_ids=[])
@@ -111,12 +155,22 @@ def test_note_map_reports_sections_points_and_earlier_lessons(learner, teacher, 
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["task_id"], body["title"], body["course_id"]) == ("lesson-2", "Lecture 2", course_id)
+    assert body["suggestions"] == [] and body["suggestions_enabled"] is True
     assert [section["id"] for section in body["sections"]] == ["eigenvalues"]
     points = {point["id"]: point for point in body["points"]}
     assert points[eigenvalue]["status"] == "new"
     assert points[eigenvalue]["occurrences"] == [{"task_id": "lesson-2", "section_id": "eigenvalues", "count": 1}]
+    assert (points[eigenvalue]["definition"], points[eigenvalue]["definition_source"]) == (
+        "A scaling factor",
+        "user",
+    )
     assert points[matrix]["status"] == "reviewed" and points[matrix]["learned_in"]["task_id"] == "lesson-1"
     assert points[matrix]["learned_in"]["section_id"] == "matrices"
+    assert (points[vector]["definition"], points[vector]["definition_source"], points[vector]["source_url"]) == (
+        "A quantity with magnitude",
+        "user",
+        None,
+    )
     assert points[vector]["in_note"] is False and points[vector]["learned_in"]["task_id"] == "lesson-1"
     assert sorted(body["edges"], key=lambda edge: edge["to_id"] != eigenvalue) == [
         {"from_id": matrix, "to_id": eigenvalue, "kind": "prerequisite", "source": "manual", "confidence": None},
@@ -192,3 +246,142 @@ def test_global_map_has_courses_and_prerequisite_edges_for_the_caller_only(learn
 
     assert {course["name"] for course in body["courses"]} == {"Calculus", "Linear algebra"}
     assert body["edges"] == [{"from_id": calculus.id, "to_id": algebra.id}]
+
+
+def test_note_map_returns_only_waiting_suggestions_that_appear_in_the_note(learner, teacher):
+    learner.put_note("memory", SUGGESTION_NOTE)
+    shown = _waiting(
+        learner.clerk_user_id,
+        "gradient descent",
+        aliases=("GD",),
+        definition="An optimisation method",
+        definition_source=DefinitionSource.WIKIPEDIA,
+        source_url="https://en.wikipedia.org/wiki/Gradient_descent",
+    )
+    _settle_suggestions(learner.clerk_user_id, "memory", shown, _waiting(learner.clerk_user_id, "entropy"))
+    client = learner.client()
+
+    body = client.get(f"{PREFIX}/notes/memory").json()
+
+    assert body["suggestions"] == [
+        {
+            "id": shown.id,
+            "term": "gradient descent",
+            "kind": "concept",
+            "definition": "An optimisation method",
+            "aliases": ["GD"],
+            "source_url": "https://en.wikipedia.org/wiki/Gradient_descent",
+            "definition_source": "wikipedia",
+            "occurrences": [
+                {"task_id": "memory", "section_id": None, "count": 1},
+                {"task_id": "memory", "section_id": "methods", "count": 1},
+            ],
+        }
+    ]
+
+    ignored = client.post(f"/api/knowledge/suggestions/{shown.id}/decision", json={"decision": "ignore"})
+    assert ignored.status_code == 200, ignored.text
+    assert client.get(f"{PREFIX}/notes/memory").json()["suggestions"] == []
+
+    restored = client.post(f"/api/knowledge/suggestions/{shown.id}/decision", json={"decision": "restore"})
+    assert restored.status_code == 200, restored.text
+    assert [item["id"] for item in client.get(f"{PREFIX}/notes/memory").json()["suggestions"]] == [shown.id]
+
+    accepted = client.post(f"/api/knowledge/suggestions/{shown.id}/decision", json={"decision": "accept"})
+    assert accepted.status_code == 200, accepted.text
+    after = client.get(f"{PREFIX}/notes/memory").json()
+    assert after["suggestions"] == []
+    point = next(point for point in after["points"] if point["id"] == shown.id)
+    assert (point["definition"], point["definition_source"], point["source_url"]) == (
+        "An optimisation method",
+        "wikipedia",
+        "https://en.wikipedia.org/wiki/Gradient_descent",
+    )
+    assert [(occurrence["section_id"], occurrence["count"]) for occurrence in point["occurrences"]] == [
+        (None, 1),
+        ("methods", 1),
+    ]
+
+
+def test_note_map_keeps_confirmed_points_and_edges_when_a_suggestion_overlaps(learner, teacher):
+    vector = teacher.point("vector", definition="A quantity with magnitude")
+    matrix = teacher.point("matrix", definition="A rectangular array")
+    network = teacher.point("network", definition="A connected graph")
+    relations = get_relation_service()
+    relations.replace_prerequisites(learner.clerk_user_id, matrix, [vector], base_ids=[])
+    learner.put_note("memory", "# Memory\n\nA neural network maps a matrix.\n")
+    client = learner.client()
+
+    before = client.get(f"{PREFIX}/notes/memory").json()
+    points = {point["id"]: point for point in before["points"]}
+    assert (points[network]["definition"], points[network]["definition_source"], points[network]["source_url"]) == (
+        "A connected graph",
+        "user",
+        None,
+    )
+    assert points[vector]["definition"] == "A quantity with magnitude"
+    assert {point["id"]: point["status"] for point in before["points"]} == {
+        network: "new",
+        matrix: "new",
+        vector: "unmet",
+    }
+
+    proposed = _waiting(learner.clerk_user_id, "neural network", definition="A layered model")
+    _settle_suggestions(learner.clerk_user_id, "memory", proposed)
+    after = client.get(f"{PREFIX}/notes/memory").json()
+
+    assert [item["id"] for item in after["suggestions"]] == [proposed.id]
+    assert after["suggestions"][0]["occurrences"] == [{"task_id": "memory", "section_id": None, "count": 1}]
+    assert after["points"] == before["points"]
+    assert after["edges"] == before["edges"]
+
+
+def test_note_map_reports_the_switch_without_calling_a_model_or_creating_a_task(learner, teacher, monkeypatch):
+    learner.put_note("memory", LECTURE_1)
+    user = learner.clerk_user_id
+    store = knowledge_backend.get_suggestion_store()
+    client = learner.client()
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("Reading a note map must not call a model")
+
+    monkeypatch.setattr(gpt_handler, "generate_response", unexpected)
+    before = set(task_manager.get_all_tasks(user))
+
+    # Another note found this suggestion; its name also appears here.
+    shared = _waiting(user, "matrix maps")
+    _settle_suggestions(user, "other", shared)
+
+    def seen():
+        body = client.get(f"{PREFIX}/notes/memory").json()
+        match = client.post("/api/knowledge/match", json={"text": "A matrix maps.", "task_id": "memory"}).json()
+        on_map = [item["id"] for item in body["suggestions"]]
+        assert on_map == [item["suggestion"]["id"] for item in match["suggestions"]]
+        return body["suggestions_enabled"], on_map
+
+    assert seen() == (True, [shared.id])
+    store.set_enabled(user, "memory", False)
+    assert seen() == (False, [])
+    store.set_enabled(user, "memory", True)
+    assert seen() == (True, [shared.id])
+    assert set(task_manager.get_all_tasks(user)) == before
+
+
+def test_course_and_global_maps_leave_out_waiting_suggestions(learner, teacher):
+    matrix = teacher.point("matrix")
+    learner.put_note("lesson-1", LECTURE_1)
+    course_id = learner.course_with_notes("Linear algebra", "lesson-1")
+    _settle_suggestions(
+        learner.clerk_user_id,
+        "lesson-1",
+        _waiting(learner.clerk_user_id, "dot product"),
+        _waiting(learner.clerk_user_id, "vector space"),
+    )
+    client = learner.client()
+
+    course = client.get(f"{PREFIX}/courses/{course_id}")
+    assert course.status_code == 200, course.text
+    body = course.json()
+    assert "suggestions" not in body
+    assert [point["id"] for point in body["points"]] == [matrix]
+    assert "suggestions" not in client.get(f"{PREFIX}/global").json()

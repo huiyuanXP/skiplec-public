@@ -9,12 +9,12 @@ This directory holds the Docker images, Compose files and Nginx configuration fo
 | File | Responsibility |
 | --- | --- |
 | `docker-compose.local.yml` | Project `skiplec-local`: web, API, two Celery workers, PostgreSQL, object storage (SeaweedFS), Redis, plus the one-shot `migrate` and `createbuckets`; entry point `http://localhost:<SKIPLEC_PORT, default 8088>` |
-| `docker-compose.local-dev.yml` | Development overlay for local: mounts the `backend/` source, runs the backend with `--reload`, uses the checkout directory for `backend/data`, and publishes the API and object storage ports through web; see [port table](#choose-a-compose-stack) |
+| `docker-compose.local-dev.yml` | Development overlay for local: mounts the backend, plugin and Python SDK sources, runs the backend with `--reload`, uses the checkout directory for `backend/data`, and publishes the API and object storage ports through web; see [port table](#choose-a-compose-stack) |
 | `docker-compose.local-ipv6.yml` | Optional overlay for local: also binds the web port to `[::1]`; requires IPv6 on the host |
 | `docker-compose.test.yml` | Isolated test stack used by `scripts/backend-test.sh`, with `backend-test`, `db-test`, `object-storage-test`, `createbuckets-test` and `redis-test` |
 | `backup.sh` | Entry point for the `backup`, `restore` and `restore-check` services of the local stack: backs up or restores the three data volumes while the stack is stopped; the backup before the first upgrade also includes the checkout's `backend/data`; archives go to `backups/` in the repository root; confirms before startup that the last restore has finished |
 | `.env.example` | Optional sample for the single-user edition: copy it to `deploy/.env` and uncomment the entries you need. Connections, models and transcription are managed in Settings → Models |
-| `Dockerfile.backend` | Python 3.12 + FFmpeg + Node (the `agents` stage installs the Node runtime dependencies from `agents/package-lock.json`; `dependencies` copies `node` and `/app/agents` and sets `AGENTS_CLI_PATH`), `dependencies` → `runtime` → `production`; `test` derives from `dependencies` and adds development tools |
+| `Dockerfile.backend` | Python 3.12 + FFmpeg + Node (the `agents` stage installs the Node runtime dependencies from `agents/package-lock.json`; `dependencies` copies `node` and `/app/agents` and sets `AGENTS_CLI_PATH`), `dependencies` → `runtime` → `production`; `test` derives from `dependencies` and adds development tools. Both images include `/app/plugins` and `/app/sdk/python` and set `PYTHONPATH=/app/backend:/app/sdk/python` |
 | `Dockerfile.frontend` | `build-app` builds the Vite app; the default target `app` serves the app's static files with Nginx |
 | `Dockerfile.frontend.dockerignore` | Allowlist for the frontend build context: admits the frontend, agents, sdk, plugins and offline reader build files, excludes node_modules/coverage, and filters credential and environment files |
 | `nginx.conf` | The [origin check](../docs/local-mode.md#accessing-from-other-addresses) for the single-user edition and the `/api/` proxy; forwards `/my-app-storage/` to object storage (browsers read and write objects through the web port); SPA fallback; PDF.js `.mjs` MIME; 2 GiB upload limit; the access log uses the `share_safe` format to replace share tokens in the request path, the `token` / `share_id` query parameters and the Referer with `[token]`, while keeping the regular access log fields |
@@ -34,7 +34,7 @@ Pin image bases and Compose dependencies to digests. When you update a dependenc
 
 local and local-dev skip login, and web enforces the [origin check](../docs/local-mode.md#accessing-from-other-addresses) uniformly. Browsers read and write objects in the private bucket through the [same-origin path](../docs/local-mode.md#storage-and-models) issued by the backend.
 
-The isolated test stack defaults to project name `skiplec-test`, uses internal network ports only, gives PostgreSQL, object storage and Redis temporary storage, and mounts backend source read-only.
+The isolated test stack defaults to project name `skiplec-test`, uses internal network ports only, gives PostgreSQL, object storage and Redis temporary storage, and mounts `backend/`, `plugins/` and `sdk/` read-only.
 
 
 ### Object storage
@@ -237,7 +237,13 @@ docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local
 
 It mounts the `backend/` source, runs backend with `--reload`, and uses the checkout directory for `backend/data`; see [port table](#choose-a-compose-stack) for the development ports. The [Vite dev server](../CONTRIBUTING.md#run-locally) proxies `/api` and `/my-app-storage` to web, preserving the `Host` sent by the browser, so the local Vite address needs no entry in the allowlist.
 
-After changing worker code, restart both workers:
+The development overlay also mounts `plugins/` and `sdk/python/` read-only for the backend and both workers. After editing a plugin or the Python SDK, reload all three processes with the following command.
+
+```bash
+docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml restart backend worker-default worker-video
+```
+
+If only worker code changed, restart both workers.
 
 ```bash
 docker compose -f deploy/docker-compose.local.yml -f deploy/docker-compose.local-dev.yml restart worker-default worker-video

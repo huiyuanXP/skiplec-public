@@ -4,22 +4,19 @@ import { createPortal } from 'react-dom'
 import { Pencil } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { ContentText } from '@/components/ContentText'
 import { contentLabel } from '@/lib/contentLabel'
 import { DeleteConfirmDialog } from '../../components/DeleteConfirmDialog'
+import { PointDefinition } from '../../components/KnowledgePoint/PointDefinition'
 import { PointEvidence } from '../../components/KnowledgePoint/PointEvidence'
 import { PointStudy } from '../../components/KnowledgePoint/PointStudy'
+import { SuggestionActions } from '../../components/KnowledgePoint/SuggestionActions'
 import { usePointDetail } from '../../components/KnowledgePoint/usePointDetail'
 import { KnowledgePointFormDialog } from '../../components/KnowledgePointFormDialog'
-import { useTaskNotifications } from '../../components/NotificationSystem'
-import { controlIconButton, controlPrimaryButton, controlQuietButton, focusRing } from '../../components/ui/controls'
+import { controlIconButton, controlQuietButton } from '../../components/ui/controls'
 import { OverflowMenu } from '../../components/ui/OverflowMenu'
 import { Tooltip } from '../../components/ui/Tooltip'
 import { explainError } from '../../lib/providerErrors'
-import { accountSession } from '../../lib/accountSession'
-import { apiService } from '../../services/api'
-import { ApiError } from '../../services/api/client'
-import type { KnowledgePoint, KnowledgeSuggestion, SuggestionDecisionResult } from '../../services/api/knowledgeApi'
+import type { SuggestionDecisionResult } from '../../services/api/knowledgeApi'
 import type { SlotRender } from '../../platform/slots'
 import type { ActiveKnowledgeTerm } from './useKnowledgeHighlights'
 
@@ -82,125 +79,6 @@ function positionCard(card: HTMLElement, range: Range, close: () => void) {
     observer.disconnect()
     stop()
   }
-}
-
-function DefinitionSource({ item }: { item: Pick<KnowledgePoint, 'definition_source' | 'source_url'> }) {
-  const { t } = useTranslation()
-  const { definition_source: source, source_url: url } = item
-  if (!source || source === 'user') return null
-  const attribution = 'Wikipedia · CC BY-SA 4.0'
-  return (
-    <p className="text-xs text-muted-foreground">
-      {source === 'note' && t('Definition from your notes')}
-      {source === 'note' && url && ' · '}
-      {url ? (
-        <Tooltip>
-          <a href={url} target="_blank" rel="noopener noreferrer" className={`underline underline-offset-2 ${focusRing}`}>
-            {source === 'note' ? t('Wikipedia article') : attribution}
-          </a>
-        </Tooltip>
-      ) : source === 'wikipedia' && attribution}
-    </p>
-  )
-}
-
-function Definition({ item, edit }: { item: KnowledgePoint | KnowledgeSuggestion; edit?: () => void }) {
-  const { t } = useTranslation()
-  const text = item.definition
-  const paragraph = useRef<HTMLParagraphElement>(null)
-  const [expanded, setExpanded] = useState(false)
-  const [truncated, setTruncated] = useState(false)
-
-  useLayoutEffect(() => {
-    const node = paragraph.current
-    if (!node || expanded) return
-    const measure = () => setTruncated(node.scrollHeight > node.clientHeight)
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [text, expanded])
-
-  return (
-    <div>
-      {!!item.aliases?.length && (
-        <p {...contentLabel(item.aliases.join(' · '))} className="mb-tight text-xs text-muted-foreground">
-          {t('Also called {{names}}', { names: item.aliases.join(' · ') })}
-        </p>
-      )}
-      <p ref={paragraph} {...contentLabel(text)} className={expanded ? undefined : 'line-clamp-2'}>
-        {text ? <ContentText text={text} /> : t('No definition yet.')}
-      </p>
-      {((!text && edit) || (truncated && !expanded)) && (
-        <Tooltip>
-          <button type="button" className={`${controlQuietButton} -ml-2`} onClick={text ? () => setExpanded(true) : edit}>
-            {text ? t('Show full definition') : t('Write a definition')}
-          </button>
-        </Tooltip>
-      )}
-      <DefinitionSource item={item} />
-    </div>
-  )
-}
-
-function SuggestionActions({ suggestion, onChanged, dismiss }: {
-  suggestion: KnowledgeSuggestion
-  onChanged: KnowledgeTermPopoverProps['onChanged']
-  dismiss: () => void
-}) {
-  const { t } = useTranslation()
-  const { notifySuccess, notifyError, notifyInfo } = useTaskNotifications()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const account = accountSession.getSnapshot()
-
-  async function decide(decision: 'accept' | 'ignore' | 'restore') {
-    if (account !== accountSession.getSnapshot()) return
-    setBusy(true)
-    setError(null)
-    const undo = { label: t('Undo'), onClick: () => decide('restore') }
-    try {
-      const result = await apiService.decideKnowledgeSuggestion(suggestion.id, decision)
-      if (account !== accountSession.getSnapshot()) return
-      if (decision === 'ignore') {
-        dismiss()
-        notifySuccess(t('Ignored'), suggestion.term, true, undo)
-      }
-      onChanged(result)
-    } catch (failure) {
-      if (account !== accountSession.getSnapshot()) return
-      if (failure instanceof ApiError && [404, 409].includes(failure.statusCode)) {
-        if (decision !== 'restore') dismiss()
-        notifyInfo(t('This suggestion was already handled elsewhere.'), suggestion.term)
-        onChanged()
-      } else if (decision === 'restore') {
-        notifyError(t('Could not undo'), explainError(failure, t), false, undo)
-      } else {
-        setError(explainError(failure, t))
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="space-y-tight">
-      {error && <p role="alert" className="text-destructive">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        <Tooltip>
-          <button type="button" className={controlPrimaryButton} disabled={busy} onClick={() => void decide('accept')}>
-            {t('Add to knowledge points')}
-          </button>
-        </Tooltip>
-        <Tooltip>
-          <button type="button" className={controlQuietButton} disabled={busy} onClick={() => void decide('ignore')}>
-            {t('Ignore')}
-          </button>
-        </Tooltip>
-      </div>
-    </div>
-  )
 }
 
 function readingPosition() {
@@ -283,7 +161,7 @@ function TermCard(props: KnowledgeTermPopoverProps & { restoreFocus: () => void 
             <p id={titleId} {...contentLabel(suggestion.term)} className={titleClass}>{suggestion.term}</p>
           </div>
           <div className={bodyClass}>
-            <Definition item={suggestion} />
+            <PointDefinition item={suggestion} />
             <SuggestionActions
               suggestion={suggestion}
               onChanged={props.onChanged}
@@ -393,7 +271,7 @@ function PointContent({
         {!detail && !loadError && <p className="text-muted-foreground">{t('Loading...')}</p>}
         {detail && (
           <>
-            <Definition key={detail.version} item={detail} edit={edit} />
+            <PointDefinition key={detail.version} item={detail} edit={edit} />
             <PointStudy
               detail={detail}
               explanation={point.explanation}

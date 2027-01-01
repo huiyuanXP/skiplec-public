@@ -5,21 +5,31 @@ A spec is built once at the request boundary, persisted in the task's
 runtime (Celery, Lambda, ECS one-off, retry) through ``from_task_result``.
 """
 
-from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
-from app.document_parsing.screenshot_pipeline import ScreenshotSpec
+from pydantic import BaseModel, ConfigDict, Field
+
 from app.media_processing.image_comparator import DEFAULT_SIMILARITY_THRESHOLD
 from app.transcription.settings_service import TranscriptionSelection
 
-SOURCE_TRANSCRIPT = "transcript"
-SOURCE_SCREENSHOT = "screenshot"
+DEFAULT_FRAME_INTERVAL_SECONDS = 30
+RecordingSource = Literal["transcript", "screenshot"]
+SOURCE_TRANSCRIPT: RecordingSource = "transcript"
+SOURCE_SCREENSHOT: RecordingSource = "screenshot"
 RECORDING_SOURCES = (SOURCE_TRANSCRIPT, SOURCE_SCREENSHOT)
 
 
-@dataclass(frozen=True)
-class SlidesSpec:
-    similarity_threshold: int = DEFAULT_SIMILARITY_THRESHOLD
+class SimilaritySpec(BaseModel):
+    similarity_threshold: int = Field(
+        default=DEFAULT_SIMILARITY_THRESHOLD,
+        ge=0,
+        strict=True,
+        description="Maximum perceptual hash distance for an image to count as a repeat of the last kept image.",
+    )
+
+
+class SlidesSpec(SimilaritySpec):
+    model_config = ConfigDict(frozen=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {"similarity_threshold": self.similarity_threshold}
@@ -35,20 +45,29 @@ class SlidesSpec:
         return cls.from_dict(_workflow(result).get("slides"))
 
 
-@dataclass(frozen=True)
-class RecordingSpec:
-    """Which recording pipelines run (``sources``), screenshot settings and transcription choice."""
+class ScreenshotSpec(SimilaritySpec):
+    model_config = ConfigDict(frozen=True)
 
-    sources: tuple[str, ...] = RECORDING_SOURCES
-    screenshot: ScreenshotSpec = field(default_factory=ScreenshotSpec)
+    frame_interval_seconds: int = Field(
+        default=DEFAULT_FRAME_INTERVAL_SECONDS,
+        ge=1,
+        strict=True,
+        description="Seconds between frames sampled from the recording.",
+    )
+
+
+class TranscriptSpec(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     transcription: TranscriptionSelection | None = None
 
-    def __post_init__(self) -> None:
-        if not self.sources:
-            raise ValueError("A recording needs at least one source")
-        unknown = [source for source in self.sources if source not in RECORDING_SOURCES]
-        if unknown:
-            raise ValueError(f"Unknown recording sources: {', '.join(unknown)}")
+
+class RecordingSpec(ScreenshotSpec, TranscriptSpec):
+    """Which recording pipelines run (``sources``), screenshot settings and transcription choice."""
+
+    sources: tuple[RecordingSource, ...] = Field(
+        default=RECORDING_SOURCES, min_length=1, description="Recording pipelines to run."
+    )
 
     @property
     def screenshot_enabled(self) -> bool:
@@ -61,21 +80,18 @@ class RecordingSpec:
     def to_dict(self) -> dict[str, Any]:
         return {
             "sources": list(self.sources),
-            "frame_interval_seconds": self.screenshot.frame_interval_seconds,
-            "similarity_threshold": self.screenshot.similarity_threshold,
+            "frame_interval_seconds": self.frame_interval_seconds,
+            "similarity_threshold": self.similarity_threshold,
             "transcription": self.transcription.to_dict() if self.transcription is not None else None,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "RecordingSpec":
         data = data or {}
-        defaults = ScreenshotSpec()
         return cls(
             sources=tuple(data.get("sources") or RECORDING_SOURCES),
-            screenshot=ScreenshotSpec(
-                frame_interval_seconds=int(data.get("frame_interval_seconds", defaults.frame_interval_seconds)),
-                similarity_threshold=int(data.get("similarity_threshold", defaults.similarity_threshold)),
-            ),
+            frame_interval_seconds=int(data.get("frame_interval_seconds", DEFAULT_FRAME_INTERVAL_SECONDS)),
+            similarity_threshold=int(data.get("similarity_threshold", DEFAULT_SIMILARITY_THRESHOLD)),
             transcription=TranscriptionSelection.from_dict(data.get("transcription")),
         )
 

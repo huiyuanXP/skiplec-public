@@ -911,7 +911,7 @@ export function NoteRegeneratePage(): JSX.Element {
                 selectedProvider={modelSelection.provider || undefined}
                 onModelSelect={selectModel}
               />
-              <KnowledgeSuggestionNotice writer={writerSelection} />
+              {catalog.suggest_points !== false && <KnowledgeSuggestionNotice writer={writerSelection} />}
             </div>
           )}
 

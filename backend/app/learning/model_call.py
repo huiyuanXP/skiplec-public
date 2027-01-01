@@ -14,9 +14,13 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.auth.dependencies import CurrentUser
+from app.core.config import settings
 from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS, validate_user_model_access
+from app.gateway.billing import TokenUsage, token_usage
+from app.gateway.capabilities import Capability
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
 from app.llm.model_defaults_service import resolve_model_default
+from app.llm.purpose_registry import get_purpose
 from app.llm.reply import reply_problem
 
 # The hosted edition's stream origin waits at most 60 seconds for the first byte.
@@ -39,15 +43,27 @@ def _invalid_request(exc: Exception) -> bool:
     return getattr(exc, "upstream_status", None) == 400 or getattr(exc, "status_code", None) == 400
 
 
+def purpose_model(
+    user: CurrentUser, purpose: str, model: str | None = None, provider: str | None = None
+) -> ModelChoice:
+    """Resolve the selected source once, before dispatching work under this purpose."""
+    definition = get_purpose(purpose)
+    if definition is None:
+        raise HTTPException(status_code=400, detail="Unknown model purpose")
+    if not model:
+        if not definition.defaultable:
+            raise HTTPException(status_code=422, detail="This purpose requires an explicit model")
+        saved = resolve_model_default(user.clerk_user_id, user.username, purpose, role=user.effective_role)
+        model = saved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
+        provider = provider or saved.endpoint_id
+    endpoint = resolve_endpoint_for_dispatch(user.clerk_user_id, provider, model, needs=Capability(definition.needs))
+    if definition.platform_note_models or settings.is_hosted_mode:
+        validate_user_model_access(user.effective_role, model, "note_generation", endpoint)
+    return ModelChoice(user.clerk_user_id, endpoint, model)
+
+
 def note_generation_model(user: CurrentUser) -> ModelChoice:
-    """The user's note-generation model, checked like a note-generation request."""
-    saved = resolve_model_default(
-        user.clerk_user_id, user.username, "note_generation", role=user.effective_role
-    )
-    model = saved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
-    provider = resolve_endpoint_for_dispatch(user.clerk_user_id, saved.endpoint_id, model)
-    validate_user_model_access(user.effective_role, model, "note_generation", provider)
-    return ModelChoice(user.clerk_user_id, provider, model)
+    return purpose_model(user, "note_generation")
 
 
 def call_model(
@@ -60,19 +76,33 @@ def call_model(
     task_id: str | None = None,
     timeout: float = MODEL_TIMEOUT_SECONDS,
 ) -> str:
-    """The reply text of one completion, billed once by the gateway under `purpose`.
+    text, _ = complete(
+        choice, messages, purpose=purpose, max_tokens=max_tokens, plugin=plugin, task_id=task_id, timeout=timeout
+    )
+    return text
+
+
+def complete(
+    choice: ModelChoice,
+    messages: list[dict[str, str]],
+    *,
+    purpose: str,
+    max_tokens: int,
+    plugin: str = "",
+    task_id: str | None = None,
+    timeout: float = MODEL_TIMEOUT_SECONDS,
+) -> tuple[str, TokenUsage]:
+    """The reply and usage of one completion, billed once by the gateway under `purpose`.
 
     Raises GatewayError (including 402 insufficient balance) when the gateway refuses or the
     call fails, and ModelReplyError when the reply was truncated, refused, failed, had no
     message, or is empty.
     """
     from app.gateway.billing import CallAttribution
-    from app.gateway.capabilities import Capability
     from app.gateway.errors import AgentProviderError, GatewayError
     from app.gateway.service import get_chat_service
     from app.llm.base_service import reasoning_effort_for
     from app.llm.endpoint_config_service import EndpointNotFoundError
-    from app.llm.purpose_registry import get_purpose
 
     try:
         service = get_chat_service(
@@ -121,7 +151,7 @@ def call_model(
     content = (choices[0].get("message") or {}).get("content")
     if not isinstance(content, str) or not content.strip():
         raise ModelReplyError("The model returned an empty reply")
-    return content
+    return content, token_usage(response.get("usage"))
 
 
 def tagged_data(tag: str, text: str) -> str:

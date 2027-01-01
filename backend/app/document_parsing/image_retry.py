@@ -2,6 +2,7 @@
 
 import json
 import os
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -9,8 +10,10 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from app.document_parsing.helpers import frame_splitter, slide_splitter, validate_user_model_access
+from app.document_parsing.image_descriptions import Selection, image_options, image_progress
 from app.document_parsing.job_operations import JobRequest, _resolve_job
 from app.document_parsing.task_service import API_PROCESS_BACKEND, TaskStatus, TaskType, task_manager
+from app.document_parsing.task_specs import ScreenshotSpec, SlidesSpec
 from app.gateway.capabilities import Capability
 from app.kernel.operations import OperationCall, operation
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
@@ -68,8 +71,6 @@ def _retry_selected_frames(task_folder: str, image_folder: str, image_keys: list
     resolve=_resolve_job,
 )
 def retry_images(request: RetryImages, call: OperationCall) -> ImageRetryResult:
-    from app.document_parsing.sidenote_handler import generate_picture_descriptions_for_folder
-
     task = call.target
     current_user = call.caller.user
     task_id = request.job_id
@@ -104,14 +105,12 @@ def retry_images(request: RetryImages, call: OperationCall) -> ImageRetryResult:
     if not image_folder:
         raise HTTPException(status_code=400, detail="Cannot determine image folder from task result")
 
-    splitter = slide_splitter if slides else frame_splitter
-
-    selected_files: list[str] | None = None
-    page_key_transform = None
+    keys = frozenset(image_keys)
     task_folder = os.path.dirname(os.path.abspath(image_folder))
     if slides:
         from app.document_parsing.helpers import count_pdf_pages
         from app.document_parsing.slides_processor import _slides_page_key_transform
+        from app.document_parsing.slides_recipe import SlidesInputs, run_slides
 
         original_filenames = result.get("original_filenames") or result.get("files") or []
         if not original_filenames and task.original_filename:
@@ -144,15 +143,20 @@ def retry_images(request: RetryImages, call: OperationCall) -> ImageRetryResult:
                     detail=f"Cannot retry images: source PDF could not be read: {original_name}",
                 )
         page_key_transform = _slides_page_key_transform(original_filenames, file_paths, strict=True)
-    else:
-        selected_files = _retry_selected_frames(task_folder, image_folder, image_keys, UniversalFileHandler)
-
-    if page_key_transform is not None:
         try:
             for page_key in image_keys:
                 page_key_transform(page_key)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"Cannot retry images: {exc}") from exc
+
+        selection = Selection(image_folder, slide_splitter, page_key=page_key_transform, describe_keys=keys)
+        run = partial(run_slides, SlidesInputs(task_folder, file_paths, original_filenames, SlidesSpec(), strict=True))
+    else:
+        from app.document_parsing.recording_recipes import RecordingInputs, run_screenshots
+
+        names = _retry_selected_frames(task_folder, image_folder, image_keys, UniversalFileHandler)
+        selection = Selection(image_folder, frame_splitter, names, describe_keys=keys)
+        run = partial(run_screenshots, RecordingInputs(os.path.join(task_folder, "recording"), ScreenshotSpec()))
 
     # Each model call is billed, so one request claims the task and any concurrent one gets 409. PROCESSING
     # makes the progress visible; the work runs inside this request, so it is recorded as API-process work,
@@ -172,21 +176,18 @@ def retry_images(request: RetryImages, call: OperationCall) -> ImageRetryResult:
             raise HTTPException(status_code=404, detail="Task not found")
         result = claimed.result if isinstance(claimed.result, dict) else {}
         failed_images = result.get("failed_images", [])
-        _folder, _tokens, new_failed, _artifact = generate_picture_descriptions_for_folder(
-            image_folder=image_folder,
-            splitter=splitter,
+        options = image_options(
             model=model,
             provider=provider,
             task_id=task_id,
             clerk_user_id=current_user.clerk_user_id,
-            task_mgr=task_manager,
-            username=current_user.username,
-            progress_start=30,
-            progress_end=85,
-            selected_files=selected_files,
-            page_key_transform=page_key_transform,
-            describe_keys=set(image_keys),
+            on_progress=image_progress(
+                30,
+                85,
+                lambda percent: task_manager.update_task_status(task_id, TaskStatus.PROCESSING, progress=percent),
+            ),
         )
+        new_failed = run(options, given={"select": selection}).failed_images
     except Exception as e:
         task_manager.reopen_task(task_id, status=TaskStatus.COMPLETED, progress=100)
         if isinstance(e, RuntimeError):

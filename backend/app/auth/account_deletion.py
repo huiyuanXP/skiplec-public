@@ -31,6 +31,7 @@ from app.auth.account_store import (
 from app.auth.dependencies import CurrentUser
 from app.core.config import settings
 from app.core.db import engine
+from app.kernel import plugin_events
 from app.kernel.retention import RETENTION_DAYS
 from app.persistence.locking import named_lock
 from app.shared.logger import get_logger
@@ -250,6 +251,7 @@ def purge_account(
     scheduled retry finds the account again.
     """
     from app.notes import search_index
+    from app.notes.trash_store import _transaction
 
     selected = store or get_lifecycle_store()
     effective_issuer = issuer or lifecycle_issuer()
@@ -278,6 +280,12 @@ def purge_account(
             return False
         if not selected.check_deletion_allowed(effective_issuer, username):
             return False
+        # The account store commits separately. Once the account is gone a retry cannot find it.
+        if plugin_events.subscribers("account.purged"):
+            with _transaction(independent=True) as tx:
+                plugin_events.publish(
+                    tx, current.subject, "account.purged", {"user_id": current.subject, "username": username}
+                )
         if not selected.delete_by_storage_owner_key(effective_issuer, username):
             return False
         # Drop rows a concurrent note write re-inserted while the account was deleted.

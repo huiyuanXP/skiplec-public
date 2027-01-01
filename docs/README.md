@@ -25,6 +25,7 @@ Each `README.md` covers file responsibilities, public seams, failure boundaries 
 | --- | --- |
 | Backend entry (app assembly, Alembic, scripts, tests) | [backend](../backend/README.md) |
 | Platform kernel (operation registry, write proposals, ArtifactStore artifact index, [validation and submit](../backend/app/kernel/README.md#validation-and-submission), OpRecord checkpoints and restore, uniform retention policy and quotas, Trash kind registry) | [kernel](../backend/app/kernel/README.md) |
+| First-party plugin servers, activation, tokens, jobs, agent turns and event delivery | [plugin_host](../backend/app/plugin_host/README.md) |
 | Skiplec MCP server (Claude Code and Codex integration, tools, artifact resources and retry deduplication) | [mcp_server](../backend/app/mcp_server/README.md) |
 | Accounts/identity and MCP access tokens | [auth](../backend/app/auth/README.md) |
 | Usage accounting | [billing](../backend/app/billing/README.md) |
@@ -36,7 +37,7 @@ Each `README.md` covers file responsibilities, public seams, failure boundaries 
 | Knowledge points/mastery | [learning](../backend/app/learning/README.md) |
 | Personalized cheat sheets | [cheatsheet](../backend/app/cheatsheet/README.md) |
 | Knowledge map | [knowledge_map](../backend/app/knowledge_map/README.md) |
-| Vibe Study explanations and study tree storage | [vibe_study](../backend/app/vibe_study/README.md) |
+| Vibe Study turns, study trees and retelling records | [vibe_study](../backend/app/vibe_study/README.md) |
 | Endpoints, agent providers and profiles | [llm](../backend/app/llm/README.md) |
 | Media processing | [media_processing](../backend/app/media_processing/README.md) |
 | Note generation | [note_generation](../backend/app/note_generation/README.md) |
@@ -54,12 +55,11 @@ Each `README.md` covers file responsibilities, public seams, failure boundaries 
 | Notes workbench | [HtmlNotes](../frontend/pages/HtmlNotes/README.md) |
 | Components (Chat UI, Tiptap editor) | [components](../frontend/components/README.md) |
 | Frontend API/client/cache | [services](../frontend/services/README.md) |
-| pi agent shared layer (core, browser and Node runtimes, tool registry) | [agents](../agents/README.md) |
-| Vibe Study's browser pi runtime and document tools | [agents/chat](../frontend/agents/chat/README.md) |
-| Vibe Study's browser-side model execution | [agents/vibeStudy](../frontend/agents/vibeStudy/README.md) |
+| Server-side pi agent and Node session CLI | [agents](../agents/README.md) |
+| Prompts, parsers and concept maps for Vibe Study explanations and branches | [agents/vibeStudy](../agents/vibeStudy/README.md) |
 | Host agent daemon and external agent provider connectors | [agent-connector](../agent-connector/README.md) |
-| Plugins (npm packages with a `skiplec` field, frontend Cordis plugins, server-side MCP servers; Vibe Study and the cheat sheet already have frontend entries) | [plugins](../plugins/README.md) |
-| Plugin SDK (operation contract, generation and invocation of the TypeScript and Python clients, slot types and React rendering) | [sdk](../sdk/README.md) |
+| Write a first-party plugin, run a minimal Python MCP server and enable it per account | [plugins](../plugins/README.md) |
+| Plugin SDK (operation contract, generation and invocation of the TypeScript and Python clients, plugin contributions, slot types and React rendering) | [sdk](../sdk/README.md) |
 | Docker/Compose/Nginx | [deploy](../deploy/README.md) |
 | CI, tests and command-line tools | [scripts](../scripts/README.md) |
 | Browser e2e | [e2e](../e2e/README.md) |

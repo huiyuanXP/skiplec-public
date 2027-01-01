@@ -51,10 +51,10 @@
 | `legacy_digests.py` | 按旧版规则重建已存章节目录：`legacy_title` 去掉强调与链接等标记，`legacy_digest` 去掉图片、列表符号和转义，再去掉 `*`、`_`、反引号和 `~` 以及全部空白；`is_legacy` 以 64 位长度识别旧摘要；`UpgradedOrigin` 标记一次升级归位，使章节目录与题组、进度记录的原文摘要一起更新为新版。 |
 | `quiz_service.py` | `QuizService`：读取各章当前题组、出题、作答、看答案。 |
 | `quiz_routes.py` | `/api/quiz` 路由与 `get_quiz_service`，通过 `model_call.note_generation_model` 选择模型。 |
-| `suggestions.py`、`suggestion_store.py` | 建议、每篇笔记的抽取记录与百科条目的数据类，以及读写它们的 `SuggestionStore`。两种持久化后端共用一份 PostgreSQL SQL。 |
+| `suggestions.py`、`suggestion_store.py` | 建议、`MatchSuggestion`（id、term、term_key 与别名）、每篇笔记的抽取记录与百科条目的数据类，以及读写它们的 `SuggestionStore`：`list_match_suggestions` 只读待决定建议的轻量匹配列，对关闭标注的笔记（`enabled`）返回空，正文和导图因此同时不显示建议，`get_waiting` 为命中的 id 读定义，`scan`、`set_enabled` 与 `NoteScan.enabled` 保存每篇笔记的自动标注选择（没有记录按打开）。两种持久化后端共用一份 PostgreSQL SQL。 |
 | `term_extraction.py` | 抽取的纯函数：切段与增量判断、提示词、回复校验、与已有知识点归并、条目核对。 |
 | `encyclopedia.py` | `lookup(titles, chinese=, store=)`：按精确标题批量查 Wikipedia，取条目首句与链接，中文首句转成简体；结果存共用缓存 `term_lookups`，90 天后重查。 |
-| `suggestion_tasks.py`、`suggestion_job.py` | `request_scan` 判断一篇笔记是否需要抽取并创建 `term_extraction` 任务；`run_term_extraction` 是三种运行时共用的任务入口。 |
+| `suggestion_tasks.py`、`suggestion_job.py` | `request_scan` 判断一篇笔记是否需要抽取并创建 `term_extraction` 任务；它在调用模型前判断这篇笔记的自动标注选择（`suggestions_enabled`、`disable_suggestions`），关闭时返回 `off`，`enable=true` 打开选择；`run_term_extraction` 是三种运行时共用的任务入口。 |
 
 Data API 实现是 [`persistence/knowledge_points.py` 与 `knowledge_relations.py`](../persistence/README.zh-CN.md)；表 `knowledge_points`（含 `course_id` 索引与 `tags` 长度 CHECK）、`knowledge_answers` 由 `persistence/sql/0014_knowledge_points.sql` 与 Alembic revision `d0e1f2a3b4c5` 创建，`knowledge_points.course_id` / `tags` 与复习记录表 `knowledge_reviews`（`id` 主键、可空 `point_id` 外键 `ON DELETE SET NULL`、`clerk_user_id`、`grade`、`reviewed_at`、`review_step`、`next_review_at`、`was_new` 及 CHECK 与索引）由 `0032_knowledge_reviews_and_import.sql` 与 revision `d1e2f3a4b5c6` 添加；`knowledge_answers.voided_at` 由 `0041_checkpoints_retention.sql` 与 revision `b9c0d1e2f3a4` 添加，作废作答保留在历史中但不再计入掌握度与题目复述判断；知识点被废纸篓永久删除后复习记录保留且 `point_id` 置空，连续天数与热力图历史不变；关系表 `knowledge_relations`（主键 `(from_id, to_id, kind)`、`to_id` 索引、两端外键 `ON DELETE CASCADE`；`state`、`source`、`confidence`（0–100）、`quote`、`quote_task_id`、`created_at`、`updated_at`；CHECK 覆盖自环、三个枚举、`similar` 的 `from_id < to_id`、数值与长度范围，以及 `model` 行三项来源齐全、`manual` 行三项为空）由 `0046_knowledge_relations.sql` 与 revision `a3d5e7f9b1c2` 创建，两条迁移先对 `knowledge_point_prerequisites` 取独占锁再复制，迁移期间写入的先修一并带过来；同一迁移创建 `knowledge_relation_trash`（`id`、`clerk_user_id`、两端外键 `ON DELETE CASCADE`、`kind`、来源三项、`name`、`deleted_at`）。关系与知识点的展示顺序无关。两条迁移路径与 ORM 模型带同样的 CHECK 约束（`kind`、`mastery` 0–100、`mastery_source`、`question_type`、`grade`、`error_cause`、错因只属于答错的作答、术语与定义长度），`tests/persistence/test_knowledge_points_migration.py` 在 Alembic 建出的库上逐条验证，关系表由 `test_knowledge_relations_migration.py` 在两条迁移路径上验证；小测题组表 `quiz_sets` 与题目表 `quiz_questions`（题目随题组级联删除，知识点或作答证据永久删除时 `point_id` / `answer_id` 置空）由 `0048_quiz.sql` 与 revision `f3b8d1a6c270` 创建，接在 `f7c2a9d4b1e8` 上。
 
@@ -201,7 +201,7 @@ Data API 实现是 [`persistence/knowledge_points.py` 与 `knowledge_relations.p
 
 笔记生成后，系统从正文抽取概念存为建议，正文直接高亮；用户加入后成为知识点。
 
-1. **触发**：`notes/note_store.py` 在生成或补充的 Markdown 笔记保存后请求抽取；编辑、恢复旧版或替换正文时只登记，等停止编辑或下次打开时抽取。数据库中断时登记进入恢复队列，其他错误立即重试一次。打开笔记时 `POST /api/knowledge/notes/{task_id}/suggestions` 传 `changed: false`，只续上登记过的抽取；停止编辑后传 `changed: true`，处理新增正文。同一篇笔记同时只有一个任务。
+1. **触发**：`notes/note_store.py` 在生成或补充的 Markdown 笔记保存后请求抽取；编辑、恢复旧版或替换正文时只登记，等停止编辑或下次打开时抽取。数据库中断时登记进入恢复队列，其他错误立即重试一次。打开笔记时 `POST /api/knowledge/notes/{task_id}/suggestions` 传 `changed: false`，只续上登记过的抽取；停止编辑后传 `changed: true`，处理新增正文。同一篇笔记同时只有一个任务。自动标注选择按笔记存为 `knowledge_note_scans.enabled`（没有记录按打开）：新建时传 `suggest_points=false` 或后来关闭的笔记，`request_scan` 返回 `off`，打开、编辑、补充材料和恢复版本都不调用模型；`enable: true` 打开选择并开始抽取。`request_scan` 是唯一读取该选择的地方。
 2. **切段**：`split_blocks` 用 `knowledge_map/outline.py` 的 `visible_blocks` 解析整篇，标题、段落、列表项、表格、代码块和公式各成一段，只留读者看得见的文字，去掉图片、引用标记和 HTML 注释。摘要只取字词，编辑器保存时改写的转义、标记和列表序号不算改动。`new_chunks` 把摘要不在 `seen` 里的块拼成最多 8 段、每段最多 15000 字符，并带上所在的各级标题作为上下文。新增正文不足 80 字符时等待更多改动。
 3. **抽取**：每段先写一次抽取记录，确认数据库可写后再调用一次模型，最多返回 20 个概念。回复先存进 `pending` 再结算；`pending` 写不进去时存进任务结果的 `paid_replies`，数据库中断时由恢复队列补写。重试先用已付费的回复结算仍在正文里的段落，再为其余段落调用模型。空回复、格式错误或没有一项字段完整时再请求一次，仍失败时其他段照常结算，任务标为失败。连续 3 次得到不可用的回复后，等正文再次改动才继续。
 4. **结算**：名称在正文里原样出现的候选才保留，主名称去掉括号里的译名并把译名存为别名，再与用户的知识点、建议和废纸篓里的名称归并。全称与缩写原来指向的概念没有共同字词时，按另一个概念处理。同一概念的新写法存为别名，已有的定义与掌握度保持原样；忽略过的概念保持忽略。新建议使用笔记里的定义（`definition_source=note`），这时正文已能高亮。
@@ -209,11 +209,13 @@ Data API 实现是 [`persistence/knowledge_points.py` 与 `knowledge_relations.p
 
 **缩写与常用词**　常用词包括一两个字的中日韩词，以及只含字母的单个西文词（缩写单独判断）。抽取时，`seen` 按段落记录其中的缩写与常用词指向哪个知识点或建议，空串表示另有含义。`text` 存段落自己写到的名称，`headings` 存只在上方标题出现的名称，键都是规范化后的原文。`meanings` 是当前正文下的结果：只看仍在正文里的段落，指向唯一且段落数多于「另有含义」时采用，说法冲突时不标注。正文自己写到的缩写只由这些段落决定；只在标题出现的，看标题下各段的 `headings`，随正文一起改变。改写段落后按新内容判断，恢复旧版本时直接用回旧记录。知识点的主名称默认直接匹配。别名和待决定建议的主名称属于缩写或常用词时，优先按本篇记录匹配。缺少记录时，只有正文中另一个既非缩写也非常用词的名称能唯一确定同一概念，才会高亮。省略 `task_id` 时，建议的主名称也直接匹配。合并知识点时，记录在同一事务里改为指向合并目标。手动新建与待决定或已忽略建议同名的知识点后，记录指向新知识点。
 
+**匹配**：`KnowledgeService.match` 通过 `list_match_suggestions` 只读所有待决定建议的 `id`、`term`、`term_key`、`aliases` 与 `created_at`（关闭标注的笔记读到空列表），在可见文字里找名称，命中后才用 `get_waiting` 读这些 id 的定义。等待决定的建议没有数量上限，匹配只读这些轻量列，建议多时也能直接匹配。
+
 **决定**：`POST /api/knowledge/suggestions/{id}/decision` 接受 `accept`、`ignore`、`restore`。加入走 `KnowledgeService.create_point`，知识点沿用建议的 id，同名规则与手动新建相同。
 
-**模型与用量**：用途 `knowledge_suggestion` 的模型和来源由 `_scan_model` 决定：用户为 `knowledge_suggestion` 保存过默认 Profile 时用该用途默认；没保存默认时跟随写出这篇笔记的来源和模型，`document_parsing/helpers.py` 的 `saved_writer_selections` 把该笔记的 `NOTE_GENERATION` 与 `NOTE_ENRICHMENT` 任务按创建时间从新到旧排列，跳过 `failed` 与 `cancelled` 的任务，取第一条给出模型和来源的任务：`NOTE_GENERATION` 任务依次取 `outline_review.chapter_model` / `chapter_provider`（外部 Agent 只写提纲时由这个 Endpoint 写章）、`chapter_selection`、`note_selection`，`NOTE_ENRICHMENT` 任务取 `workflow`；分步重新生成只在重跑笔记步骤时写入 `note_selection`，只重跑资料解析的任务没有写稿记录，继续看更早的写稿任务；没有可用写稿任务时用 `knowledge_suggestion` 默认（`fallback_purpose="note_generation"`，即跟随笔记生成默认），模型为空时回落 `USER_NOTE_GENERATION_MODELS[0]`。选出的来源和模型经 `resolve_endpoint_for_dispatch` 与 `validate_user_model_access(..., "note_generation", ...)` 校验，固定请求 `reasoning_effort=low`（上游因该参数返回 400 时去掉它重试一次），经网关以任务 id 记账。等待决定的建议达到 1000 个时暂停抽取。
+**模型与用量**：用途 `knowledge_suggestion` 的模型和来源由 `_scan_model` 决定：用户为 `knowledge_suggestion` 保存过默认 Profile 时用该用途默认；没保存默认时跟随写出这篇笔记的来源和模型，`document_parsing/helpers.py` 的 `saved_writer_selections` 把该笔记的 `NOTE_GENERATION` 与 `NOTE_ENRICHMENT` 任务按创建时间从新到旧排列，跳过 `failed` 与 `cancelled` 的任务，取第一条给出模型和来源的任务：`NOTE_GENERATION` 任务依次取 `outline_review.chapter_model` / `chapter_provider`（外部 Agent 只写提纲时由这个 Endpoint 写章）、`chapter_selection`、`note_selection`，`NOTE_ENRICHMENT` 任务取 `workflow`；分步重新生成只在重跑笔记步骤时写入 `note_selection`，只重跑资料解析的任务没有写稿记录，继续看更早的写稿任务；没有可用写稿任务时用 `knowledge_suggestion` 默认（`fallback_purpose="note_generation"`，即跟随笔记生成默认），模型为空时回落 `USER_NOTE_GENERATION_MODELS[0]`。选出的来源和模型经 `resolve_endpoint_for_dispatch` 与 `validate_user_model_access(..., "note_generation", ...)` 校验，固定请求 `reasoning_effort=low`（上游因该参数返回 400 时去掉它重试一次），经网关以任务 id 记账。
 
-表 `knowledge_suggestions`、`knowledge_note_scans`、`term_lookups` 与 `knowledge_points` 的 `aliases`、`source_url`、`definition_source` 由 `0058_knowledge_suggestions.sql` 和 Alembic revision `d7a2f8c4b1e6` 添加。彻底删除笔记时清除它的抽取记录，删除账户时清除建议与抽取记录；`term_lookups` 只含标题和条目内容，各账户共用。
+表 `knowledge_suggestions`、`knowledge_note_scans`、`term_lookups` 与 `knowledge_points` 的 `aliases`、`source_url`、`definition_source` 由 `0058_knowledge_suggestions.sql` 和 Alembic revision `d7a2f8c4b1e6` 添加。`knowledge_note_scans.enabled`（`BOOLEAN NOT NULL DEFAULT TRUE`；已有行变为 true，没有行的笔记保持打开）由 `0071_note_suggestion_choice.sql` 和 Alembic revision `e4b8c6a1d3f5` 添加，接在 `d7f3b9e5a2c4` 上。彻底删除笔记时清除它的抽取记录，删除账户时清除建议与抽取记录；`term_lookups` 只含标题和条目内容，各账户共用。
 
 ## 接入
 
@@ -242,7 +244,7 @@ Data API 实现是 [`persistence/knowledge_points.py` 与 `knowledge_relations.p
 | `POST /api/knowledge/points/{id}/mastery` | 请求 `{action}`，`mark_mastered` 设为 100 并按 easy 排期，`reset` 设为 0、清空排期，此前作答不再计入。响应为知识点和 `undo: {before, after}` |
 | `POST /api/knowledge/points/{id}/mastery/undo` | 原样提交 `undo` 中的 `{before, after}`。锁内比较 `mastery`、`mastery_source`、`reset_at`、`review_step`、`next_review_at`（时间使用带时区的 ISO 格式并保留微秒，空值传 null）。当前状态等于 `after` 时恢复 `before`，已等于 `before` 时同样返回知识点，其他情况返回 409 `Mastery changed since then` |
 | `POST /api/knowledge/match` | 在笔记文本中按名称、别名和缩写找出用户的知识点与等待决定的建议，返回偏移（UTF-16 码元；文本上限 500000 字符），不调用模型。传 `task_id` 时按这篇笔记的缩写含义判断。知识点在 `matches`，每项的 `point` 只含 `id`、`term`、`kind`、`mastery`、`needs_attention`，并带 `occurrences`；建议在 `suggestions`，每项的 `suggestion` 带定义、别名与来源，并带 `occurrences`。`point_count` 与 `suggestion_count` 都为 0 时客户端无需扫描 |
-| `POST /api/knowledge/notes/{task_id}/suggestions` | `{changed}`：需要时启动[建议知识点](#建议知识点)的抽取，返回 `{state: idle / running, job_id}`；任务进度用 `GET /api/file_parser/task/{job_id}` 查询 |
+| `POST /api/knowledge/notes/{task_id}/suggestions` | `{changed, enable?}`：自动标注打开时，需要的话启动[建议知识点](#建议知识点)的抽取；`enable: true` 打开这篇笔记的自动标注并在余额检查后开始抽取。返回 `{state: idle / running / off, job_id, error?}`，`off` 表示这篇笔记关闭了自动标注；任务进度用 `GET /api/file_parser/task/{job_id}` 查询 |
 | `POST /api/knowledge/suggestions/{id}/decision` | `{decision}`：`accept` 加入知识点，`ignore` 忽略并且以后不再建议，`restore` 恢复刚忽略的建议；同名知识点已存在时返回与新建相同的 409 |
 
 单个知识点的响应带 `version`。创建与编辑的 409 响应体是 `{"detail": {"message", "reason", "point"}}`：

@@ -10,8 +10,10 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from app.learning.knowledge_operations import SuggestionResponse
 from app.learning.models import KnowledgeKind
 from app.learning.relations import RelationKind, RelationSource
+from app.learning.suggestions import DefinitionSource
 
 PointStatus = Literal["new", "reviewed", "unmet"]
 
@@ -70,6 +72,9 @@ class MapPoint(BaseModel):
 
 
 class NotePoint(MapPoint):
+    definition: str
+    definition_source: DefinitionSource
+    source_url: str | None
     # False for a prerequisite that does not occur in this note.
     in_note: bool
     # `new`: first met in this note; `reviewed`: met in an earlier note of the course;
@@ -77,6 +82,10 @@ class NotePoint(MapPoint):
     status: PointStatus
     occurrences: list[Occurrence]
     learned_in: LearnedIn | None
+
+
+class NoteSuggestion(SuggestionResponse):
+    occurrences: list[Occurrence]
 
 
 class Edge(BaseModel):
@@ -105,6 +114,8 @@ class NoteMap(BaseModel):
     # All headings except the note title, in document order.
     sections: list[Section]
     points: list[NotePoint]
+    suggestions: list[NoteSuggestion]
+    suggestions_enabled: bool
     edges: list[Edge]
     # Earlier notes of the course were not all read (the read limit was reached).
     earlier_truncated: bool

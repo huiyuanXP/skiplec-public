@@ -75,6 +75,9 @@ from app.shared.path_helper import UniversalFileHandler
 from app.shared.s3_service import S3Service
 from app.shared.user_paths import get_user_app_path, get_user_base_dir, resolve_user_task_folder
 from app.vibe_study.artifacts import VibeArtifacts
+from app.vibe_study.branches import open_tree
+from app.vibe_study.explanations import store_explanation
+from app.vibe_study.schemas import BranchInput, CardAnswer, ExplanationBody, StoredTree
 from tests.learning.test_quiz_store_contract import answered, make_question, make_set
 from tests.notes.data_api_scratch import scratch_database as scratch_database_context
 from tests.pdf_factory import Page, make_pdf
@@ -468,6 +471,23 @@ def test_trashed_note_is_not_found_in_knowledge_map_progress_and_vibe_study(harn
     assert statuses() == [404, 404, 404, 404]
 
 
+def _write_note_tree(user: str, task_id: str, nodes: list[dict]) -> None:
+    tree = StoredTree(note_scoped=True, version=1, nodes=nodes)
+    VibeArtifacts(user).write_tree(
+        task_id, {"version": 1, "nodes": [item.model_dump() for item in tree.nodes]}, scope="note"
+    )
+
+
+def _add_note_card(user: str, task_id: str, card: dict) -> int:
+    request = BranchInput(
+        kind="branch", reply_id=card["id"], parent_id=card.get("parent_id"), anchor={"text": card["anchor_text"]}
+    )
+    reply = CardAnswer(**{key: value for key, value in card.items() if key not in {"parent_id", "anchor_text"}})
+    with open_tree(user, user, "note", task_id) as tree:
+        tree.add_reply(request, reply)
+        return tree.version
+
+
 @BOTH_BACKENDS
 def test_vibe_study_branches_hide_with_the_note_return_on_restore_and_disappear_on_purge(harness):
     harness.put_note(harness.alice, "lecture")
@@ -480,11 +500,11 @@ def test_vibe_study_branches_hide_with_the_note_return_on_restore_and_disappear_
         "model": "test",
         "created_at": "2026-12-14T02:00:00Z",
     }
-    saved = harness.client.put(path, headers=auth, json={"base_version": 0, "nodes": [card]})
+    _write_note_tree(harness.alice, "lecture", [card])
+    saved = harness.client.get(path, headers=auth)
     assert saved.status_code == 200, saved.text
     assert harness.call(harness.alice, "DELETE", "/task/lecture").status_code == 200
     assert harness.client.get(path, headers=auth).status_code == 404
-    assert harness.client.put(path, headers=auth, json={"base_version": 1, "nodes": []}).status_code == 404
     assert harness.call(harness.alice, "POST", "/trash/note/lecture/restore").status_code == 200
     assert harness.client.get(path, headers=auth).json() == saved.json()
     assert harness.call(harness.alice, "DELETE", "/task/lecture").status_code == 200
@@ -514,8 +534,9 @@ def test_restoring_nested_branches_preserves_later_questions_and_requires_the_pa
     auth = {"x-test-user": harness.alice}
     client = harness.client
     root, child, grandchild = _study_card("aaaaaa"), _study_card("bbbbbb", "aaaaaa"), _study_card("cccccc", "bbbbbb")
-    original = client.put(path, headers=auth, json={"base_version": 0, "nodes": [root, child, grandchild]}).json()
-    assert client.put(path, headers=auth, json={"base_version": 1, "nodes": [root]}).status_code == 409
+    _write_note_tree(harness.alice, "lecture", [root, child, grandchild])
+    original = client.get(path, headers=auth).json()
+    assert client.delete(f"{path}/bbbbbb?base_version=0", headers=auth).status_code == 409
     response = client.delete(f"{path}/bbbbbb?base_version=1", headers=auth)
     assert response.status_code == 200, response.text
     deleted = response.json()
@@ -523,7 +544,6 @@ def test_restoring_nested_branches_preserves_later_questions_and_requires_the_pa
     assert deleted["hidden_count"] == 2
     assert client.get(path, headers=auth).json()["hidden_count"] == 2
     assert client.get(path, headers=auth).json()["nodes"] == deleted["nodes"]
-    assert client.put(path, headers=auth, json={"base_version": 2, "nodes": [root, child]}).status_code == 409
     assert client.delete(f"{path}/cccccc?base_version=2", headers=auth).status_code == 404
     trash_entry = harness.trash_list(harness.alice)[0]
     assert (trash_entry["kind"], trash_entry["name"], trash_entry["days_left"]) == ("study_branch", "Selection bbbbbb", 7)
@@ -532,8 +552,8 @@ def test_restoring_nested_branches_preserves_later_questions_and_requires_the_pa
     assert parent["hidden_count"] == 3
     assert harness.call(harness.alice, "POST", child_restore).status_code == 409
     later = _study_card("newone")
-    saved = client.put(path, headers=auth, json={"base_version": 3, "nodes": [later]})
-    assert saved.status_code == 200 and saved.json()["hidden_count"] == 3
+    assert _add_note_card(harness.alice, "lecture", later) == 4
+    assert client.get(path, headers=auth).json()["hidden_count"] == 3
     assert harness.call(harness.alice, "DELETE", "/task/lecture").status_code == 200
     parent_restore = f"/trash/study_branch/{parent['trash_id']}/restore"
     assert harness.call(harness.alice, "POST", parent_restore).status_code == 409
@@ -555,7 +575,7 @@ def test_expiry_empty_trash_and_note_purge_clear_hidden_study_branches(harness):
     auth = {"x-test-user": harness.alice}
     client = harness.client
     cards = [_study_card("aaaaaa"), _study_card("bbbbbb", "aaaaaa"), _study_card("cccccc"), _study_card("dddddd")]
-    assert client.put(path, headers=auth, json={"base_version": 0, "nodes": cards}).status_code == 200
+    _write_note_tree(harness.alice, "lecture", cards)
     first = client.delete(f"{path}/aaaaaa?base_version=1", headers=auth).json()
     second = client.delete(f"{path}/cccccc?base_version=2", headers=auth).json()
     with trash_store._transaction() as tx:
@@ -2025,6 +2045,13 @@ def _explanation(summary: str = "A TLB keeps recent translations.") -> dict:
     }
 
 
+def _save_explanation(user: str, summary: str = "A TLB keeps recent translations.", *, task_id: str = "lecture") -> dict:
+    store_explanation(user, user, task_id, ExplanationBody(**_explanation(summary)))
+    stored = VibeArtifacts(user).read_explanation(task_id)
+    assert stored is not None
+    return stored
+
+
 def test_cheatsheet_purge_failure_keeps_the_item_for_retry(harness, monkeypatch):
     sheet_id = "20261215T120001-abcdef"
     _seed_sheet(harness.alice, sheet_id, "Retry sheet")
@@ -2093,7 +2120,8 @@ def test_cheatsheet_delete_restore_download_and_purge(harness):
 def test_explanation_delete_restore_and_purge_on_both_backends(harness):
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
-    first = harness.api(harness.alice, "PUT", path, json=_explanation("First take."))
+    _save_explanation(harness.alice, "First take.")
+    first = harness.api(harness.alice, "GET", path)
     assert first.status_code == 200, first.text
     assert first.json()["previous"] is None
 
@@ -2135,15 +2163,14 @@ def test_saving_a_new_explanation_keeps_the_deleted_one_in_the_trash(harness):
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("First take.")).status_code == 200
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Second take.")).status_code == 200
+    _save_explanation(harness.alice, "First take.")
+    _save_explanation(harness.alice, "Second take.")
     assert harness.api(harness.alice, "DELETE", path).status_code == 200
     old_id = harness.trash_list(harness.alice)[0]["id"]
 
-    replaced = harness.api(harness.alice, "PUT", path, json=_explanation("Fresh."))
+    replaced = _save_explanation(harness.alice, "Fresh.")
 
-    assert replaced.status_code == 200
-    assert replaced.json()["summary"] == "Fresh." and replaced.json()["previous"] is None
+    assert replaced["summary"] == "Fresh." and replaced.get("previous") is None
     assert [entry["id"] for entry in harness.trash_list(harness.alice)] == [old_id]
     assert harness.api(harness.alice, "GET", path).json()["summary"] == "Fresh."
 
@@ -2169,10 +2196,10 @@ def test_a_failed_explanation_restore_keeps_the_current_one_and_the_trash(harnes
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Old.")).status_code == 200
+    _save_explanation(harness.alice, "Old.")
     assert harness.api(harness.alice, "DELETE", path).status_code == 200
     old_id = harness.trash_list(harness.alice)[0]["id"]
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("New.")).status_code == 200
+    _save_explanation(harness.alice, "New.")
 
     def fail_restore(self, clerk_user_id, kind, item_id):
         raise RuntimeError("database down")
@@ -2201,7 +2228,7 @@ def test_a_failed_explanation_restore_keeps_the_current_one_and_the_trash(harnes
 def test_a_failed_explanation_restore_discards_the_restored_file_when_there_was_no_current(harness, monkeypatch):
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Old.")).status_code == 200
+    _save_explanation(harness.alice, "Old.")
     assert harness.api(harness.alice, "DELETE", path).status_code == 200
     old_id = harness.trash_list(harness.alice)[0]["id"]
 
@@ -2230,7 +2257,7 @@ def test_explanation_deletions_return_ids_that_restore_their_own_contents(harnes
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("First take.")).status_code == 200
+    _save_explanation(harness.alice, "First take.")
     first = harness.api(harness.alice, "DELETE", path)
     assert first.status_code == 200
     assert first.json()["success"] is True
@@ -2238,7 +2265,7 @@ def test_explanation_deletions_return_ids_that_restore_their_own_contents(harnes
     assert first_id.startswith("lecture.") and len(first_id) == len("lecture.") + 12
     assert artifacts.read_deleted_explanation(first_id)["summary"] == "First take."
 
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Second take.")).status_code == 200
+    _save_explanation(harness.alice, "Second take.")
     second = harness.api(harness.alice, "DELETE", path)
     assert second.status_code == 200
     second_id = second.json()["delete_id"]
@@ -2255,11 +2282,11 @@ def test_a_failed_restore_snapshot_cleanup_keeps_both_explanations_reachable(har
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Old.")).status_code == 200
+    _save_explanation(harness.alice, "Old.")
     deleted = harness.api(harness.alice, "DELETE", path)
     assert deleted.status_code == 200
     old_id = deleted.json()["delete_id"]
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("New.")).status_code == 200
+    _save_explanation(harness.alice, "New.")
     original_delete = VibeArtifacts.delete_deleted_explanation
 
     def fail_once(self, delete_id):
@@ -2294,7 +2321,7 @@ def test_a_failed_explanation_purge_keeps_the_entry_for_the_next_run(harness, mo
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Expired.")).status_code == 200
+    _save_explanation(harness.alice, "Expired.")
     deleted = harness.api(harness.alice, "DELETE", path)
     assert deleted.status_code == 200
     delete_id = deleted.json()["delete_id"]
@@ -2324,8 +2351,7 @@ def test_purge_all_of_note_clears_residual_explanation_snapshots_and_keeps_simil
     artifacts = VibeArtifacts(harness.alice)
     for task_id in ("task-1", "task-10"):
         harness.put_note(harness.alice, task_id)
-        path = f"/api/vibe-study/notes/{task_id}/explanation"
-        assert harness.api(harness.alice, "PUT", path, json=_explanation(f"Take of {task_id}.")).status_code == 200
+        _save_explanation(harness.alice, f"Take of {task_id}.", task_id=task_id)
     residual_id = "task-1.0123456789ab"
     artifacts.write_deleted_explanation(residual_id, _explanation("Residual."))
     deleted_one = harness.api(harness.alice, "DELETE", "/api/vibe-study/notes/task-1/explanation")
@@ -2348,10 +2374,10 @@ def test_expiring_a_deleted_explanation_keeps_the_new_current_one(harness):
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Old.")).status_code == 200
+    _save_explanation(harness.alice, "Old.")
     assert harness.api(harness.alice, "DELETE", path).status_code == 200
     old_id = harness.trash_list(harness.alice)[0]["id"]
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Fresh.")).status_code == 200
+    _save_explanation(harness.alice, "Fresh.")
     harness.age("artifact_trash", old_id, 8)
 
     outcome = trash.purge_expired(harness.alice)
@@ -2367,7 +2393,7 @@ def test_a_failed_explanation_delete_keeps_the_current_explanation(harness, monk
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
     artifacts = VibeArtifacts(harness.alice)
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Stored.")).status_code == 200
+    _save_explanation(harness.alice, "Stored.")
     snapshots = f"users/{harness.alice}/vibe_study/deleted_explanations/"
 
     def fail_snapshot(self, delete_id, document):
@@ -2521,7 +2547,7 @@ def test_purging_a_note_clears_its_trashed_artifact_markers(harness):
     artifacts = VibeArtifacts(harness.alice)
     delete_ids: list[str] = []
     for summary in ("First.", "Second."):
-        assert harness.api(harness.alice, "PUT", path, json=_explanation(summary)).status_code == 200
+        _save_explanation(harness.alice, summary)
         assert harness.api(harness.alice, "DELETE", path).status_code == 200
         entries = harness.trash_list(harness.alice)
         delete_ids.append(next(entry["id"] for entry in entries if entry["id"] not in delete_ids))
@@ -2543,7 +2569,7 @@ def test_purging_a_note_clears_its_trashed_artifact_markers(harness):
 def test_purging_a_claimed_deleted_explanation_keeps_a_new_save(harness, monkeypatch):
     harness.put_note(harness.alice, "lecture")
     path = "/api/vibe-study/notes/lecture/explanation"
-    assert harness.api(harness.alice, "PUT", path, json=_explanation("Old.")).status_code == 200
+    _save_explanation(harness.alice, "Old.")
     assert harness.api(harness.alice, "DELETE", path).status_code == 200
     delete_id = harness.trash_list(harness.alice)[0]["id"]
 
@@ -2555,9 +2581,11 @@ def test_purging_a_claimed_deleted_explanation_keeps_a_new_save(harness, monkeyp
         claimed = original_claim(self, clerk_user_id, kind, item_id)
         if claimed and kind == "explanation":
             def save():
-                responses.append(
-                    harness.api(harness.alice, "PUT", path, json=_explanation("Fresh after claim."))
-                )
+                try:
+                    _save_explanation(harness.alice, "Fresh after claim.")
+                    responses.append(None)
+                except Exception as exc:
+                    responses.append(exc)
 
             thread = threading.Thread(target=save)
             threads.append(thread)
@@ -2572,8 +2600,7 @@ def test_purging_a_claimed_deleted_explanation_keeps_a_new_save(harness, monkeyp
     threads[0].join(timeout=30)
     assert not threads[0].is_alive()
     assert len(responses) == 1
-    response = responses[0]
-    assert response.status_code == 200, response.text
+    assert responses[0] is None, responses[0]
     stored = harness.api(harness.alice, "GET", path)
     assert stored.status_code == 200, stored.text
     assert stored.json()["summary"] == "Fresh after claim."

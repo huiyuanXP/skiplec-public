@@ -16,6 +16,8 @@ export interface PanelLayoutMeta {
   shrinkOrder?: number
   widthShare?: number
   widthRange?: { min: number; max: number }
+  /** Height in px the top slot opens at while the user has not resized it. */
+  defaultHeight?: number
   urlPanel?: boolean
   urlOrder?: number
 }
@@ -105,6 +107,7 @@ export function panelLayoutMeta(panels: readonly PanelLayoutMeta[]): PanelLayout
     ...(panel.shrinkOrder === undefined ? {} : { shrinkOrder: panel.shrinkOrder }),
     ...(panel.widthShare === undefined ? {} : { widthShare: panel.widthShare }),
     ...(panel.widthRange === undefined ? {} : { widthRange: panel.widthRange }),
+    ...(panel.defaultHeight === undefined ? {} : { defaultHeight: panel.defaultHeight }),
     ...(panel.urlPanel === undefined ? {} : { urlPanel: panel.urlPanel }),
     ...(panel.urlOrder === undefined ? {} : { urlOrder: panel.urlOrder }),
   }))

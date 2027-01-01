@@ -551,7 +551,6 @@ def celery_process_slides_task(
     logger.info(
         f"Worker processing slides task: {task_id} (user={username}, folder={task_folder}, provider={provider})"
     )
-    spec = SlidesSpec.from_dict(slides_spec)
     s3 = S3Service()
     s3_prefix = build_s3_prefix(username, task_folder)
     work_dir = _get_persistent_work_dir(username, task_folder)
@@ -570,20 +569,16 @@ def celery_process_slides_task(
         file_paths = [os.path.join(work_dir, Path(k).name) for k in file_keys]
 
         # Defer COMPLETED status until S3 upload is done (fixes timing issue)
-        run_async(
-            process_slides_task(
-                task_id,
-                file_paths,
-                model,
-                original_filenames,
-                task_manager=task_manager,
-                similarity_threshold=spec.similarity_threshold,
-                username=username,
-                provider=provider,
-                defer_completion=True,
-                stop_after_cpu=stop_after_cpu,
-                base_dir=work_dir,
-            )
+        process_slides_task(
+            task_id,
+            file_paths,
+            model,
+            original_filenames,
+            spec=SlidesSpec.from_dict(slides_spec),
+            provider=provider,
+            defer_completion=True,
+            stop_after_cpu=stop_after_cpu,
+            base_dir=work_dir,
         )
 
         _finish_stage_task(task_id, s3, s3_prefix, work_dir, kind="Slides")
@@ -623,7 +618,6 @@ def celery_process_recording_task(
     logger.info(
         f"Worker processing recording task: {task_id} (user={username}, folder={task_folder}, provider={provider})"
     )
-    spec = RecordingSpec.from_dict(recording_spec)
     s3 = S3Service()
     s3_prefix = build_s3_prefix(username, task_folder)
     work_dir = _get_persistent_work_dir(username, task_folder)
@@ -640,19 +634,16 @@ def celery_process_recording_task(
         _raise_if_cancelled(task_id)
 
         # Defer COMPLETED status until S3 upload is done (fixes timing issue)
-        run_async(
-            process_recording_task(
-                task_id,
-                video_path,
-                model,
-                original_filename,
-                spec=spec,
-                subtitle_file_path=subtitle_path,
-                username=username,
-                provider=provider,
-                defer_completion=True,
-                stop_after_cpu=stop_after_cpu,
-            )
+        process_recording_task(
+            task_id,
+            video_path,
+            model,
+            original_filename,
+            spec=RecordingSpec.from_dict(recording_spec),
+            subtitle_file_path=subtitle_path,
+            provider=provider,
+            defer_completion=True,
+            stop_after_cpu=stop_after_cpu,
         )
 
         _finish_stage_task(task_id, s3, s3_prefix, work_dir, kind="Recording")
@@ -830,8 +821,6 @@ def celery_process_slides_and_recording_task(
         return _run_guarded(task_ids, f"Combined task folder {task_folder}", "combined-task", _dispatch)
 
     # Monolithic mode
-    slides_params = SlidesSpec.from_dict(slides_spec)
-    recording_params = RecordingSpec.from_dict(recording_spec)
     logger.info(
         "Worker processing combined task: slides_task=%s recording_task=%s note_task=%s folder=%s user=%s",
         slides_task_id, recording_task_id, note_task_id, task_folder, username,
@@ -854,30 +843,23 @@ def celery_process_slides_and_recording_task(
         _raise_if_cancelled(*task_ids)
 
         # Process slides and recording
-        run_async(
-            process_slides_task(
-                slides_task_id,
-                slides_file_paths,
-                effective_slides_model,
-                slides_original_filenames,
-                task_manager=task_manager,
-                similarity_threshold=slides_params.similarity_threshold,
-                username=username,
-                provider=provider,
-            )
+        process_slides_task(
+            slides_task_id,
+            slides_file_paths,
+            effective_slides_model,
+            slides_original_filenames,
+            spec=SlidesSpec.from_dict(slides_spec),
+            provider=provider,
         )
 
-        run_async(
-            process_recording_task(
-                recording_task_id,
-                recording_path,
-                effective_recording_model,
-                Path(recording_file_key).name,
-                spec=recording_params,
-                subtitle_file_path=subtitle_path,
-                username=username,
-                provider=provider,
-            )
+        process_recording_task(
+            recording_task_id,
+            recording_path,
+            effective_recording_model,
+            Path(recording_file_key).name,
+            spec=RecordingSpec.from_dict(recording_spec),
+            subtitle_file_path=subtitle_path,
+            provider=provider,
         )
 
         _raise_if_cancelled(*task_ids)
@@ -1129,6 +1111,19 @@ def celery_extract_terms_task(task_id: str):
         return f"Term extraction task {task_id} finished"
 
     return _run_guarded([task_id], f"Term extraction task {task_id}", "term-extraction", _run)
+
+
+@shared_task(name="run_plugin_task")
+def celery_run_plugin_task(task_id: str):
+    """Run a plugin job under the same delivery lock as other background work."""
+    from app.plugin_host.tasks import run_plugin_task
+
+    def _run() -> str:
+        _raise_if_cancelled(task_id)
+        run_plugin_task(task_id)
+        return f"Plugin task {task_id} finished"
+
+    return _run_guarded([task_id], f"Plugin task {task_id}", "plugin", _run)
 
 
 @shared_task(name="paper_parse")

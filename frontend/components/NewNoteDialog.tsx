@@ -1,4 +1,4 @@
-import { useState, useEffect, ReactNode } from 'react'
+import { useState, useEffect, useId, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X, Upload } from 'lucide-react'
 import { NoteFile, NoteCreationOptions } from '../types'
@@ -238,6 +238,8 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
   const [termsShake, setTermsShake] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [explainPoints, setExplainPoints] = useState(true)
+  const explainPointsHintId = useId()
   const [reviewOutline, setReviewOutline] = useState(getReviewOutlinePreference)
   const [parsing, setParsing] = useState<ParsingModels>({})
   const [agentMode, setAgentMode] = useState<NoteGenerationMode>('single')
@@ -265,6 +267,7 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
 
   useEffect(() => {
     if (!isOpen) return
+    setExplainPoints(true)
     setChosenLanguage(getNewNoteLanguage())
     const remembered = IS_LOCAL_AUTH_MODE && getNewNoteTermsAccepted()
     setTermsRemembered(remembered)
@@ -399,6 +402,7 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
       files: files.map(normalizeNoteFile),
       language,
       ...(topic && { topic }),
+      ...(!explainPoints && { explainPoints: false }),
       slidesModel: hasActiveSlides ? slidesParsing?.model : undefined,
       slidesProvider: hasActiveSlides ? slidesParsing?.provider : undefined,
       recordingModel: recordingNeedsParsing ? recordingParsing?.model : undefined,
@@ -759,7 +763,27 @@ export function NewNoteDialog({ isOpen, onClose, onSubmit, initialFiles, topic }
           </div>
         )}
 
-        <KnowledgeSuggestionNotice writer={writerSelection} />
+        <div>
+          <label className="flex cursor-pointer items-start gap-2 text-sm text-foreground">
+            <input
+              type="checkbox"
+              checked={explainPoints}
+              onChange={(e) => setExplainPoints(e.target.checked)}
+              aria-describedby={explainPointsHintId}
+              className="mt-0.5 size-4 shrink-0 accent-foreground"
+            />
+            <span>{t('Explain knowledge points automatically')}</span>
+          </label>
+          <div id={explainPointsHintId} className="pl-6">
+            {explainPoints ? (
+              <KnowledgeSuggestionNotice writer={writerSelection} />
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {t('The mind map then shows only chapters and the points you add. You can generate knowledge points there later.')}
+              </p>
+            )}
+          </div>
+        </div>
 
         <label
           className={cn(

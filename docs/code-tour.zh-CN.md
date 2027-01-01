@@ -45,7 +45,7 @@ API 和 Celery worker 都会把每次模型、语音和文档解析调用发往�
 | `backend/app/kernel/` | 共享内核：能力注册表、产物、检查点、验收和推荐流程执行器。 | [kernel](../backend/app/kernel/README.zh-CN.md) |
 | `backend/app/persistence/` | 领域存储、SQL 迁移和数据库事务接口。 | [persistence](../backend/app/persistence/README.zh-CN.md) |
 | `backend/alembic/` | 数据库迁移。 | [backend](../backend/README.zh-CN.md) |
-| `agents/` | 共享的 `pi` agent 运行时：核心、浏览器和 Node 执行器、工具。 | [agents](../agents/README.zh-CN.md) |
+| `agents/` | 共享的 `pi` agent 运行时：核心、Node 会话 CLI、工具，以及 Vibe Study 的提示词和解析器。 | [agents](../agents/README.zh-CN.md) |
 | `agent-connector/` | 为后端运行本地 agent CLI（Claude Code、Codex、ACP agent）的宿主机 daemon。 | [agent-connector](../agent-connector/README.zh-CN.md) |
 | `plugins/` | 由前端插件宿主加载的可选 UI 插件入口。 | [plugins](../plugins/README.zh-CN.md) |
 | `sdk/` | 生成的 TypeScript 和 Python 能力客户端，以及 UI 插槽类型。 | [sdk](../sdk/README.zh-CN.md) |
@@ -57,7 +57,7 @@ API 和 Celery worker 都会把每次模型、语音和文档解析调用发往�
 
 1. **上传。** `frontend/components/NewNoteDialog.tsx` 收集 PDF；`frontend/pages/HtmlNotes/noteCreationFlows.ts` 通过 `frontend/services/api/documentParsingApi.ts` 把它上传到 `backend/app/document_parsing/upload_routes.py` 中的 `POST /api/file_parser/slides`。
 2. **排队解析。** `upload_routes.py` 创建任务、存储文件，并调用 `backend/app/document_parsing/execution.py` 中的 `dispatch_slides_task`，后者发送 `backend/app/document_parsing/celery_tasks.py` 中定义的 Celery 任务 `process_slides`。
-3. **渲染页面并生成描述。** `backend/app/document_parsing/slides_processor.py` 中的 `process_slides_task` 调用 `render_slide_pages`，把 PDF 的每一页转成 `slides_img/page_NNN.png`；随后 `backend/app/document_parsing/sidenote_handler.py` 中的 `generate_picture_descriptions_for_folder` 通过 `backend/app/note_generation/picture_agent.py` 和网关描述这些页图。
+3. **渲染页面并生成描述。** `backend/app/document_parsing/slides_processor.py` 中的 `process_slides_task` 调用 `slides_recipe.py` 中的 `run_slides`，由内核 Runner 分四步执行 `slides.parse`。`render_slide_pages` 生成 `slides_img/page_NNN.png`，`dedup_slides` 选出不重复的页。`image_descriptions.py` 中的 `_describe` 复用匹配的检查点，其余页经网关描述。`_publish` 写入 `all_pages.json` 并登记 `slides.page_analysis`。
 4. **跟踪进度。** 浏览器通过 `frontend/pages/HtmlNotes/noteGenerationTaskPoller.ts` 轮询任务状态。解析完成后，`noteCreationFlows.ts` 通过 `frontend/pages/HtmlNotes/noteGenerationStreaming.ts` 启动笔记流。
 5. **大纲。** `backend/app/document_parsing/note_routes.py` 中的 `POST /api/file_parser/generate-note-stream` 以流式返回事件，事件来自 `backend/app/document_parsing/streaming.py` 中的 `generate_chaptered_note_stream_sse`。该函数运行 `backend/app/note_generation/chaptered/recipe.py` 中的 `note.generate` 推荐流程。大纲步骤的代码在 `backend/app/note_generation/chaptered/outline.py`，提示词是 `backend/app/note_generation/poml_prompts/outline.poml`（外部 agent 来源用 `backend/app/note_generation/poml_prompts/outline_agent.poml`），模型调用经过网关。开启大纲审核后，流以 `outline_review` 结束；用户在 `frontend/pages/HtmlNotes/OutlineEditor.tsx` 中编辑，`note_routes.py` 中的 `submit_outline_review` 保存编辑后的大纲。
 6. **撰写章节。** `backend/app/note_generation/chaptered/pipeline.py` 中的 `generate_chaptered_note` 并行运行多个章节写手。写手代码在 `backend/app/note_generation/chaptered/writer.py`，提示词是 `backend/app/note_generation/poml_prompts/generate_chapter.poml`。每次模型调用都经过网关。

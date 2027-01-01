@@ -11,6 +11,7 @@ from app.document_parsing.helpers import format_task_response
 from app.document_parsing.task_service import ACTIVE_STATUSES, Task, TaskStatus, TaskType, task_manager
 from app.kernel.artifacts import workspace_for_task_folder
 from app.kernel.operations import (
+    PLUGIN_OWNED,
     JobHandle,
     OperationCall,
     OperationCaller,
@@ -75,13 +76,25 @@ class JobCancellation(BaseModel):
 
 def _owned_job(job_id: str, caller: OperationCaller) -> Task | None:
     task = task_manager.get_task(job_id)
-    return task if task and task.clerk_user_id == caller.user.clerk_user_id else None
+    if task is None or task.clerk_user_id != caller.user.clerk_user_id:
+        return None
+    if caller.plugin_id and task.type is TaskType.PLUGIN:
+        if (task.result or {}).get("workflow", {}).get("plugin_id") != caller.plugin_id:
+            return None
+    return task
 
 
 @workspace_locator("job_id")
-def _job_workspace(job_id: str, caller: OperationCaller) -> str | None:
+def _job_workspace(job_id: str, caller: OperationCaller) -> object:
     task = _owned_job(job_id, caller)
-    if task is None or not task.short_id:
+    if task is None:
+        return None
+    if task.type is TaskType.PLUGIN:
+        if caller.plugin_id:
+            return PLUGIN_OWNED
+        workspaces = (task.result or {}).get("workflow", {}).get("workspaces")
+        return workspaces[0] if isinstance(workspaces, list) and len(workspaces) == 1 else None
+    if not task.short_id:
         return None
     if task.type is TaskType.PAPER_PARSE:
         from app.paper_reader.storage_service import PaperReaderStorageError, resolve_document_dir
@@ -189,8 +202,12 @@ def get_job(request: JobRequest, call: OperationCall) -> JobView:
     resolve=_resolve_job,
 )
 def cancel_job(request: JobRequest, call: OperationCall) -> JobCancellation:
-    task: Task = call.target
-    task_id = request.job_id
+    return cancel_task(call.target)
+
+
+def cancel_task(task: Task) -> JobCancellation:
+    """Stop an owned job and its linked tasks for user cancellation or plugin disablement."""
+    task_id = task.id
     if task.status not in ACTIVE_STATUSES:
         return JobCancellation(message=f"Task is not in a cancellable state. Current status: {task.status}")
 

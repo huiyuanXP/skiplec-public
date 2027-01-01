@@ -165,6 +165,7 @@ function makeCatalog(overrides: Partial<RegenerateCatalog> = {}): RegenerateCata
     note_model: 'gpt-6-luna',
     language: 'English',
     writer: null,
+    suggest_points: true,
     steps: [
       {
         id: 'slides',
@@ -400,6 +401,19 @@ describe('NoteRegeneratePage', () => {
     } finally {
       catalogState.sources = previousSources
     }
+  })
+
+  it('shows the knowledge suggestion model only when the note annotates knowledge points', async () => {
+    getRegenerateCatalog.mockResolvedValue(makeCatalog({ suggest_points: false }))
+    const hidden = renderPage()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+    expect(screen.queryByTestId('knowledge-suggestion-note')).toBeNull()
+    hidden.unmount()
+
+    getRegenerateCatalog.mockResolvedValue(makeCatalog())
+    renderPage()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Lecture slides' })).toBeInTheDocument())
+    expect(screen.getByTestId('knowledge-suggestion-note')).toBeInTheDocument()
   })
 
   it('lists every step with accessible Keep / Regenerate toggles and dependency hints', async () => {

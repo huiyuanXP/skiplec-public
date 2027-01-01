@@ -2,24 +2,46 @@
 
 English · [简体中文](README.zh-CN.md)
 
-One turn produces one answer. After the browser submits, the server keeps the turn running and preserves execution and events when subscribers disconnect. Business code prepares the input, processes the result and saves the answer in the settlement transaction.
+One turn produces one answer. After submission, the server continues execution and keeps events even if subscribers disconnect. Each domain registers its turn kind and saves its answers.
+
+- [Chat](../chat/README.md) uses `ChatTurnKind` (`chat`) to save the assistant message in the settlement transaction. Stopping preserves the text and steps already recorded.
+- [Vibe Study](../vibe_study/README.md) uses `VibeStudyTurnKind` (`vibe_study`) to validate and save explanations, deep dives, follow-ups and retelling assessments in `finish`. A failed save can reuse the turn result. Stopping discards the draft.
+- [Plugins](../plugin_host/README.md#models-and-sessions) use `PluginTurnKind` (`plugin`). Its `finish` method calls the plugin's optional `on_finish` tool to save the result.
 
 | File | Responsibility and entry points |
 | --- | --- |
 | `store.py` | PostgreSQL state machine, leases, replay by sequence number and retention. SQLAlchemy and the Data API share the transaction interface. |
-| `kinds.py` | Registers `TurnKind` values with `register_kind`. Business code hooks in through `prepare`, `failure`, `finish` and `save`. `replay` concatenates text deltas, overwrites steps by id, and clears the body when it sees a note step. |
+| `kinds.py` | Registers each `TurnKind` with `register_kind`. Domains implement `prepare`, `failure`, `finish` and `save`. The `failure` hook can use `provider_rejection` to map upstream rejections, insufficient balance and agent provider errors. |
 | `runtime.py` | `dispatch_turn` dispatches a turn, `run_turn` claims and runs it, `stop_turn` stops it, and `settle_expired` handles lost turns. The process lifecycle manages the instance lock and shutdown signals. |
-| `node_process.py` | Warms up one idle process and recycles it after 10 minutes idle. Each turn exclusively owns one child process; tool declarations and credentials travel in one line of stdin JSON. See [Node session CLI](../../../agents/README.md#session-cli) for the protocol. |
+| `node_process.py` | Warms up one idle process and recycles it after 10 minutes idle. Each Node session has its own child process. Tool declarations and credentials travel in one line of stdin JSON. See [Node session CLI](../../../agents/README.md#session-cli) for the protocol. |
 | `routes.py` | SSE, stop and warm-up routes for the current user. |
 
 ## States and failure boundaries
 
-1. The caller first checks `runtime.draining()` and returns 503 during shutdown. It calls `store.start(..., owner=runtime.owner_id())`, committed together with the business write. After the commit, it calls `dispatch_turn(turn)` when the turn is `queued`. A resend with the same id returns the existing record and dispatches again when it is still `queued`. Atomic claiming guarantees a single execution, and `SessionBusyError` is raised when the session already has an active turn.
-2. `queued` turns wait for a slot in dispatch order. After claiming, a turn enters `running` and the business code returns a `TurnPlan`. Each gateway authorization renews the lease and accumulates usage for the actual calls. `session_input` reads each operation's description and input schema from the kernel registry according to `TurnPlan.tools`; an unregistered name settles the turn as `failed`. When Node executes a tool, it submits arguments through MCP `tools/call` using a read-only access token bound to that turn and workspace.
+1. The API caller first checks `runtime.draining()` and returns 503 during shutdown. It calls `store.start(..., owner=runtime.owner_id())`, committed together with the business write. After the commit, it calls `dispatch_turn(turn)` when the turn is `queued`. A resend with the same id returns the existing record and dispatches again when it is still `queued`. Atomic claiming guarantees a single execution, and `SessionBusyError` is raised when the session already has an active turn.
+2. `queued` turns wait for a slot in dispatch order. After claiming, a turn enters `running` and the business code returns a `TurnPlan`. Each gateway authorization renews the lease and accumulates usage for the actual calls. `session_input` reads each operation's description and input schema from the kernel registry according to `TurnPlan.tools`; an unregistered name settles the turn as `failed`. When Node executes a tool, it submits arguments through MCP `tools/call` using an access token bound to that turn and workspace. When `TurnPlan.scopes` is `None`, the token uses the default scope `sources:read`. The default `write_tier` is `read`.
 3. The writer writes meta first and the first text segment immediately; later segments are batched at about 80 ms, and steps trigger a write. During a brief database outage, a separate thread keeps reading Node while the executor saves content and retries with backoff; the final batch and the settlement each retry for up to 10 minutes. Gateway authorization waits at most 45 seconds. The in-memory buffer is released when the process exits.
-4. Terminal states are `completed`, `stopped` or `failed`. The result commits in the same transaction as `TurnKind.save`. A user stop keeps the steps and text already written to storage and immediately aborts the model stream and child process in this process. A single execution is limited to 30 minutes. SIGTERM / SIGINT starts a shutdown window of about 5 seconds, in which the executor writes out existing content and settles the turn as failed.
+4. Terminal states are `completed`, `stopped` or `failed`. The result commits in the same transaction as `TurnKind.save`. A user stop settles the turn from persisted events and immediately aborts the local model stream and child process. The entire turn has a 30-minute deadline. SIGTERM / SIGINT starts a shutdown window of about 5 seconds for the executor to flush content and settle the turn as failed.
 5. A process renews leases for queued and running turns every 5 seconds. When a lease goes 20 seconds without renewal, a subscriber waits at least 3 more seconds and checks again, and the hourly cleanup task also checks expired turns. A lost failure carries `lost=true`. The original executor can renew or submit a complete answer; when the user stops the turn or starts a new turn, the user's action takes precedence. At startup, a process file lock in the temporary directory identifies exited instances and directly settles their leftover turns.
 6. Terminal events are kept for 1 hour and turn records for 7 days. Permanently deleting the owning session or account cascades the cleanup.
+
+## Continuing a turn and recovering results
+
+`prepare` runs once. `TurnPlan.context` carries domain-specific data to `finish` within the process. A `TurnOutcome` from `finish` settles the turn. A new `TurnPlan` makes the executor write `{"type":"reset"}`. Once that write succeeds, the executor starts another Node session with the new plan and calls `finish` again. The domain controls the number of continuations. Sessions share the turn lease, deadline and cumulative usage. Each releases its own process, gateway binding and session token.
+
+`replay` concatenates text deltas and updates steps by id. A note step or `reset` event clears the text and keeps steps and metadata. Step ids in a new session include the sequence number of its `reset` event so updates stay distinct across sessions.
+
+If generation succeeds but saving fails, `finish` can return a `completed` result with `save_error`. The turn stores the reason and answer in `agent_turns.result` so the domain can retry the save directly. `store.open_turns(user, kind)` selects the latest turn per session by `(created_at, id)` for that user and kind. It returns queued, running and failed turns and completed turns with a nonempty `save_error` in ascending creation order. `store.discard(turn_id, user)` returns true when it deletes a finished turn belonging to that user with `lost=false`. This also removes earlier turns in the same session and the associated events.
+
+## Plugin turns
+
+`runtime.serving()` is true while `runtime.lifespan()` serves the API. The API dispatches its own plugin turns directly. Celery and one-off jobs call `agent.start` with the same inputs. The host stores their turns as `queued` with `owner=NULL` and returns immediately. While the API is offline, these turns stay queued without a lease.
+
+Each API process with registered plugins checks for unowned plugin turns about once a second in `created_at, id` order. A conditional update in `dispatch_turn` assigns each turn to one process and starts its lease. Shutdown leaves pending turns for the next API process.
+
+[PluginTurnKind](../plugin_host/agents.py) registers as `plugin`. Its `prepare` method checks that the plugin is still enabled and the purpose is valid, then builds the tool list from `PurposeDefinition.tools`. With a single workspace, it binds that value to tools with a `workspace` field. The turn token uses the scopes and write tier saved in the request. Verification recovers the plugin ID from the turn and checks enablement again. Plugins can process their own data with an empty workspace set.
+
+The save tool runs only if generation succeeds and the turn is still active. If the tool fails, the turn becomes `failed`. The tool commits its writes separately from turn settlement, so `save` does nothing. See the [plugin host](../plugin_host/README.md#models-and-sessions) for arguments and cancellation.
 
 ## HTTP endpoints
 
