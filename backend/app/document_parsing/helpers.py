@@ -5,7 +5,6 @@ Includes model permissions, PDF conversion, S3 upload helpers,
 the negative-balance request guard, and filename splitters.
 """
 
-import json
 import os
 import re
 import secrets
@@ -22,7 +21,11 @@ from app.core.db import engine
 from app.core.db_models import AuthUser
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.gateway.capabilities import Capability
-from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
+from app.llm.endpoint_config_service import (
+    canonical_endpoint_id,
+    list_endpoint_configs,
+    resolve_endpoint_for_dispatch,
+)
 from app.llm.model_source import agent_provider_id
 
 
@@ -66,63 +69,14 @@ from app.shared.user_paths import resolve_user_task_folder
 
 logger = get_logger(__name__)
 
-# ── Curated model whitelists for regular (non-admin) users ──────────────
-# These lists feed the model catalog purpose restrictions and validate_user_model_access.
-
-
-def _load_models_from_env(env_var: str, default_models: list[dict]) -> list[dict]:
-    """Load model list from environment variable with fallback to default."""
-    try:
-        env_value = getattr(settings, env_var, None)
-        if env_value:
-            if isinstance(env_value, str):
-                return json.loads(env_value)
-            elif isinstance(env_value, list):
-                return env_value
-    except (json.JSONDecodeError, AttributeError) as e:
-        logger.warning(f"Failed to parse {env_var} from environment: {e}. Using defaults.")
-    return default_models
-
-
-# Default model lists (fallback if environment variables are not set)
-_DEFAULT_NOTE_GENERATION_MODELS = [
-    {"id": "gpt-6-luna", "name": "Legacy"},
-    {"id": "gpt-6.1-sol", "name": "Pro"},
-    {"id": "claude-opus-5-5", "name": "Pro Claude"},
-]
-
-_DEFAULT_SLIDE_PARSING_MODELS = [
-    {"id": "gpt-6-luna", "name": "light GPT"},
-]
-_DEFAULT_LECTURE_PARSING_MODELS = [
-    {"id": "gpt-6-luna", "name": "light GPT"},
-]
-
-# Load models from environment or use defaults. The legacy combined parsing env is
-# retained as an optional deployment override for both selectors.
-USER_NOTE_GENERATION_MODELS = _load_models_from_env("USER_NOTE_GENERATION_MODELS", _DEFAULT_NOTE_GENERATION_MODELS)
-_legacy_parsing_models = _load_models_from_env("USER_PARSING_MODELS", [])
-USER_SLIDE_PARSING_MODELS = _load_models_from_env(
-    "USER_SLIDE_PARSING_MODELS", _legacy_parsing_models or _DEFAULT_SLIDE_PARSING_MODELS
-)
-USER_LECTURE_PARSING_MODELS = _load_models_from_env(
-    "USER_LECTURE_PARSING_MODELS", _legacy_parsing_models or _DEFAULT_LECTURE_PARSING_MODELS
-)
-USER_PARSING_MODELS = USER_SLIDE_PARSING_MODELS + USER_LECTURE_PARSING_MODELS
-
-_USER_NOTE_GENERATION_MODEL_IDS = frozenset(m["id"] for m in USER_NOTE_GENERATION_MODELS)
-_USER_SLIDE_PARSING_MODEL_IDS = frozenset(m["id"] for m in USER_SLIDE_PARSING_MODELS)
-_USER_LECTURE_PARSING_MODEL_IDS = frozenset(m["id"] for m in USER_LECTURE_PARSING_MODELS)
-_USER_PARSING_MODEL_IDS = _USER_SLIDE_PARSING_MODEL_IDS | _USER_LECTURE_PARSING_MODEL_IDS
-
-
 def validate_user_model_access(role: str, model: str, purpose: str, provider: str) -> None:
     """Validate that a user is allowed to use the given model.
 
     Admin users have no restrictions. An agent source is already validated by
-    require_agent_model during dispatch resolution. In the hosted edition every
-    purpose draws from the administrator's built-in provider model list. In the
-    self-hosted edition, regular users are limited to whitelisted models per purpose.
+    require_agent_model during dispatch resolution. In the self-hosted edition
+    dispatch validation already checked the model against the endpoint catalog.
+    In the hosted edition every purpose draws from the administrator's built-in
+    provider model list.
 
     Args:
         role: User role ("admin" or "user")
@@ -139,20 +93,14 @@ def validate_user_model_access(role: str, model: str, purpose: str, provider: st
         return
     if role == "admin":
         return
+    if not settings.is_hosted_mode:
+        return
 
-    if settings.is_hosted_mode:
-        from app.llm.endpoint_config_service import ENDPOINT_NOT_CONFIGURED_DETAIL, platform_model_ids
+    from app.llm.endpoint_config_service import ENDPOINT_NOT_CONFIGURED_DETAIL, platform_model_ids
 
-        allowed = frozenset(platform_model_ids())
-        if not allowed:
-            raise HTTPException(status_code=503, detail=ENDPOINT_NOT_CONFIGURED_DETAIL)
-    else:
-        allowed_by_purpose = {
-            "note_generation": _USER_NOTE_GENERATION_MODEL_IDS,
-            "slide_parsing": _USER_SLIDE_PARSING_MODEL_IDS,
-            "lecture_parsing": _USER_LECTURE_PARSING_MODEL_IDS,
-        }
-        allowed = allowed_by_purpose[purpose]
+    allowed = frozenset(platform_model_ids())
+    if not allowed:
+        raise HTTPException(status_code=503, detail=ENDPOINT_NOT_CONFIGURED_DETAIL)
     if model not in allowed:
         raise HTTPException(
             status_code=403,
@@ -308,6 +256,92 @@ def saved_writer_selections(task_folder: str, clerk_user_id: str) -> list[tuple[
         if selection is not None:
             selections.append(selection)
     return selections
+
+
+def _source_serves(source: str, needs: Capability) -> bool:
+    return not (needs == Capability.TOOLS and agent_provider_id(source) is not None)
+
+
+def _same_source(left: str, right: str) -> bool:
+    if agent_provider_id(left) is not None or agent_provider_id(right) is not None:
+        return left == right
+    return canonical_endpoint_id(left) == canonical_endpoint_id(right)
+
+
+def writer_choice(
+    user: Any,
+    short_id: str,
+    model: str | None,
+    provider: str | None,
+    *,
+    needs: Capability,
+    legacy_model: str = "",
+) -> tuple[str, str]:
+    """The model and source for writing this note again.
+
+    Both given are returned unchanged. A model alone takes the newest writer source that used
+    it and can serve ``needs``; a source alone takes the newest model it wrote with, or its
+    default model for an Endpoint. With neither, it takes the newest writer pair that serves
+    ``needs``, then the legacy ``note_parts/run.json`` model when no writer task was recorded,
+    then the ``note_generation`` purpose default. An external Agent source needs an explicit or
+    previously written model.
+    """
+    model = (model or "").strip()
+    provider = (provider or "").strip()
+    if model and provider:
+        return model, provider
+    selections = saved_writer_selections(short_id, user.clerk_user_id)
+    if model:
+        source = next(
+            (
+                saved_source
+                for saved_model, saved_source in selections
+                if saved_model == model and _source_serves(saved_source, needs)
+            ),
+            "",
+        )
+        return model, source
+    if provider:
+        saved = next(
+            (
+                saved_model
+                for saved_model, saved_source in selections
+                if _same_source(saved_source, provider)
+            ),
+            "",
+        )
+        if saved:
+            return saved, provider
+        if agent_provider_id(provider) is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Choose a model for Agent Provider '{provider}'.",
+            )
+        target = canonical_endpoint_id(provider)
+        config = next(
+            (item for item in list_endpoint_configs(user.clerk_user_id) if item.endpoint_id == target),
+            None,
+        )
+        return (config.default_model.strip() if config is not None else ""), provider
+    selection = next(
+        (
+            (saved_model, saved_source)
+            for saved_model, saved_source in selections
+            if _source_serves(saved_source, needs)
+        ),
+        None,
+    )
+    if selection is not None:
+        return selection
+    legacy = (legacy_model or "").strip()
+    if legacy and not selections:
+        return legacy, ""
+    from app.llm.model_defaults_service import require_model_default
+
+    resolved = require_model_default(
+        user.clerk_user_id, user.username, "note_generation", role=user.effective_role
+    )
+    return resolved.model, resolved.endpoint_id
 
 
 def saved_note_chapter(task_result: Any) -> tuple[str, str]:

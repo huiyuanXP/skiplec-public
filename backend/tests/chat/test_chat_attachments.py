@@ -19,6 +19,8 @@ from app.core.db_models import ChatMessage
 from tests.chat.test_chat_api import ask
 from tests.pdf_factory import make_pdf
 
+pytestmark = pytest.mark.usefixtures("chat_platform")
+
 
 def _png_bytes() -> bytes:
     from PIL import Image

@@ -47,7 +47,7 @@ Both the API and the Celery workers send every model, speech and document-parse 
 | `backend/alembic/` | Database migrations. | [backend](../backend/README.md) |
 | `agents/` | Shared `pi` agent runtime: core, Node session CLI, tools, and the Vibe Study prompts and parser. | [agents](../agents/README.md) |
 | `agent-connector/` | Host daemon that runs local agent CLIs (Claude Code, Codex, ACP agents) for the backend. | [agent-connector](../agent-connector/README.md) |
-| `plugins/` | Optional UI plugin entries loaded by the frontend plugin host. | [plugins](../plugins/README.md) |
+| `plugins/` | Optional plugin packages: the frontend plugin host loads browser entries, and the backend plugin host loads server modules. | [plugins](../plugins/README.md) |
 | `sdk/` | Generated TypeScript and Python Operation clients, and UI slot types. | [sdk](../sdk/README.md) |
 | `e2e/` | Playwright browser smoke tests. | [e2e](../e2e/README.md) |
 | `deploy/` | Dockerfiles, Compose files and the Nginx config. | [deploy](../deploy/README.md) |
@@ -90,4 +90,4 @@ Run `backend/tests/gateway/` with `scripts/backend-test.sh -q tests/gateway/<fil
 
 ## Plugins today
 
-`plugins/vibe-study/client.tsx` and `plugins/cheatsheet/client.tsx` are client entries loaded by the host in `frontend/platform/boot.tsx`. The Vibe Study feature code lives in `frontend/components/VibeStudy/`, the cheat-sheet UI in `frontend/pages/Courses/`, and their backends in `backend/app/vibe_study/` and `backend/app/cheatsheet/`. Plugin packages that include their own backend, and third-party plugin installation, are the next step; see [ROADMAP.md](../ROADMAP.md) for the direction.
+`plugins/vibe-study/client.tsx` and `plugins/cheatsheet/client.tsx` are client entries loaded by the host in `frontend/platform/boot.tsx`. The Vibe Study feature code lives in `frontend/components/VibeStudy/`, the cheat-sheet UI in `frontend/pages/Courses/`, and their backends in `backend/app/vibe_study/` and `backend/app/cheatsheet/`. `plugins/example/` is a reference plugin with its own backend, off by default; `backend/app/plugin_host/` loads that backend, and the [plugin guide](../plugins/README.md) explains how to write one. The next step is to split cheat sheets and Vibe Study into standalone plugins and support third-party plugin installation; see [ROADMAP.md](../ROADMAP.md) for the direction.

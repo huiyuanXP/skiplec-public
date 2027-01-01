@@ -233,7 +233,7 @@ class TestCatalog:
         assert response.status_code == 200
         body = response.json()
         assert body["mode"] == "chaptered"
-        assert body["note_model"] == MODEL and body["language"] == "English"
+        assert body["note_model"] is None and body["language"] == "English"
         assert body["writer"] is None
         steps = {step["id"]: step for step in body["steps"]}
         assert list(steps) == ["slides", "outline", "chapter:1", "chapter:2", "repair"]
@@ -245,6 +245,24 @@ class TestCatalog:
         assert steps["chapter:2"]["depends_on"] == ["outline", "slides"]
         assert steps["repair"]["depends_on"] == ["outline", "chapter:1", "chapter:2"]
         assert steps["chapter:1"]["can_keep"] is True
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_self_hosted_source_steps_regenerate_without_a_recorded_model(self, tmp_path):
+        folder = tmp_path / "self-hosted-task"
+        (folder / "slides_img").mkdir(parents=True)
+        (folder / "note.md").write_text("# Note\n\nBody", encoding="utf-8")
+        (folder / "slides_img" / "page_001.png").write_bytes(b"png")
+        (folder / "recording.mp4").write_bytes(b"video")
+
+        steps = {
+            step.id: step
+            for step in load_regeneration_context(str(folder), "clerk_testuser").catalog.steps
+        }
+
+        assert steps["slides"].can_regenerate is True
+        assert steps["slides"].model is None
+        assert steps["screenshots"].can_regenerate is True
+        assert steps["screenshots"].model is None
 
     def test_catalog_reports_whether_suggestions_are_enabled(self, api):
         client, username, folder = api
@@ -291,6 +309,7 @@ class TestCatalog:
 
         assert response.status_code == 200
         assert response.json()["writer"] == {"model": "new-model", "provider": "new-source"}
+        assert response.json()["note_model"] == "new-model"
 
     def test_other_users_note_is_404(self, api):
         client, _username, _folder = api

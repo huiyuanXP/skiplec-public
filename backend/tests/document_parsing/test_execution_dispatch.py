@@ -80,7 +80,7 @@ def _use_oneoff_ecs(monkeypatch, run_task):
     monkeypatch.setattr(execution.settings, "ENV", "test", raising=False)
     monkeypatch.setattr(execution.settings, "S3_BUCKET_NAME", "bucket-1", raising=False)
     monkeypatch.setattr(execution.settings, "MISTRAL_API_KEY", "stt-key", raising=False)
-    monkeypatch.setattr(execution.settings, "USER_PARSING_MODELS", '[{"id":"model-1","price":1}]', raising=False)
+    monkeypatch.setattr(execution.settings, "MINERU_API_TOKEN", "mineru-token", raising=False)
     monkeypatch.setenv("REDIS_URL", "redis://redis.internal:6379")
     ecs_client = MagicMock()
     ecs_client.run_task.side_effect = run_task
@@ -135,7 +135,7 @@ def test_dispatch_slides_to_ecs_oneoff_records_task_arn(monkeypatch, create_task
     assert environment["AWS_REGION"] == "us-east-2"
     assert environment["S3_BUCKET_NAME"] == "bucket-1"
     assert environment["MISTRAL_API_KEY"] == "stt-key"
-    assert environment["USER_PARSING_MODELS"] == '[{"id":"model-1","price":1}]'
+    assert environment["MINERU_API_TOKEN"] == "mineru-token"
     assert environment["REDIS_URL"] == "redis://redis.internal:6379"
     assert "OPENAI_API_KEY" not in environment
     assert "OPENAI_BASE_URL" not in environment

@@ -47,7 +47,7 @@ API 和 Celery worker 都会把每次模型、语音和文档解析调用发往�
 | `backend/alembic/` | 数据库迁移。 | [backend](../backend/README.zh-CN.md) |
 | `agents/` | 共享的 `pi` agent 运行时：核心、Node 会话 CLI、工具，以及 Vibe Study 的提示词和解析器。 | [agents](../agents/README.zh-CN.md) |
 | `agent-connector/` | 为后端运行本地 agent CLI（Claude Code、Codex、ACP agent）的宿主机 daemon。 | [agent-connector](../agent-connector/README.zh-CN.md) |
-| `plugins/` | 由前端插件宿主加载的可选 UI 插件入口。 | [plugins](../plugins/README.zh-CN.md) |
+| `plugins/` | 可选插件包：浏览器入口由前端插件宿主加载，服务端模块由后端插件宿主加载。 | [plugins](../plugins/README.zh-CN.md) |
 | `sdk/` | 生成的 TypeScript 和 Python 能力客户端，以及 UI 插槽类型。 | [sdk](../sdk/README.zh-CN.md) |
 | `e2e/` | Playwright 浏览器冒烟测试。 | [e2e](../e2e/README.zh-CN.md) |
 | `deploy/` | Dockerfile、Compose 文件和 Nginx 配置。 | [deploy](../deploy/README.zh-CN.md) |
@@ -90,4 +90,4 @@ API 和 Celery worker 都会把每次模型、语音和文档解析调用发往�
 
 ## 当前的插件
 
-`plugins/vibe-study/client.tsx` 和 `plugins/cheatsheet/client.tsx` 是客户端入口，由 `frontend/platform/boot.tsx` 中的宿主加载。Vibe Study 的功能代码在 `frontend/components/VibeStudy/`，速查表界面在 `frontend/pages/Courses/`，两者的后端分别在 `backend/app/vibe_study/` 和 `backend/app/cheatsheet/`。下一步是支持自带后端的插件包和第三方插件安装，方向见 [ROADMAP.md](../ROADMAP.zh-CN.md)。
+`plugins/vibe-study/client.tsx` 和 `plugins/cheatsheet/client.tsx` 是客户端入口，由 `frontend/platform/boot.tsx` 中的宿主加载。Vibe Study 的功能代码在 `frontend/components/VibeStudy/`，速查表界面在 `frontend/pages/Courses/`，两者的后端分别在 `backend/app/vibe_study/` 和 `backend/app/cheatsheet/`。`plugins/example/` 是自带后端的参考插件，默认停用，后端由 `backend/app/plugin_host/` 加载，写法见[插件指南](../plugins/README.zh-CN.md)。下一步是把速查表和 Vibe Study 拆成独立插件，并支持安装第三方插件，方向见 [ROADMAP.md](../ROADMAP.zh-CN.md)。

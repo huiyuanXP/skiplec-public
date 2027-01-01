@@ -12,8 +12,11 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
+from sqlmodel import Session, select
 
 from app.auth.dependencies import CurrentUser
+from app.core.db import engine
+from app.core.db_models import LLMProviderConfig
 from app.document_parsing import enrichment_job, execution, job_operations, transcript_pipeline
 from app.document_parsing.celery_tasks import celery_enrich_note_task
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
@@ -23,6 +26,7 @@ from app.kernel.artifacts import get_artifact_store, workspace_for_task_folder
 from app.kernel.operations import OperationCaller, OperationError, execute_operation
 from app.llm import agent_provider_registry, endpoint_config_service
 from app.llm.agent_provider_registry import AgentProvider, CatalogModel, ProviderCapabilities
+from app.llm.endpoint_config_service import DispatchSelectionError
 from app.llm.usage import Usage
 from app.note_generation import step_inputs
 from app.note_generation.enrichment import operations
@@ -457,3 +461,98 @@ def test_concurrent_edit_wins(recording, model):
     assert task.status == TaskStatus.FAILED
     assert task.error_message == "The note was edited while it was being enriched; it was left as edited. Run enrichment again."
     assert _body(recording) == edited
+
+def _writer_task(folder, model: str, provider: str):
+    task = task_manager.create_task(
+        task_type=TaskType.NOTE_GENERATION,
+        model=model,
+        original_filename="slides.pdf",
+        clerk_user_id=OWNER.clerk_user_id,
+        short_id=folder.name,
+        result={"note_selection": {"model": model, "provider": provider}},
+    )
+    task_manager.update_task_status(task.id, TaskStatus.COMPLETED)
+    return task
+
+
+def _remove_endpoints(*endpoint_ids: str) -> None:
+    with Session(engine) as session:
+        rows = session.exec(
+            select(LLMProviderConfig).where(
+                LLMProviderConfig.clerk_user_id == OWNER.clerk_user_id,
+                LLMProviderConfig.provider_id.in_(endpoint_ids),
+            )
+        ).all()
+        for row in rows:
+            session.delete(row)
+        session.commit()
+
+
+def test_enrich_omits_model_and_provider_to_the_writer_pair(
+    recording, dispatch, self_hosted_edition, store_endpoint
+):
+    store_endpoint(OWNER.clerk_user_id, "endpoint-a", is_active=True, model_ids=["shared-model"])
+    store_endpoint(OWNER.clerk_user_id, "endpoint-b", is_active=False, model_ids=["shared-model"])
+    _writer_task(recording, "shared-model", "endpoint-b")
+    try:
+        task = task_manager.get_task(_start(recording).job_id)
+        assert task.model == "shared-model"
+        assert task.result["workflow"]["provider"] == "endpoint-b"
+        dispatch.assert_called_once_with(task_id=task.id)
+    finally:
+        _remove_endpoints("endpoint-a", "endpoint-b")
+
+
+def test_enrich_uses_the_model_default_without_a_writer_record(recording, dispatch):
+    task = task_manager.get_task(_start(recording).job_id)
+    assert (task.model, task.result["workflow"]["provider"]) == ("gpt-4o-mini", "builtin")
+
+
+def test_enrich_without_a_usable_model_is_refused_before_creating_a_task(
+    recording, dispatch, self_hosted_edition, monkeypatch
+):
+    monkeypatch.setattr(endpoint_config_service, "list_endpoint_configs", lambda *_: [])
+    before = set(task_manager.get_all_tasks(OWNER.clerk_user_id))
+    with pytest.raises(DispatchSelectionError) as refused:
+        _start(recording)
+    assert refused.value.code == "model_not_configured"
+    assert set(task_manager.get_all_tasks(OWNER.clerk_user_id)) == before
+    dispatch.assert_not_called()
+
+
+def test_enrich_reports_a_disabled_writer_endpoint(
+    recording, dispatch, self_hosted_edition, store_endpoint
+):
+    store_endpoint(OWNER.clerk_user_id, "endpoint-a", is_active=True, model_ids=["shared-model"])
+    store_endpoint(
+        OWNER.clerk_user_id, "endpoint-b", is_active=False, enabled=False, model_ids=["shared-model"]
+    )
+    _writer_task(recording, "shared-model", "endpoint-b")
+    before = set(task_manager.get_all_tasks(OWNER.clerk_user_id))
+    try:
+        with pytest.raises(DispatchSelectionError) as refused:
+            _start(recording)
+        assert refused.value.code == "endpoint_disabled"
+        assert "endpoint-b" in str(refused.value) and "disabled" in str(refused.value)
+        assert set(task_manager.get_all_tasks(OWNER.clerk_user_id)) == before
+        dispatch.assert_not_called()
+    finally:
+        _remove_endpoints("endpoint-a", "endpoint-b")
+
+
+def test_enrich_provider_only_takes_the_endpoint_default_model(
+    recording, dispatch, self_hosted_edition, store_endpoint
+):
+    store_endpoint(
+        OWNER.clerk_user_id,
+        "endpoint-a",
+        is_active=True,
+        default_model="shared-model",
+        model_ids=["shared-model"],
+    )
+    try:
+        task = task_manager.get_task(_start(recording, provider="endpoint-a").job_id)
+        assert (task.model, task.result["workflow"]["provider"]) == ("shared-model", "endpoint-a")
+    finally:
+        _remove_endpoints("endpoint-a")
+

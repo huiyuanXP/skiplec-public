@@ -5,9 +5,34 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from app.agent_sessions.store import Turn
+from app.core.config import settings
 from app.gateway.billing import CallAttribution
-from app.gateway.errors import AgentProviderError, InsufficientBalanceError, find_upstream_rejection
+from app.gateway.errors import (
+    AgentProviderError,
+    CapabilityMismatchError,
+    EndpointNotConfiguredError,
+    GatewayAuthError,
+    GatewayError,
+    GatewayNotFoundError,
+    GatewayRequestError,
+    InsufficientBalanceError,
+    ModelNotPricedError,
+    SttNotReadyError,
+    find_upstream_rejection,
+)
+from app.llm.endpoint_config_service import DispatchSelectionError, EndpointNotFoundError
 from app.persistence.access_tokens import WriteTier
+
+# Failures the user can fix in Settings or the attempt/request data; other gateway errors are upstream or internal.
+_USER_FIXABLE_GATEWAY_ERRORS = (
+    GatewayAuthError,
+    GatewayRequestError,
+    CapabilityMismatchError,
+    EndpointNotConfiguredError,
+    SttNotReadyError,
+    GatewayNotFoundError,
+    ModelNotPricedError,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +99,13 @@ def provider_rejection(error: Exception) -> TurnRejected | None:
         return TurnRejected(error.message, error_kind="insufficient_tokens")
     if isinstance(error, AgentProviderError):
         return TurnRejected(error.message)
+    if not settings.is_local_mode:
+        return None
+    if isinstance(error, GatewayError):
+        # UpstreamError.detail stays in the gateway log; only the safe message reaches the turn.
+        return TurnRejected(error.message, client_error=isinstance(error, _USER_FIXABLE_GATEWAY_ERRORS))
+    if isinstance(error, (DispatchSelectionError, EndpointNotFoundError)):
+        return TurnRejected(str(error))
     return None
 
 

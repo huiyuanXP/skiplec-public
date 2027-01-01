@@ -79,7 +79,7 @@
 
 ### 槽位与插件
 
-- 前端外壳 `frontend/platform/boot.tsx` 启动 Cordis，挂载 `ui-renderer` 根槽位，并按 `plugins/*/client.tsx` 动态加载未停用的可选前端插件；停用列表存 localStorage `skiplec.plugins.disabled`，插件卸载时其槽位贡献和目录项由 Cordis effect 撤销。
+- 前端外壳 `frontend/platform/boot.tsx` 启动 Cordis，挂载 `ui-renderer` 根槽位，并按 `plugins/*/client.tsx` 动态加载已启用的可选前端插件；启用状态按账户存在服务端，本机缓存 `skiplec.plugins.enabled` 只决定启动时先加载哪些，插件卸载时其槽位贡献和目录项由 Cordis effect 撤销。
 - `HtmlNotes` 只通过 `renderSlot` 与 `useWorkbenchPanels` 接收槽位渲染能力，不再登记面板 id 列表；面板由 `frontend/platform/plugins/corePanels.tsx`（Notes、PDF、Video、MindMap、Chat）和 `frontend/components/VibeStudy/plugin.tsx`（Vibe Study）注册，`HtmlNotes.tsx` 不引用 Vibe Study。
 - decorations、知识点学习动作与笔记工具栏动作的核心贡献在 `frontend/platform/plugins/noteSlots.tsx`，选区动作由注册表渲染、`note.selectionAction` 槽位只承载第三方插件动作；Vibe Study 的 `study-anchors`、`deep-learn`、`self-test` 与选区桥接由可选插件贡献。
 - 面板布局与 URL 命名空间由面板贡献的 `defaultSlot`、`order`、`priority`、`urlPanel`、`urlOrder` 等元数据声明；`frontend/platform/workbenchPanels.ts` 从槽位条目投影并交给 `workbenchLayout.ts`。

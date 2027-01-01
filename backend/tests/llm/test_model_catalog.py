@@ -253,6 +253,36 @@ def test_disabled_and_keyless_endpoints_report_their_codes(unified_authenticated
     assert nokey["code"] == "endpoint_key_missing"
 
 
+def test_keyless_default_endpoint_is_endpoint_key_missing(unified_authenticated_client):
+    client = unified_authenticated_client
+    _create_endpoint(client, "empty", api_key="")
+    activated = client.post("/api/config/endpoints/empty/activate")
+    assert activated.status_code == 200, activated.text
+
+    empty = _source(_catalog(client), "empty")
+
+    assert empty["is_default"] is True
+    assert empty["usable"] is False
+    assert empty["code"] == "endpoint_key_missing"
+
+
+def test_changing_the_default_endpoint_keeps_each_source_usable(unified_authenticated_client):
+    client = unified_authenticated_client
+    _create_endpoint(client, "first", models=("m1",))
+    _create_endpoint(client, "keyless", api_key="")
+
+    assert client.post("/api/config/endpoints/first/activate").status_code == 200
+    before = {item["source"]: item["usable"] for item in _catalog(client)["sources"]}
+    assert client.post("/api/config/endpoints/keyless/activate").status_code == 200
+    catalog = _catalog(client)
+    after = {item["source"]: item["usable"] for item in catalog["sources"]}
+
+    assert after == before
+    assert _source(catalog, "first")["usable"] is True
+    assert _source(catalog, "keyless")["usable"] is False
+    assert _source(catalog, "keyless")["code"] == "endpoint_key_missing"
+
+
 def test_text_only_model_blocks_slide_parsing_as_vision_unsupported(
     unified_authenticated_client,
 ):

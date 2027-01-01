@@ -14,6 +14,20 @@ from fastapi import HTTPException
 pytestmark = pytest.mark.usefixtures("configured_platform_provider")
 
 
+def _clear_local_endpoints(clerk_user_id: str) -> None:
+    from sqlmodel import Session, select
+
+    from app.core.db import engine
+    from app.core.db_models import LLMProviderConfig
+
+    with Session(engine) as session:
+        for row in session.exec(
+            select(LLMProviderConfig).where(LLMProviderConfig.clerk_user_id == clerk_user_id)
+        ).all():
+            session.delete(row)
+        session.commit()
+
+
 class TestStreamingNoteGeneration:
     """Test suite for streaming note generation endpoints."""
 
@@ -473,3 +487,184 @@ class TestRegenerateChapterRoute:
             response = authenticated_client.post(self.URL, data={"chapter_title": "Intro"})
         assert response.status_code == 200
         assert (seen["language"], seen["model"]) == ("en", "gpt-6-luna")
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_chapter_rewrite_omits_model_and_provider_to_the_writer_pair(
+        self, authenticated_client_with_user, test_data_dir, store_endpoint
+    ):
+        from sqlmodel import Session, select
+
+        from app.core.db import engine
+        from app.core.db_models import LLMProviderConfig, TaskJob
+        from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+
+        client, _ = authenticated_client_with_user
+        folder = self._task(test_data_dir)
+        (folder / "note_parts" / "run.json").unlink(missing_ok=True)
+        clerk_user_id = ensure_local_user().clerk_user_id
+        _clear_local_endpoints(clerk_user_id)
+        store_endpoint(clerk_user_id, "endpoint-a", is_active=True, model_ids=["shared-model"])
+        store_endpoint(clerk_user_id, "endpoint-b", is_active=False, model_ids=["shared-model"])
+        writer = task_manager.create_task(
+            task_type=TaskType.NOTE_GENERATION,
+            model="shared-model",
+            original_filename="slides.pdf",
+            clerk_user_id=clerk_user_id,
+            short_id="test-task",
+            result={"note_selection": {"model": "shared-model", "provider": "endpoint-b"}},
+        )
+        task_manager.update_task_status(writer.id, TaskStatus.COMPLETED)
+        seen: dict = {}
+
+        def fake_sse(**kwargs):
+            seen.update(kwargs)
+            yield 'data: {"type": "start", "chapter_id": 1}\n\n'
+
+        try:
+            with (
+                patch("app.document_parsing.note_routes.resolve_task_folder_or_raise", return_value=str(folder)),
+                patch("app.document_parsing.note_routes.regenerate_chapter_stream_sse", side_effect=fake_sse),
+            ):
+                response = client.post(self.URL, data={"chapter_title": "Intro", "chapter_index": "1"})
+
+            assert response.status_code == 200, response.text
+            assert (seen["model"], seen["provider"]) == ("shared-model", "endpoint-b")
+        finally:
+            with Session(engine) as session:
+                row = session.get(TaskJob, writer.id)
+                if row is not None:
+                    session.delete(row)
+                for row in session.exec(
+                    select(LLMProviderConfig).where(
+                        LLMProviderConfig.clerk_user_id == clerk_user_id,
+                        LLMProviderConfig.provider_id.in_(["endpoint-a", "endpoint-b"]),
+                    )
+                ).all():
+                    session.delete(row)
+                session.commit()
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_chapter_rewrite_uses_the_model_default_without_a_writer_record(
+        self, authenticated_client_with_user, test_data_dir, store_endpoint
+    ):
+        from sqlmodel import Session, select
+
+        from app.core.db import engine
+        from app.core.db_models import LLMProviderConfig
+
+        client, _ = authenticated_client_with_user
+        folder = self._task(test_data_dir)
+        (folder / "note_parts" / "run.json").unlink(missing_ok=True)
+        clerk_user_id = ensure_local_user().clerk_user_id
+        _clear_local_endpoints(clerk_user_id)
+        store_endpoint(clerk_user_id, "endpoint-a", is_active=True, model_ids=["catalog-default"])
+        seen: dict = {}
+
+        def fake_sse(**kwargs):
+            seen.update(kwargs)
+            yield 'data: {"type": "start", "chapter_id": 1}\n\n'
+
+        try:
+            with (
+                patch("app.document_parsing.note_routes.resolve_task_folder_or_raise", return_value=str(folder)),
+                patch("app.document_parsing.note_routes.regenerate_chapter_stream_sse", side_effect=fake_sse),
+            ):
+                response = client.post(self.URL, data={"chapter_title": "Intro", "chapter_index": "1"})
+
+            assert response.status_code == 200, response.text
+            assert (seen["model"], seen["provider"]) == ("catalog-default", "endpoint-a")
+        finally:
+            with Session(engine) as session:
+                for row in session.exec(
+                    select(LLMProviderConfig).where(
+                        LLMProviderConfig.clerk_user_id == clerk_user_id,
+                        LLMProviderConfig.provider_id == "endpoint-a",
+                    )
+                ).all():
+                    session.delete(row)
+                session.commit()
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_chapter_rewrite_without_a_usable_model_is_422_and_creates_no_task(
+        self, authenticated_client_with_user, test_data_dir, monkeypatch
+    ):
+        from app.document_parsing.task_service import task_manager
+        from app.llm import endpoint_config_service
+
+        client, _ = authenticated_client_with_user
+        folder = self._task(test_data_dir)
+        (folder / "note_parts" / "run.json").unlink(missing_ok=True)
+        clerk_user_id = ensure_local_user().clerk_user_id
+        before = set(task_manager.get_all_tasks(clerk_user_id))
+        monkeypatch.setattr(endpoint_config_service, "list_endpoint_configs", lambda *_: [])
+
+        with (
+            patch("app.document_parsing.note_routes.resolve_task_folder_or_raise", return_value=str(folder)),
+            patch(
+                "app.document_parsing.note_routes.regenerate_chapter_stream_sse",
+                side_effect=AssertionError("Unexpected model call"),
+            ),
+        ):
+            response = client.post(self.URL, data={"chapter_title": "Intro", "chapter_index": "1"})
+
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "model_not_configured"
+        assert set(task_manager.get_all_tasks(clerk_user_id)) == before
+
+    @pytest.mark.usefixtures("self_hosted_edition")
+    def test_chapter_rewrite_reports_a_disabled_writer_endpoint(
+        self, authenticated_client_with_user, test_data_dir, store_endpoint
+    ):
+        from sqlmodel import Session, select
+
+        from app.core.db import engine
+        from app.core.db_models import LLMProviderConfig, TaskJob
+        from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+
+        client, _ = authenticated_client_with_user
+        folder = self._task(test_data_dir)
+        (folder / "note_parts" / "run.json").unlink(missing_ok=True)
+        clerk_user_id = ensure_local_user().clerk_user_id
+        _clear_local_endpoints(clerk_user_id)
+        store_endpoint(clerk_user_id, "endpoint-a", is_active=True, model_ids=["shared-model"])
+        store_endpoint(
+            clerk_user_id, "endpoint-b", is_active=False, enabled=False, model_ids=["shared-model"]
+        )
+        writer = task_manager.create_task(
+            task_type=TaskType.NOTE_GENERATION,
+            model="shared-model",
+            original_filename="slides.pdf",
+            clerk_user_id=clerk_user_id,
+            short_id="test-task",
+            result={"note_selection": {"model": "shared-model", "provider": "endpoint-b"}},
+        )
+        task_manager.update_task_status(writer.id, TaskStatus.COMPLETED)
+        before = set(task_manager.get_all_tasks(clerk_user_id))
+        try:
+            with (
+                patch("app.document_parsing.note_routes.resolve_task_folder_or_raise", return_value=str(folder)),
+                patch(
+                    "app.document_parsing.note_routes.regenerate_chapter_stream_sse",
+                    side_effect=AssertionError("Unexpected model call"),
+                ),
+            ):
+                response = client.post(self.URL, data={"chapter_title": "Intro", "chapter_index": "1"})
+
+            assert response.status_code == 422, response.text
+            detail = response.json()["detail"]
+            assert (detail["code"], detail["endpoint_id"]) == ("endpoint_disabled", "endpoint-b")
+            assert "disabled" in detail["message"]
+            assert set(task_manager.get_all_tasks(clerk_user_id)) == before
+        finally:
+            with Session(engine) as session:
+                row = session.get(TaskJob, writer.id)
+                if row is not None:
+                    session.delete(row)
+                for row in session.exec(
+                    select(LLMProviderConfig).where(
+                        LLMProviderConfig.clerk_user_id == clerk_user_id,
+                        LLMProviderConfig.provider_id.in_(["endpoint-a", "endpoint-b"]),
+                    )
+                ).all():
+                    session.delete(row)
+                session.commit()

@@ -100,13 +100,9 @@ class ModelCatalog:
 
 
 def purpose_allowed_models(definition: PurposeDefinition, role: str) -> frozenset[str] | None:
-    """Models a non-admin account may use for a purpose that follows the note-model list."""
-    if role != "admin" and definition.platform_note_models:
-        if app_settings.is_hosted_mode:
-            return frozenset(platform_model_ids())
-        from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS
-
-        return frozenset(str(model["id"]) for model in USER_NOTE_GENERATION_MODELS if model.get("id"))
+    """Models the hosted edition allows a non-admin account for a note-model purpose."""
+    if role != "admin" and definition.platform_note_models and app_settings.is_hosted_mode:
+        return frozenset(platform_model_ids())
     return None
 
 
@@ -177,7 +173,7 @@ def _endpoint_source(
             "endpoint_disabled",
             f"Endpoint '{label}' is disabled. Enable it or choose another endpoint.",
         )
-    elif not is_default and not (endpoint.api_key or "").strip():
+    elif (not app_settings.is_hosted_mode or not is_default) and not (endpoint.api_key or "").strip():
         usable, code, reason = (
             False,
             "endpoint_key_missing",

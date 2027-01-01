@@ -256,3 +256,33 @@ def test_enrich_starts_after_a_lost_enrichment_times_out(
                 if row is not None:
                     session.delete(row)
             session.commit()
+
+
+@pytest.mark.usefixtures("self_hosted_edition")
+def test_enrich_without_a_usable_model_is_422_and_creates_no_task(
+    authenticated_client_with_user, monkeypatch
+):
+    import uuid
+    from pathlib import Path
+
+    from app.auth.local_mode import ensure_local_user
+    from app.llm import endpoint_config_service
+
+    client, _ = authenticated_client_with_user
+    user = ensure_local_user()
+    folder = f"26-11-01-10-00-{uuid.uuid4().hex[:6]}"
+    path = Path(resolve_user_task_folder(user.username, folder))
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "note.md").write_text("# Note\n\nBody\n", encoding="utf-8")
+    (path / "transcription.vtt").write_text(VTT, encoding="utf-8")
+    monkeypatch.setattr(endpoint_config_service, "list_endpoint_configs", lambda *_: [])
+    before = set(task_manager.get_all_tasks(user.clerk_user_id))
+    try:
+        with patch("app.note_generation.enrichment.operations.dispatch_note_enrichment") as dispatch:
+            response = client.post(_url(folder))
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "model_not_configured"
+        assert set(task_manager.get_all_tasks(user.clerk_user_id)) == before
+        dispatch.assert_not_called()
+    finally:
+        shutil.rmtree(path, ignore_errors=True)

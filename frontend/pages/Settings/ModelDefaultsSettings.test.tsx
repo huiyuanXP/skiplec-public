@@ -575,7 +575,7 @@ describe('Model defaults settings', () => {
     ],
     [
       'provider_unavailable',
-      'Saved default Old Profile / claude-opus-5-6 is unavailable (Provider unavailable). Choose another model.',
+      'Saved default Old Profile / claude-opus-5-6 is unavailable (Model unavailable). Choose another model.',
       'Model unavailable · Claude Code',
     ],
   ])('shows why an invalidated profile default is unavailable after %s and keeps its shown value', async (reason, noticeText, triggerName) => {
@@ -664,8 +664,8 @@ describe('Model defaults settings', () => {
   })
 
   it.each([
-    ['endpoint_missing', 'Endpoint removed'],
-    ['endpoint_disabled', 'Endpoint disabled'],
+    ['endpoint_missing', 'Model unavailable'],
+    ['endpoint_disabled', 'Model unavailable'],
   ])('keeps a saved default shown after %s and clears it with the automatic choice', async (reason, message) => {
     const user = userEvent.setup()
     const response = defaultsResponse()

@@ -25,8 +25,8 @@ from app.document_parsing.helpers import (
     resolve_note_generation_selection,
     resolve_task_folder_or_raise,
     saved_note_mode,
-    saved_writer_selections,
     validate_user_model_access,
+    writer_choice,
 )
 from app.document_parsing.run_liveness import settle_lost_run
 from app.document_parsing.streaming import (
@@ -66,8 +66,8 @@ from app.note_generation.chaptered.regenerate import (
     load_outline,
     load_outline_fallback,
     resolve_chapter,
+    run_writer_model,
     saved_language,
-    saved_writer_model,
 )
 from app.note_generation.chaptered.source_index import build_source_index
 from app.note_generation.generate_note import (
@@ -1019,10 +1019,10 @@ def regenerate_note_chapter(
     to one outline chapter only through a unique title or saved H2 match, or through its position
     between anchored headings backed by the saved note body; anything uncertain is 404 before any
     model call.
-    ``model`` defaults to the note's chapter model from ``note_parts/run.json``, else
-    ``claude-opus-5-5``; ``language`` defaults to the note language recorded there, else ``中文``;
-    ``provider`` defaults to the Endpoint recorded by the newest writer task that used ``model``,
-    and with no such record the default Endpoint for ``model`` resolves.
+    ``model`` and ``provider`` default to the newest writer pair that can serve ``TOOLS``;
+    with no writer task, a legacy ``note_parts/run.json`` model is used with the default Endpoint;
+    with neither, the ``note_generation`` purpose default resolves. ``language`` defaults to the
+    note language recorded in ``note_parts/run.json``, else ``中文``.
     ``note.md`` is unchanged: the editor replaces the section with ``done.markdown`` and autosaves.
 
     Returns 409 when the note has no ``note_parts/outline.json`` (generated in single mode), 422 when
@@ -1059,18 +1059,15 @@ def regenerate_note_chapter(
             detail="This heading does not match a generated chapter of this note, so nothing was regenerated.",
         ) from exc
 
-    model = model or saved_writer_model(resolved_folder)
+    model, provider = writer_choice(
+        current_user,
+        short_id,
+        model,
+        provider,
+        needs=Capability.TOOLS,
+        legacy_model=run_writer_model(resolved_folder),
+    )
     language = language or saved_language(resolved_folder)
-    provider = provider.strip()
-    if not provider:
-        provider = next(
-            (
-                saved_source
-                for saved_model, saved_source in saved_writer_selections(short_id, current_user.clerk_user_id)
-                if saved_model == model and agent_provider_id(saved_source) is None
-            ),
-            "",
-        )
     provider = resolve_endpoint_for_dispatch(
         current_user.clerk_user_id, provider, model, needs=Capability.TOOLS
     )
@@ -1461,8 +1458,10 @@ def enrich_note_with_recording(
     Attach the recording first through ``POST /recording`` with this ``task_folder``; this route
     returns 409 while the task has no transcript, when the note was already enriched with the same
     transcript (unless ``force``), or while another enrichment of the task is running. ``model``
-    defaults to the note's chapter model from ``note_parts/run.json``, else ``claude-opus-5-5``;
-    ``language`` defaults to the note's language. Poll ``GET /task/{task_id}`` for progress.
+    and ``provider`` default to the newest writer pair of the note; with no writer record a legacy
+    ``note_parts/run.json`` model resolves on the default Endpoint, then the ``note_generation``
+    purpose default. ``language`` defaults to the note's language. Poll ``GET /task/{task_id}``
+    for progress.
     """
     short_id = task_folder.strip()
     try:

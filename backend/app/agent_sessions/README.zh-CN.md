@@ -11,7 +11,7 @@
 | 文件 | 职责与入口 |
 | --- | --- |
 | `store.py` | PostgreSQL 状态机、租约、按序号回放、保留期。SQLAlchemy 和 Data API 共用事务接口。 |
-| `kinds.py` | 用 `register_kind` 登记 `TurnKind`。业务通过 `prepare`、`failure`、`finish`、`save` 接入。`failure` 可用 `provider_rejection` 映射上游拒绝、余额不足和 Agent Provider 错误。 |
+| `kinds.py` | 用 `register_kind` 登记 `TurnKind`。业务通过 `prepare`、`failure`、`finish`、`save` 接入。自部署版的 `failure` 可用 `provider_rejection` 把上游拒绝、余额不足、Agent Provider 错误、网关错误、调度选择错误和 Endpoint 未找到错误映射为回合错误；上游故障保持 `client_error=false`，`UpstreamError.detail` 只留在网关日志。线上版继续使用通用失败文案。 |
 | `runtime.py` | `dispatch_turn` 派发，`run_turn` 认领并执行，`stop_turn` 停止，`settle_expired` 处理失联。进程生命周期管理实例锁和关闭信号。 |
 | `node_process.py` | 预热一个空闲进程，空闲 10 分钟回收。每次 Node 会话独占一个子进程，工具声明与凭据随一行 stdin JSON 传递，协议见 [Node 会话 CLI](../../../agents/README.zh-CN.md#会话-cli)。 |
 | `external.py` | `ExternalAgent`：按 `TurnPlan.endpoint_id` 在外部 Agent Provider 上执行回合，经网关发出与 `pi` 相同的 `text`、`step`、`meta` 和 `reset` 事件。声明的工具由后端用绑定本回合的令牌经 MCP `tools/call` 执行，令牌的 scope 和写入档位取自 `TurnPlan`，令牌留在后端；`TurnPlan.mode`、`session_id` 和 `resume` 携带 Profile Mode 与保存的会话，停止时取消 daemon 的 run。 |

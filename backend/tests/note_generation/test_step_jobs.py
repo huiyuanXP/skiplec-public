@@ -11,16 +11,17 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.auth.dependencies import CurrentUser
 from app.core.db import engine
-from app.core.db_models import TaskJob
+from app.core.db_models import LLMProviderConfig, TaskJob
 from app.document_parsing import execution
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.kernel import recipe_runner
 from app.kernel.artifacts import get_artifact_store, input_lineage_of, record_json_artifact, workspace_for_task_folder
 from app.kernel.operations import OperationCaller, OperationError, execute_operation
+from app.llm.endpoint_config_service import DispatchSelectionError
 from app.note_generation import step_jobs
 from app.note_generation.chaptered import pipeline, writer
 from app.note_generation.chaptered import recipe as chaptered_recipe
@@ -139,9 +140,9 @@ def test_plan_then_write_two_chapters_and_merge(note, models):
         "task_folder": note.name,
         "step": "outline",
         "input": {
-            "model": "claude-opus-5-5",
+            "model": "gpt-4o-mini",
             "language": "中文",
-            "provider": "",
+            "provider": "builtin",
             "effort": "medium",
             "chapter_id": None,
             "regenerate": False,
@@ -634,3 +635,79 @@ def test_a_lost_enrichment_does_not_block_a_note_step(note, dispatch, monkeypatc
             if row is not None:
                 session.delete(row)
             session.commit()
+
+
+def _writer_task(note, model: str, provider: str) -> None:
+    task = task_manager.create_task(
+        task_type=TaskType.NOTE_GENERATION,
+        model=model,
+        original_filename="slides.pdf",
+        clerk_user_id=OWNER.clerk_user_id,
+        short_id=note.name,
+        result={"note_selection": {"model": model, "provider": provider}},
+    )
+    task_manager.update_task_status(task.id, TaskStatus.COMPLETED)
+
+
+def _remove_endpoints(*endpoint_ids: str) -> None:
+    with Session(engine) as session:
+        rows = session.exec(
+            select(LLMProviderConfig).where(
+                LLMProviderConfig.clerk_user_id == OWNER.clerk_user_id,
+                LLMProviderConfig.provider_id.in_(endpoint_ids),
+            )
+        ).all()
+        for row in rows:
+            session.delete(row)
+        session.commit()
+
+
+def test_note_step_omits_model_and_provider_to_the_writer_pair(note, self_hosted_edition, store_endpoint):
+    store_endpoint(OWNER.clerk_user_id, "endpoint-a", is_active=True, model_ids=["shared-model"])
+    store_endpoint(OWNER.clerk_user_id, "endpoint-b", is_active=False, model_ids=["shared-model"])
+    _writer_task(note, "shared-model", "endpoint-b")
+    try:
+        task = _run(note)
+        workflow_input = task.result["workflow"]["input"]
+        assert (workflow_input["model"], workflow_input["provider"]) == ("shared-model", "endpoint-b")
+    finally:
+        _remove_endpoints("endpoint-a", "endpoint-b")
+
+
+def test_note_step_uses_the_model_default_when_no_writer_record(note):
+    job_id = _start(note)
+    workflow_input = task_manager.get_task(job_id).result["workflow"]["input"]
+    assert (workflow_input["model"], workflow_input["provider"]) == ("gpt-4o-mini", "builtin")
+
+
+def test_note_step_without_a_usable_model_is_refused_before_creating_a_task(
+    note, self_hosted_edition, monkeypatch, dispatch
+):
+    from app.llm import endpoint_config_service
+
+    monkeypatch.setattr(endpoint_config_service, "list_endpoint_configs", lambda *_: [])
+    before = set(task_manager.get_all_tasks(OWNER.clerk_user_id))
+    with pytest.raises(DispatchSelectionError) as refused:
+        _start(note)
+    assert refused.value.code == "model_not_configured"
+    assert set(task_manager.get_all_tasks(OWNER.clerk_user_id)) == before
+    dispatch.assert_not_called()
+
+
+def test_note_step_reports_a_disabled_writer_endpoint(note, self_hosted_edition, store_endpoint, dispatch):
+    store_endpoint(OWNER.clerk_user_id, "endpoint-a", is_active=True, model_ids=["shared-model"])
+    store_endpoint(
+        OWNER.clerk_user_id, "endpoint-b", is_active=False, enabled=False, model_ids=["shared-model"]
+    )
+    _writer_task(note, "shared-model", "endpoint-b")
+    before = set(task_manager.get_all_tasks(OWNER.clerk_user_id))
+    try:
+        with pytest.raises(DispatchSelectionError) as refused:
+            _start(note)
+        assert refused.value.code == "endpoint_disabled"
+        assert "endpoint-b" in str(refused.value) and "disabled" in str(refused.value)
+        assert set(task_manager.get_all_tasks(OWNER.clerk_user_id)) == before
+        dispatch.assert_not_called()
+    finally:
+        _remove_endpoints("endpoint-a", "endpoint-b")
+

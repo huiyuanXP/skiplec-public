@@ -22,7 +22,8 @@ interface PointStudyProps {
 export function usePointStudy({ point, renderSlot, host, defaultOpen = false }: PointStudyProps) {
   const { t } = useTranslation()
   const { detail, explanation, explaining, explain, explainStatus } = point
-  const [choice, setChoice] = useState<boolean | null>(() => (explaining ? true : null))
+  const [choice, setChoice] = useState<boolean | null>(null)
+  if (explaining && choice === null) setChoice(true)
   const open = !!explanation && (choice ?? defaultOpen)
   const status: PointStudyStatus = explaining
     ? 'running'

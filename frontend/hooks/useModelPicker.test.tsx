@@ -245,7 +245,7 @@ describe('useModelPicker', () => {
     expect(result.current.emptyLabel()).toBe('Loading...')
   })
 
-  it('keeps an unavailable source without models on an empty query and drops it when searching', () => {
+  it('keeps an unavailable source while every search word matches its name', () => {
     const offline = "The Skiplec daemon is not running at http://host:17890 (ConnectError). Start it on the host with 'npm run -s skiplec -- daemon start'."
     catalogState.sources = [
       source({
@@ -267,6 +267,9 @@ describe('useModelPicker', () => {
     expect(result.current.groups[0].reason).toBe(offline)
     expect(result.current.groups[0].models).toEqual([])
     act(() => result.current.setQuery('claude'))
+    expect(result.current.groups).toHaveLength(1)
+    expect(result.current.groups[0]).toMatchObject({ label: 'Claude Code', reason: offline, models: [] })
+    act(() => result.current.setQuery('claude other'))
     expect(result.current.groups).toEqual([])
   })
 
@@ -378,7 +381,7 @@ describe('useModelPicker', () => {
     const { result } = renderPicker({ selectedModel: 'm1', selectedProvider: 'gone' })
 
     expect(result.current.defaultInvalidatedNotice).toBe(
-      'Saved default Profile One / m1 is unavailable (Endpoint removed). Choose another model.',
+      'Saved default Profile One / m1 is unavailable (Source removed). Choose another model.',
     )
     expect(result.current.unavailableNotice).toBeNull()
   })
@@ -418,7 +421,7 @@ describe('useModelPicker', () => {
     expect(result.current.unavailable).toBe('Source disabled')
     expect(result.current.unavailableNotice).toBe('Source disabled · Off / gpt-y. Choose another model.')
     expect(result.current.defaultInvalidatedNotice).toBe(
-      'Saved default Profile One / m1 is unavailable (Endpoint removed). Choose another model.',
+      'Saved default Profile One / m1 is unavailable (Source removed). Choose another model.',
     )
   })
 

@@ -122,6 +122,7 @@ function occurrencesApi(note) {
           answers_truncated: false,
           explanation: stored,
           explanation_unavailable: false,
+          explaining: false,
           changes: [],
         },
       }

@@ -4,13 +4,19 @@ import { useTranslation } from 'react-i18next'
 import { explainError, explainFailure } from '@/lib/providerErrors'
 import { DeleteConfirmDialog } from '../../components/DeleteConfirmDialog'
 import { IS_LOCAL_AUTH_MODE } from '../../contexts/AuthContext'
-import { useEndpointConfig } from '../../contexts/EndpointConfigContext'
 import { useModelCatalog } from '../../contexts/ModelCatalogContext'
 import { useOptionalModelDefaults } from '../../contexts/ModelDefaultsContext'
 import { useProfiles } from '../../contexts/ProfilesContext'
-import { agentSource, isEndpointEnabled } from '../../lib/endpointState'
-import { explainBlock, findModel, findSource, modelBlock } from '../../lib/modelCatalog'
-import type { AgentProviderOption, EndpointConfig, Profile, ProfileInput } from '../../services/api'
+import { agentSource } from '../../lib/endpointState'
+import {
+  blockNotice,
+  explainBlock,
+  findModel,
+  findSource,
+  modelBlock,
+  selectableSources,
+} from '../../lib/modelCatalog'
+import type { AgentProviderOption, ModelCatalogBlock, Profile, ProfileInput } from '../../services/api'
 import { ApiError } from '../../services/api/client'
 import { cn } from '@/lib/utils'
 import {
@@ -88,7 +94,6 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
   const { providers, profiles, loading, error, refresh, saveProfile, deleteProfile } = useProfiles()
   const modelDefaults = useOptionalModelDefaults()
   const catalog = useModelCatalog()
-  const { endpoints } = useEndpointConfig()
   const purposes = usePurposeSnapshot()
     .items.filter((purpose) => purpose.defaultable)
     .sort((left, right) => left.order - right.order)
@@ -117,8 +122,6 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
 
   if (!active) return null
 
-  const endpointName = (endpointId: string): string =>
-    endpoints.find((endpoint) => endpoint.endpoint_id === endpointId)?.display_name ?? endpointId
   const providerLabel = (providerId: string): string =>
     providers.find((provider) => provider.provider_id === providerId)?.label ?? providerId
   const selectedProvider = providers.find((provider) => provider.provider_id === form.provider_id)
@@ -130,20 +133,21 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
   const catalogReady = catalog.status === 'ready'
   const sources = catalog.sources
   const formSource = isPi ? form.endpoint_id : form.provider_id ? agentSource(form.provider_id) : ''
-
-  // An Endpoint missing from the catalog or disabled there keeps its saved value and explains why.
-  const endpointIssue = (sourceId: string): string | null => {
-    if (!IS_LOCAL_AUTH_MODE || !catalogReady) return null
-    const source = findSource(sources, sourceId)
-    if (!source) return 'Endpoint removed'
-    if (!source.usable && source.code === 'endpoint_disabled') return 'Endpoint disabled'
-    return null
-  }
-  const formIssue = isPi && form.endpoint_id ? endpointIssue(form.endpoint_id) : null
-  const endpointOptions: EndpointConfig[] = (endpoints ?? []).filter(
-    (endpoint) => isEndpointEnabled(endpoint) || endpoint.endpoint_id === form.endpoint_id,
-  )
+  const sourceLabel = (sourceId: string): string =>
+    findSource(sources, sourceId)?.label ?? sourceId
+  const explainIssues = IS_LOCAL_AUTH_MODE && catalogReady
+  const formBlock =
+    explainIssues && formSource && (form.model || !findSource(sources, formSource)?.usable)
+      ? modelBlock(sources, '', formSource, form.model)
+      : null
+  const savedValueNote = formBlock ? ` · ${explainBlock(formBlock, t)}` : ''
+  const blocksSave = Boolean(formBlock && formBlock.code !== 'endpoint_key_missing')
+  const endpointSources = sources.filter((source) => source.kind === 'endpoint')
+  const endpointChoices = selectableSources(endpointSources)
+  const savedEndpointSelectable =
+    !form.endpoint_id || endpointChoices.some((source) => source.source === form.endpoint_id)
   const visibleModels = formSource ? findSource(sources, formSource)?.models ?? [] : []
+  const formModelSelectable = !form.model || visibleModels.some((model) => model.id === form.model)
   const modeOptions = selectedProvider?.modes ?? []
   const thinkingOptions: AgentProviderOption[] =
     formSource && form.model ? findModel(sources, formSource, form.model)?.thinking_options ?? [] : []
@@ -323,10 +327,13 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
             {profiles.map((profile) => {
               const provider = providers.find((item) => item.provider_id === profile.provider_id)
               const profileIsPi = provider ? provider.extends === 'pi' : profile.provider_id === 'pi'
-              const issue = profileIsPi && profile.endpoint_id ? endpointIssue(profile.endpoint_id) : null
               const profileSource = profileIsPi ? profile.endpoint_id : agentSource(profile.provider_id)
+              const profileBlock: ModelCatalogBlock | null =
+                explainIssues && profileSource && profile.model
+                  ? modelBlock(sources, '', profileSource, profile.model)
+                  : null
               const details = [
-                profileIsPi ? endpointName(profile.endpoint_id || '') : null,
+                profileIsPi ? sourceLabel(profile.endpoint_id || '') : null,
                 profile.mode,
                 profile.thinking,
               ].filter(Boolean)
@@ -337,12 +344,9 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
                     <p className="mt-1 break-words text-sm text-muted-foreground">
                       {[providerLabel(profile.provider_id), profile.model, ...details].filter(Boolean).join(' · ')}
                     </p>
-                    {issue && (
+                    {profileBlock && (
                       <p role="status" className="mt-1 break-words text-sm text-destructive">
-                        {t(issue)}
-                        {(issue === 'Endpoint removed' || issue === 'Endpoint disabled') && (
-                          <> · {t('Edit this profile to choose another endpoint.')}</>
-                        )}
+                        {blockNotice(profileBlock, t)}
                       </p>
                     )}
                   </div>
@@ -492,16 +496,18 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
                     className={inputClass}
                   >
                     <option value="">{t('Select an Endpoint')}</option>
-                    {formIssue === 'Endpoint removed' && (
-                      <option disabled value={form.endpoint_id}>{form.endpoint_id} · {t(formIssue)}</option>
+                    {form.endpoint_id && !savedEndpointSelectable && (
+                      <option disabled value={form.endpoint_id}>
+                        {sourceLabel(form.endpoint_id)}
+                        {savedValueNote}
+                      </option>
                     )}
-                    {endpointOptions.map((endpoint) => (
-                      <option key={endpoint.endpoint_id} value={endpoint.endpoint_id} disabled={!isEndpointEnabled(endpoint)}>
-                        {endpoint.display_name}{!isEndpointEnabled(endpoint) && ` · ${t('Endpoint disabled')}`}
+                    {endpointChoices.map((source) => (
+                      <option key={source.source} value={source.source}>
+                        {source.label}
                       </option>
                     ))}
                   </select>
-                  {formIssue && <p role="alert">{t(formIssue)} · {t('Choose an Endpoint.')}</p>}
                 </div>
               )}
               <div className="grid gap-1.5 text-sm">
@@ -515,12 +521,19 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
                   className={inputClass}
                 >
                   <option value="">{t('Select a model')}</option>
+                  {form.model && !formModelSelectable && (
+                    <option disabled value={form.model}>
+                      {form.model}
+                      {savedValueNote}
+                    </option>
+                  )}
                   {visibleModels.map((model) => (
                     <option key={model.id} value={model.id}>
                       {model.label}
                     </option>
                   ))}
                 </select>
+                {formBlock && <p role="alert">{blockNotice(formBlock, t)}</p>}
               </div>
               {modeOptions.length > 0 && (
                 <div className="grid gap-1.5 text-sm">
@@ -586,7 +599,7 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <button type="submit" disabled={isSaving || Boolean(formIssue)} className={controlButton}>
+              <button type="submit" disabled={isSaving || blocksSave} className={controlButton}>
                 {isSaving ? (
                   <Loader2 className="animate-spin" aria-hidden="true" />
                 ) : (

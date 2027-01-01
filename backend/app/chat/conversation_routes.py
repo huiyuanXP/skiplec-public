@@ -888,17 +888,19 @@ def start_turn(
     if runtime.draining():
         raise HTTPException(503, "Server is shutting down")
     validate_thinking(current_user.clerk_user_id, request.provider, request.model, request.thinking)
-    if agent_provider_id(request.provider) is not None:
-        resolve_endpoint_for_dispatch(
-            current_user.clerk_user_id,
-            request.provider,
-            request.model,
-            needs=Capability.SESSION,
-        )
     try:
         # The account lock serializes cap eviction and joins store.start to the conversation transaction.
-        with named_lock(f"chat:start:{current_user.clerk_user_id}"), store.transaction() as tx:
-            turn, created, summary = _start_turn(tx, str(conversation_id), request, current_user)
+        with named_lock(f"chat:start:{current_user.clerk_user_id}"):
+            # A resend returns the existing turn even after its model left the endpoint.
+            if store.get(request.turn_id, current_user.clerk_user_id) is None:
+                resolve_endpoint_for_dispatch(
+                    current_user.clerk_user_id,
+                    request.provider,
+                    request.model,
+                    needs=Capability.SESSION,
+                )
+            with store.transaction() as tx:
+                turn, created, summary = _start_turn(tx, str(conversation_id), request, current_user)
     except store.SessionBusyError as exc:
         raise HTTPException(409, {"code": "TURN_ACTIVE", "turn": _turn_item(exc.turn).model_dump()}) from None
     except (ConversationIdConflictError, MessageIdConflictError, PermissionError):

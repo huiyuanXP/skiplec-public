@@ -17,7 +17,6 @@ from app.core.config import settings
 from app.core.errors import capture_error
 from app.document_parsing.execution import dispatch_term_extraction
 from app.document_parsing.helpers import (
-    USER_NOTE_GENERATION_MODELS,
     saved_writer_selections,
     validate_user_model_access,
 )
@@ -29,7 +28,7 @@ from app.learning.suggestions import NoteScan
 from app.learning.term_extraction import new_chunks, split_blocks
 from app.llm import profile_store
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_defaults_service import resolve_model_default
+from app.llm.model_defaults_service import require_model_default
 from app.notes.routes import list_user_notes
 from app.persistence.locking import NamedLockTimeout, named_lock
 from app.persistence.task_jobs import RECOVERY_WINDOW_HOURS
@@ -147,10 +146,10 @@ def _scan_model(user: CurrentUser, task_id: str) -> tuple[str, str]:
     if selections:
         model, source = selections[0]
     else:
-        resolved = resolve_model_default(
+        resolved = require_model_default(
             user.clerk_user_id, user.username, "knowledge_suggestion", role=user.effective_role
         )
-        model = resolved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
+        model = resolved.model
         source = resolved.endpoint_id
     provider = resolve_endpoint_for_dispatch(user.clerk_user_id, source, model)
     validate_user_model_access(user.effective_role, model, "note_generation", provider)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import uuid
 from collections.abc import Generator
@@ -113,6 +114,17 @@ class DaemonClient:
             f"Restart the daemon on the host with '{START_COMMAND}' to refresh it.",
         )
 
+    @staticmethod
+    def _dns_failure(exc: BaseException) -> bool:
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, socket.gaierror):
+                return True
+            current = current.__cause__ if current.__cause__ is not None else current.__context__
+        return False
+
     def _connection_error(
         self, exc: httpx.HTTPError, provider: str | None, run_id: str | None = None
     ) -> AgentProviderError:
@@ -127,6 +139,16 @@ class DaemonClient:
             )
             error.run_id = run_id
             return error
+        if self._dns_failure(exc):
+            subject = f"Agent Provider '{provider}' is unavailable: the" if provider else "The"
+            host = httpx.URL(self.base_url).host
+            return AgentProviderError(
+                "provider_unavailable",
+                f"{subject} Skiplec container cannot resolve {host}. "
+                "Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.",
+                provider=provider,
+                retryable=True,
+            )
         detail = f"{exc.__class__.__name__}: {exc}"
         if isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError)):
             subject = f"Agent Provider '{provider}'" if provider else "Skiplec"

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.auth.service import create_access_token
 from app.core.config import settings
+from app.gateway.errors import UpstreamError, UpstreamTimeoutError
 from app.learning.explanations import ExplanationUnavailableError, PointExplanations
 from app.learning.grading import grade_closed
 from app.learning.knowledge_backend import get_knowledge_service
@@ -177,6 +180,100 @@ def test_explanation_errors_preserve_gateway_status_and_leave_no_entry(learner, 
     assert client.post(f"{url}/explanation", json={"replaces": None}).status_code == 402
     assert len(explanation_model.calls) == 1
     assert client.get(url).json()["explanation"] is None
+
+
+@pytest.mark.usefixtures("configured_platform_provider")
+@pytest.mark.parametrize(
+    ("error", "expected", "outcome"),
+    [
+        (UpstreamTimeoutError("The model took too long"), (504, "upstream_timeout"), "interrupted"),
+        # A proxy's 504 is recorded without usage.
+        (UpstreamError("Gateway timeout", upstream_status=504), (502, "upstream_error"), "failed"),
+    ],
+)
+def test_a_waiter_shares_the_explanation_failure_and_a_later_retry_calls_again(
+    learner, explanation_model, monkeypatch, error, expected, outcome
+):
+    client = learner.client()
+    point = create_point(client)
+    url = f"{PREFIX}/points/{point['id']}/explanation"
+    explanation_model.replies.append(error)
+
+    first, second = test_quiz_routes.in_overlap(
+        explanation_model,
+        monkeypatch,
+        lambda: learner.client().post(url, json={"replaces": None}),
+        lambda: learner.client().post(url, json={"replaces": None}),
+    )
+
+    assert (first.status_code, first.json()["error"]["code"]) == expected
+    assert (second.status_code, second.json()["error"]["code"]) == expected
+    assert len(explanation_model.calls) == 1
+    assert test_quiz_routes.usage(learner) == [("knowledge_explanation", "", None, outcome)]
+
+    explanation_model.during = None
+    explanation_model.replies.append("Retried")
+    retried = learner.client().post(url, json={"replaces": None})
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["text"] == "Retried"
+    assert len(explanation_model.calls) == 2
+
+
+@pytest.mark.usefixtures("configured_platform_provider")
+def test_explanation_finishes_into_the_trash(learner, explanation_model):
+    client = learner.client()
+    point = create_point(client)
+    url = f"{PREFIX}/points/{point['id']}"
+    started, release = Event(), Event()
+
+    def during():
+        started.set()
+        assert release.wait(30)
+
+    explanation_model.during = during
+    explanation_model.replies.append("Saved while trashed")
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.post, f"{url}/explanation", json={"replaces": None})
+        assert started.wait(30)
+        assert learner.client().delete(url).status_code == 200
+        release.set()
+        response = pending.result(30)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "Saved while trashed"
+    restored = learner.client().post(f"/api/html_notes/trash/knowledge_point/{point['id']}/restore")
+    assert restored.status_code == 200, restored.text
+    assert learner.client().get(url).json()["explanation"]["text"] == "Saved while trashed"
+
+
+@pytest.mark.usefixtures("configured_platform_provider")
+@pytest.mark.parametrize(("reply", "status"), [("Done", 200), ("   ", 502)])
+def test_point_detail_reports_an_explanation_being_written(learner, explanation_model, reply, status):
+    client = learner.client()
+    point = create_point(client)
+    url = f"{PREFIX}/points/{point['id']}"
+    started, release = Event(), Event()
+
+    def during():
+        started.set()
+        assert release.wait(30)
+
+    explanation_model.during = during
+    explanation_model.replies.append(reply)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.post, f"{url}/explanation", json={"replaces": None})
+        assert started.wait(30)
+        writing = learner.client().get(url).json()
+        assert writing["explaining"] is True
+        release.set()
+        response = pending.result(30)
+
+    assert response.status_code == status
+    done = learner.client().get(url).json()
+    assert done["explaining"] is False
+    if status == 200:
+        assert done["explanation"]["text"] == "Done"
 
 
 def test_unavailable_explanation_keeps_the_point_readable(api, store, users):

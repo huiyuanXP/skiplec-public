@@ -84,9 +84,11 @@ def test_title_checks_liveness_before_each_fallback():
     service.generate_response.assert_called_once()
 
 
-def test_title_uses_explicit_turn_endpoint(chat_accounts):
+def test_title_uses_explicit_turn_endpoint(local_chat_account, store_endpoint):
     from tests.chat.test_chat_api import ask
 
+    owner = local_chat_account
+    store_endpoint(owner.clerk_id, "openrouter", model_ids=["model-b", "model-c"], is_active=True)
     provider = MagicMock()
     service = MagicMock()
     service.generate_response.return_value = {"choices": [{"message": {"content": "Short title"}}]}
@@ -94,7 +96,7 @@ def test_title_uses_explicit_turn_endpoint(chat_accounts):
         patch("app.chat.routes.gpt_handler.get_endpoint_config", return_value=_config()) as resolve,
         patch("app.chat.routes.get_chat_service_for_config", return_value=service),
     ):
-        turn = ask(chat_accounts[0], provider, message="Hello", model="model-b", provider="openrouter")
+        turn = ask(owner, provider, message="Hello", model="model-b", provider="openrouter")
     assert turn.result["meta"]["title"] == "Short title"
     assert all(call.args[1:] == ("openrouter", "model-b") for call in resolve.call_args_list)
     service.generate_response.assert_called_once()

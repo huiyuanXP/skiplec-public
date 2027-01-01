@@ -70,6 +70,22 @@ def test_omitted_model_uses_the_saved_cheatsheet_default(learner, provider, disp
     assert provider.calls == []
 
 
+def test_missing_model_answers_422_without_creating_a_task(
+    learner, dispatched, self_hosted_edition, monkeypatch
+):
+    from app.auth.dependencies import get_current_user
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: learner.current_user)
+    learner.put_note("task-one", NOTE)
+
+    response = generate(learner.client(), "note", "task-one")
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "model_not_configured"
+    assert dispatched == []
+    assert task_manager.get_active_tasks(learner.clerk_user_id) == {}
+
+
 def test_the_task_runs_to_a_readable_sheet_with_one_model_call(learner, teacher, provider, dispatched):
     learner.put_note("task-one", NOTE)
     teacher.point("TLB")

@@ -220,24 +220,23 @@ def test_unconfigured_platform_fails_chat_with_a_clear_error_and_no_billing(
         from uuid import uuid4
 
         from app.agent_sessions import runtime, store
-        from app.chat.turns import ChatTurnKind
-        from app.llm.endpoint_config_service import BuiltinEndpointNotConfiguredError
+        from app.llm.endpoint_config_service import ENDPOINT_NOT_CONFIGURED_DETAIL
 
-        with patch.object(runtime, "dispatch_turn"):
+        turn_id = uuid4().hex
+        with patch.object(runtime, "dispatch_turn") as dispatch:
             response = unified_authenticated_client.post(
                 f"/api/conversations/{uuid4()}/turns",
                 json={
                     "model": "gpt-4o-mini",
-                    "turn_id": uuid4().hex,
+                    "turn_id": turn_id,
                     "create": {},
                     "user_message": {"id": uuid4().hex, "content": "Hello"},
                 },
             )
-        assert response.status_code == 201
-        turn = store.get(response.json()["turn"]["id"])
-        with pytest.raises(BuiltinEndpointNotConfiguredError, match="not configured"):
-            ChatTurnKind().prepare(turn)
-        runtime.stop_turn(turn.id, clerk_user_id)
+        assert response.status_code == 503, response.text
+        assert ENDPOINT_NOT_CONFIGURED_DETAIL in response.text
+        assert store.get(turn_id, clerk_user_id) is None
+        dispatch.assert_not_called()
     assert mock_complete.call_count == 0
     assert mock_service.call_count == 0
     with Session(engine) as session:
@@ -346,6 +345,15 @@ def test_hosted_regular_user_model_check_accepts_the_administrator_list(
     with pytest.raises(HTTPException) as exc_info:
         validate_user_model_access("user", "env-only-model", "note_generation", "")
     assert exc_info.value.status_code == 403
+
+
+@pytest.mark.parametrize("purpose", ["note_generation", "slide_parsing", "lecture_parsing"])
+def test_self_hosted_model_check_accepts_any_endpoint_model(monkeypatch, purpose):
+    from app.document_parsing.helpers import validate_user_model_access
+
+    monkeypatch.setattr(settings, "APP_MODE", "local")
+
+    validate_user_model_access("user", "any-model", purpose, "mine")
 
 
 def test_self_hosted_edition_keeps_user_providers_and_free_calls(unified_authenticated_client, monkeypatch):

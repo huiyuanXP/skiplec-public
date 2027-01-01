@@ -19,7 +19,7 @@
 | `note_validator.py`、`acceptance_thresholds.py` | `note_sources` 为验收和评分提供同一份来源快照。验收器核对引用并按 `acceptance_thresholds.py` 中的阈值判定覆盖率 |
 | `note_quality.py` | `artifact.score` 经网关请求模型为 `note.final` 评分 |
 | `render_operations.py` | `note.render_check` 默认检查当前正文，也可指定合并稿、修复稿或正文版本。返回 Markdown 结构、KaTeX 和来源引用的问题块。检查全程只读，正文尚未登记时 `source.version` 为 0 |
-| `step_jobs.py` | 启动和执行[单步生成](#单步生成)任务，在 `note.generate` 流程内只运行所选步骤。`step_slot` 和 `start_step_job` 也供[材料单步处理](../document_parsing/README.zh-CN.md#材料单步处理)检查冲突和创建任务 |
+| `step_jobs.py` | 启动和执行[单步生成](#单步生成)任务，在 `note.generate` 流程内只运行所选步骤；模型与来源经 `writer_choice` 取缺省（能满足该步骤能力需求的最新写稿配对、旧笔记 `run.json` 模型搭配默认 Endpoint，或 `note_generation` 用途默认）。`step_slot` 和 `start_step_job` 也供[材料单步处理](../document_parsing/README.zh-CN.md#材料单步处理)检查冲突和创建任务 |
 | `prompts.py` | 文本 prompt 构建 |
 | `topic.py` | 本篇笔记的侧重点主题：`normalize`、`save_topic`、`load_topic`，见[主题](#主题) |
 

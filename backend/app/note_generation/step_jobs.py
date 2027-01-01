@@ -15,7 +15,12 @@ from pydantic import Field, field_validator
 
 from app.core.errors import capture_error
 from app.document_parsing.execution import dispatch_note_step, job_write_context
-from app.document_parsing.helpers import check_negative_balance, get_username_by_clerk_id, validate_user_model_access
+from app.document_parsing.helpers import (
+    check_negative_balance,
+    get_username_by_clerk_id,
+    validate_user_model_access,
+    writer_choice,
+)
 from app.document_parsing.run_liveness import settle_lost_run
 from app.document_parsing.task_service import Task, TaskStatus, TaskType, task_manager
 from app.gateway.billing import balance_refusal
@@ -36,7 +41,7 @@ from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
 from app.note_generation.chaptered import pipeline, render_check, writer
 from app.note_generation.chaptered import recipe as chaptered_recipe
 from app.note_generation.chaptered.models import Chapter, ChapterResult, Outline, RenderStats, SourceIndex, Usage
-from app.note_generation.chaptered.regenerate import saved_language, saved_writer_model
+from app.note_generation.chaptered.regenerate import run_writer_model, saved_language
 from app.note_generation.generate_note import get_lecture_name
 from app.note_generation.render_operations import CheckedSource, load_repair_input, register_legacy_body
 from app.note_generation.step_inputs import (
@@ -193,10 +198,17 @@ def _check_active(short_id: str, user_id: str, step: str) -> None:
 def start_note_step(request: PaidStep, call: ops.OperationCall, step: str) -> ops.JobHandle:
     user = call.caller.user
     short_id = request.task_id
-    model = request.model or saved_writer_model(call.target)
     needs = Capability.CHAT if step == "outline" else Capability.TOOLS
+    model, provider = writer_choice(
+        user,
+        short_id,
+        request.model,
+        request.provider,
+        needs=needs,
+        legacy_model=run_writer_model(call.target),
+    )
     provider = resolve_endpoint_for_dispatch(
-        user.clerk_user_id, request.provider, model, needs=needs
+        user.clerk_user_id, provider, model, needs=needs
     )
     validate_user_model_access(user.effective_role, model, "note_generation", provider)
     check_negative_balance(user.clerk_user_id)

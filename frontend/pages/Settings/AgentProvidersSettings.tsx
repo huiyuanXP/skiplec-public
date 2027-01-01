@@ -23,31 +23,10 @@ const BUILTIN_PROVIDER_DESCRIPTION_KEYS: Record<string, string> = {
 }
 const ACP_DESCRIPTION_KEY = 'ACP agent on the host Skiplec daemon'
 
-const UNAVAILABLE_REASON_KEYS: Record<string, string> = {
-  provider_unavailable: 'The Skiplec daemon is not running. Start it on the host (in the Skiplec folder): npm run -s skiplec -- daemon start',
-  timeout: 'The Skiplec daemon timed out. Check that it is running on the host and start it (in the Skiplec folder): npm run -s skiplec -- daemon start',
-  unauthorized:
-    'The Skiplec daemon is not configured or rejected its credential. Start it on the host (in the Skiplec folder): npm run -s skiplec -- daemon start',
-  protocol_version_mismatch:
-    'The Skiplec daemon and backend versions do not match. Update both, then restart the daemon (in the Skiplec folder): npm run -s skiplec -- daemon stop && npm run -s skiplec -- daemon start',
-  provider_catalog_missing:
-    'The Skiplec daemon is older than this app. Update it on the host, then restart it (in the Skiplec folder): npm run -s skiplec -- daemon stop && npm run -s skiplec -- daemon start',
-  invalid_catalog:
-    'The Skiplec daemon returned an invalid Provider catalog. Fix its configuration, then restart it (in the Skiplec folder): npm run -s skiplec -- daemon stop && npm run -s skiplec -- daemon start',
-  not_reported:
-    'The Skiplec daemon did not report this Provider. Check its configuration, then restart it (in the Skiplec folder): npm run -s skiplec -- daemon stop && npm run -s skiplec -- daemon start',
-}
-
 function providerDescription(provider: AgentProvider, t: (key: string) => string): string {
   const builtinKey = BUILTIN_PROVIDER_DESCRIPTION_KEYS[provider.provider_id]
   if (builtinKey) return t(builtinKey)
   return provider.description || t(ACP_DESCRIPTION_KEY)
-}
-
-function providerUnavailableReason(provider: AgentProvider, t: (key: string) => string): string {
-  const key = UNAVAILABLE_REASON_KEYS[provider.unavailable_code]
-  if (key) return t(key)
-  return explainError(provider.unavailable_reason, t)
 }
 
 function hiddenModelIds(provider: AgentProvider): string[] {
@@ -72,7 +51,7 @@ function ProviderRow({
   const [addError, setAddError] = useState<string | null>(null)
   const isPi = provider.provider_id === 'pi' || provider.extends === 'pi'
   const description = providerDescription(provider, t)
-  const unavailableReason = providerUnavailableReason(provider, t)
+  const unavailableReason = explainError(provider.unavailable_reason, t)
 
   function handleAddModel(): void {
     const id = modelId.trim()

@@ -100,13 +100,15 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
-def _check_stream_deadline(deadline: float | None, call_id: str) -> None:
-    """Stop an upstream stream once the gateway's total duration budget expires."""
+def _check_stream_deadline(
+    deadline: float | None,
+    call_id: str,
+    *,
+    message: str = "Upstream stream exceeded the gateway duration limit",
+) -> None:
+    """Stop an upstream call once the gateway's total duration budget expires."""
     if deadline is not None and _monotonic() >= deadline:
-        raise UpstreamTimeoutError(
-            "Upstream stream exceeded the gateway duration limit",
-            call_id=call_id,
-        )
+        raise UpstreamTimeoutError(message, call_id=call_id)
 
 
 def _stream_client_timeout(timeout: float | None, deadline: float | None) -> float:
@@ -477,6 +479,37 @@ def _chat_has_output(payload: dict[str, Any]) -> bool:
     return False
 
 
+def _post_json(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: float | None,
+    deadline: float | None,
+    call_id: str,
+) -> httpx.Response:
+    """POST JSON and return the fully read response, ending at the absolute deadline.
+
+    A deadline uses a streaming client whose reads are capped by the remaining
+    budget, so an upstream that keeps sending bytes cannot extend the call.
+    """
+    try:
+        if deadline is None:
+            with new_client(timeout if timeout is not None else REQUEST_TIMEOUT_SECONDS) as client:
+                return client.post(url, headers=headers, json=payload)
+        _check_stream_deadline(deadline, call_id, message="Upstream request timed out")
+        with new_client(_stream_client_timeout(timeout, deadline)) as client:
+            with client.stream("POST", url, headers=headers, json=payload) as response:
+                _bound_stream_reads(response, deadline, call_id)
+                response.read()
+                return response
+    except httpx.TimeoutException as exc:
+        raise _mark_unreached(_map_timeout(exc, call_id), exc) from exc
+    except httpx.HTTPError as exc:
+        _log_upstream_failure("Upstream request failed", call_id=call_id, detail=str(exc), exc_info=True)
+        raise _mark_unreached(UpstreamError("Upstream request failed", call_id=call_id), exc) from exc
+
+
 def openai_chat_complete(
     endpoint: GatewayEndpoint,
     messages: list[dict[str, Any]],
@@ -487,6 +520,7 @@ def openai_chat_complete(
     temperature: float = 0.7,
     extra: dict[str, Any] | None = None,
     timeout: float | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     url = chat_completions_url(endpoint.base_url)
     payload = chat_payload(
@@ -499,14 +533,14 @@ def openai_chat_complete(
         stream=False,
     )
     headers = {"Content-Type": "application/json", **_auth_headers(endpoint)}
-    try:
-        with new_client(timeout if timeout is not None else REQUEST_TIMEOUT_SECONDS) as client:
-            response = client.post(url, headers=headers, json=payload)
-    except httpx.TimeoutException as exc:
-        raise _mark_unreached(_map_timeout(exc, call_id), exc) from exc
-    except httpx.HTTPError as exc:
-        _log_upstream_failure("Upstream request failed", call_id=call_id, detail=str(exc), exc_info=True)
-        raise _mark_unreached(UpstreamError("Upstream request failed", call_id=call_id), exc) from exc
+    response = _post_json(
+        url,
+        headers=headers,
+        payload=payload,
+        timeout=timeout,
+        deadline=deadline,
+        call_id=call_id,
+    )
     _raise_for_status(response, call_id)
     try:
         data = response.json()
@@ -995,6 +1029,7 @@ def openai_responses_complete(
     temperature: float = 0.7,
     extra: dict[str, Any] | None = None,
     timeout: float | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     payload = responses_payload(
         endpoint,
@@ -1006,14 +1041,14 @@ def openai_responses_complete(
         stream=False,
     )
     headers = {"Content-Type": "application/json", **_auth_headers(endpoint)}
-    try:
-        with new_client(timeout if timeout is not None else REQUEST_TIMEOUT_SECONDS) as client:
-            response = client.post(responses_url(endpoint.base_url), headers=headers, json=payload)
-    except httpx.TimeoutException as exc:
-        raise _mark_unreached(_map_timeout(exc, call_id), exc) from exc
-    except httpx.HTTPError as exc:
-        _log_upstream_failure("Upstream request failed", call_id=call_id, detail=str(exc), exc_info=True)
-        raise _mark_unreached(UpstreamError("Upstream request failed", call_id=call_id), exc) from exc
+    response = _post_json(
+        responses_url(endpoint.base_url),
+        headers=headers,
+        payload=payload,
+        timeout=timeout,
+        deadline=deadline,
+        call_id=call_id,
+    )
     _raise_for_status(response, call_id)
     try:
         data = response.json()

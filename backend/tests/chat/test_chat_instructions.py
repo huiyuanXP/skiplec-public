@@ -25,6 +25,9 @@ from app.persistence.data_api import _UUID_STRING
 from tests.chat.test_chat_api import ask
 from tests.learning.conftest import scratch_data_api_database
 
+pytestmark = pytest.mark.usefixtures("chat_platform")
+
+
 SQL_DIRECTORY = Path(__file__).parents[2] / "app" / "persistence" / "sql"
 DATA_API_MIGRATIONS = [
     SQL_DIRECTORY / "0007_chat_conversations.sql",

@@ -20,7 +20,6 @@ from sqlmodel import Session, SQLModel
 from app.auth.local_mode import ensure_local_user
 from app.core.config import settings
 from app.core.db import engine
-from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
 from app.gateway import agent_provider, protocols
 from app.gateway.errors import AgentProviderError
@@ -34,6 +33,7 @@ from tests.conftest import store_endpoint
 
 SOURCE = "agent:claude"
 MODEL = "claude-opus-5-6"
+BACKUP_MODEL = "gpt-6-luna"
 OFFLINE = (
     "The Skiplec daemon is not running at http://host.docker.internal:17890 "
     "(ConnectError). Start it on the host with 'npm run -s skiplec -- daemon start'."
@@ -185,7 +185,7 @@ def agent_env(learner, monkeypatch) -> Iterator[AgentEnv]:
         "backup",
         is_active=True,
         enabled=True,
-        model_ids=[USER_NOTE_GENERATION_MODELS[0]["id"]],
+        model_ids=[BACKUP_MODEL],
     )
     profile_store.insert_profile(
         learner.clerk_user_id,
@@ -235,7 +235,7 @@ def _note_task(
 
 
 def _make_backup_the_note_default(learner) -> str:
-    model = USER_NOTE_GENERATION_MODELS[0]["id"]
+    model = BACKUP_MODEL
     profile_store.insert_profile(
         learner.clerk_user_id,
         Profile(

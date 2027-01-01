@@ -114,6 +114,7 @@ npm run -s skiplec -- daemon stop
 - 启动命令提示 `restore-check` 没有成功：用 `docker compose -f deploy/docker-compose.local.yml logs restore-check` 查看原因。提示备份或恢复正在运行时，等它结束后重跑启动命令；提示恢复中断时，用同一份归档重跑恢复命令。详见[备份与恢复](../deploy/README.zh-CN.md#备份与恢复)。
 - 修改 `deploy/.env` 后重新执行启动命令，`restart` 不会重新读取 `.env`。
 - Ollama 连不上：在容器内用 `http://host.docker.internal:11434/v1` 访问宿主机；Linux 上让 Ollama 监听 `0.0.0.0` 并限制外部访问。
+- 设置页或任务提示容器解析不到 `host.docker.internal` 时，在 `deploy/.env` 设 `SKIPLEC_HOST_GATEWAY`，再重新执行启动命令。Linux 默认网桥的地址通常是 `172.17.0.1`，用 `docker network inspect bridge` 核对。`docker exec skiplec-local-backend grep host.docker.internal /etc/hosts` 显示 `invalid IP` 时，原因是 Docker 29 重载配置后丢失了网关地址；用 `sudo systemctl restart docker` 重启 Docker，再给启动命令加 `--force-recreate` 也能恢复。
 - 页面提示缺少模型或模型不可用：在「设置 → 模型」配置 Endpoint 与模型，页面上的「打开模型设置」链接直接跳到那里。
 - 502、schema 缺失、上传失败、任务停住与源码修改后的更新方式见 [deploy](../deploy/README.zh-CN.md#验证)。
 - 本地服务状态用 `docker compose -f deploy/docker-compose.local.yml ps` 查询；后端测试的隔离栈与 local 恢复开关见 [scripts](../scripts/README.zh-CN.md#后端隔离与本地恢复)。

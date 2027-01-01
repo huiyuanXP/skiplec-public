@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete as sql_delete
 from sqlmodel import Session
 
+from app.auth.local_mode import ensure_local_user
 from app.auth.service import create_access_token
 from app.chat import attachments as attachment_store
 from app.chat import routes as chat_routes
@@ -24,6 +25,8 @@ from app.core.db_models import (
     ChatMessage,
     ChatUserInstruction,
     Course,
+    LLMProviderConfig,
+    PlatformProviderConfig,
     TaskJob,
     TokenTransaction,
 )
@@ -188,6 +191,7 @@ def chat_accounts() -> Iterator[tuple[ChatAccount, ChatAccount]]:
     owners = [account.clerk_id for account in accounts]
     with Session(engine) as session:
         session.execute(sql_delete(TokenTransaction).where(TokenTransaction.clerk_user_id.in_(owners)))  # type: ignore[attr-defined]
+        session.execute(sql_delete(LLMProviderConfig).where(LLMProviderConfig.clerk_user_id.in_(owners)))  # type: ignore[attr-defined]
         session.execute(sql_delete(ChatUserInstruction).where(ChatUserInstruction.clerk_user_id.in_(owners)))  # type: ignore[attr-defined]
         session.execute(sql_delete(ChatMessage).where(ChatMessage.clerk_user_id.in_(owners)))  # type: ignore[attr-defined]
         session.execute(sql_delete(ChatConversation).where(ChatConversation.clerk_user_id.in_(owners)))  # type: ignore[attr-defined]
@@ -196,6 +200,43 @@ def chat_accounts() -> Iterator[tuple[ChatAccount, ChatAccount]]:
         session.commit()
     for name in names:
         delete_user(name)
+
+
+CHAT_TEST_MODELS = [
+    "gpt-4o-mini",
+    "gpt-3.5-turbo",
+    "gpt-5",
+    "gpt-6-luna",
+    "claude-opus-5-5",
+    "glm-5.3-flash",
+    "model-b",
+    "model-c",
+    "test-model",
+]
+
+
+@pytest.fixture
+def local_chat_account(chat_accounts, self_hosted_edition, monkeypatch):
+    """Run a chat account as the single self-hosted local user so its endpoints apply."""
+    owner, _ = chat_accounts
+    monkeypatch.setattr(settings, "LOCAL_USER_CLERK_ID", owner.clerk_id)
+    monkeypatch.setattr(settings, "LOCAL_USER_USERNAME", owner.username)
+    monkeypatch.setattr(settings, "LOCAL_USER_DISPLAY_NAME", owner.username)
+    monkeypatch.setattr(settings, "LOCAL_USER_ROLE", "user")
+    monkeypatch.setattr(settings, "LOCAL_USER_TOKEN_BALANCE", 1_000_000.0)
+    ensure_local_user()
+    return owner
+
+
+@pytest.fixture
+def chat_platform(configured_platform_provider):
+    """A hosted platform endpoint that lists every model used by the chat scenarios."""
+    with Session(engine) as session:
+        row = session.get(PlatformProviderConfig, 1)
+        assert row is not None
+        row.model_ids = sorted(set(row.model_ids or []) | set(CHAT_TEST_MODELS))
+        session.commit()
+    return configured_platform_provider
 
 
 @pytest.fixture

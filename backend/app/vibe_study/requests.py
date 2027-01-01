@@ -93,9 +93,6 @@ def _validate(user: CurrentUser, service: KnowledgeService, task_id: str, body: 
             raise HTTPException(409, "The content being retold changed or was removed")
         if isinstance(action.target, PointBranchTarget) and subject.point_id:
             action.target.point_id = subject.point_id
-    if agent_provider_id(body.provider) is not None:
-        resolve_endpoint_for_dispatch(uid, body.provider, body.model, needs=Capability.SESSION)
-    validate_thinking(uid, body.provider, body.model, body.thinking)
 
 
 def _start(user: CurrentUser, service: KnowledgeService, task_id: str, body: StudyTurnRequest) -> tuple[Turn, bool]:
@@ -120,6 +117,9 @@ def _start(user: CurrentUser, service: KnowledgeService, task_id: str, body: Stu
                     # The saved answer may have filled the last slot on the card or tree.
                     _validate_tree(user, task_id, body.input, body.model)
 
+        # Saving a paid answer needs no model, so only a turn that will call one checks the choice.
+        resolve_endpoint_for_dispatch(uid, body.provider, body.model, needs=Capability.SESSION)
+        validate_thinking(uid, body.provider, body.model, body.thinking)
         try:
             return store.start(
                 turn_id=body.turn_id,

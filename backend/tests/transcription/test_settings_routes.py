@@ -700,7 +700,10 @@ def _regenerate_plan(catalog, regenerate_ids):
         action = "regenerate" if step["id"] in regenerate_ids else "keep"
         if action == "keep" and not step.get("can_keep", True):
             action = "regenerate"
-        steps.append({"id": step["id"], "action": action})
+        choice = {"id": step["id"], "action": action}
+        if action == "regenerate" and step["model_purpose"] == "lecture_parsing":
+            choice |= {"provider": "parser", "model": "parser-model"}
+        steps.append(choice)
     return json.dumps({"steps": steps})
 
 
@@ -708,6 +711,7 @@ def _regenerate_plan(catalog, regenerate_ids):
 def regenerate_client(local, tmp_path, monkeypatch):
     client, username, clerk_user_id = local
     folder = _regenerate_folder(tmp_path)
+    add_endpoint(clerk_user_id, "parser", default_model="parser-model", model_ids=["parser-model"])
     monkeypatch.setattr("app.shared.path_helper.use_object_storage", lambda: False)
     monkeypatch.setattr(note_routes, "resolve_task_folder_or_raise", lambda *_: str(folder))
     return client, folder, username, clerk_user_id

@@ -13,7 +13,13 @@ from dataclasses import dataclass
 from app.core.config import settings as app_settings
 from app.llm import profile_store
 from app.llm.agent_provider_registry import PI_ID
-from app.llm.endpoint_config_service import canonical_endpoint_id, resolve_endpoint_for_dispatch
+from app.llm.endpoint_config_service import (
+    ENDPOINT_NOT_CONFIGURED_DETAIL,
+    BuiltinEndpointNotConfiguredError,
+    DispatchSelectionError,
+    canonical_endpoint_id,
+    resolve_endpoint_for_dispatch,
+)
 from app.llm.model_catalog import (
     SOURCE_KIND_ENDPOINT,
     Block,
@@ -246,6 +252,23 @@ def resolve_model_default(
             thinking=profile.thinking if profile is not None else "",
         )
     return resolved
+
+
+def require_model_default(
+    clerk_user_id: str, username: str, purpose: str, *, role: str = "user"
+) -> ResolvedModelDefault:
+    """Resolve a purpose default, or explain why no model is available."""
+    resolved = resolve_model_default(clerk_user_id, username, purpose, role=role)
+    if resolved.model:
+        return resolved
+    if app_settings.is_hosted_mode:
+        raise BuiltinEndpointNotConfiguredError(ENDPOINT_NOT_CONFIGURED_DETAIL)
+    raise DispatchSelectionError(
+        "model_not_configured",
+        resolved.endpoint_id,
+        None,
+        message="No model is set up yet. Add an API key and choose models in Settings → Models.",
+    )
 
 
 def resolve_model_defaults(

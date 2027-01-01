@@ -1450,6 +1450,7 @@ class PointDetailResponse(TypedDict):
     answers_truncated: bool
     explanation: ExplanationResponse | None
     explanation_unavailable: bool
+    explaining: bool
     changes: list[PointChangeSummary]
 
 

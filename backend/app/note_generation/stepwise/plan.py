@@ -18,8 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
 from app.document_parsing.helpers import (
-    USER_LECTURE_PARSING_MODELS,
-    USER_SLIDE_PARSING_MODELS,
     VIDEO_EXTENSIONS,
     saved_writer_selections,
 )
@@ -31,7 +29,6 @@ from app.note_generation.chaptered.regenerate import (
     OutlineMissing,
     load_outline,
     saved_language,
-    saved_writer_model,
 )
 from app.note_generation.stepwise import draft
 from app.notes import note_helpers, source_materials_state
@@ -118,7 +115,7 @@ class RegenerateCatalog(BaseModel):
 
     task_folder: str
     mode: GenerationMode
-    note_model: str
+    note_model: str | None
     language: str
     suggest_points: bool = True
     writer: NoteWriter | None = None
@@ -171,20 +168,16 @@ class RegenerationContext:
     recording: RecordingInputs
 
 
-def _default_parse_model(models: list[dict[str, Any]]) -> str | None:
-    if models:
-        model_id = models[0].get("id")
-        if isinstance(model_id, str) and model_id:
-            return model_id
-    if settings.is_hosted_mode:
-        try:
-            from app.llm.endpoint_config_service import platform_model_ids
+def _default_parse_model() -> str | None:
+    if not settings.is_hosted_mode:
+        return None
+    try:
+        from app.llm.endpoint_config_service import platform_model_ids
 
-            ids = platform_model_ids()
-            return ids[0] if ids else None
-        except Exception:
-            return None
-    return None
+        ids = platform_model_ids()
+        return ids[0] if ids else None
+    except Exception:
+        return None
 
 
 def _result_dict(task: Task | None) -> dict[str, Any]:
@@ -400,14 +393,14 @@ def load_regeneration_context(
         for path in paths
     )
     has_slides_artifact = has_slides_pages
-    slides_model = (slides_task.model if slides_task and slides_task.model else None) or _default_parse_model(
-        USER_SLIDE_PARSING_MODELS
-    )
+    slides_model = (slides_task.model if slides_task and slides_task.model else None) or _default_parse_model()
     slides_spec = (
         SlidesSpec.from_task_result(slides_task.result) if slides_task is not None else SlidesSpec()
     )
     slides_included = bool(slide_keys) or has_slides_artifact or has_slide_images
-    slides_can_regenerate = (bool(slide_keys) or has_slide_images) and bool(slides_model)
+    slides_can_regenerate = (bool(slide_keys) or has_slide_images) and (
+        bool(slides_model) or settings.is_local_mode
+    )
     slide_originals = slide_originals or manifest_filenames
     slides_inputs = SlideInputs(
         files=slide_files,
@@ -433,7 +426,7 @@ def load_regeneration_context(
         else RecordingSpec()
     )
     recording_model = (recording_task.model if recording_task and recording_task.model else None) or (
-        _default_parse_model(USER_LECTURE_PARSING_MODELS)
+        _default_parse_model()
     )
 
     transcript_included = transcript_artifact or (
@@ -446,7 +439,9 @@ def load_regeneration_context(
         or (media_is_video and recording_spec.screenshot_enabled)
     )
     screenshots_can_regenerate = (
-        media_is_video and recording_spec.screenshot_enabled and bool(recording_model)
+        media_is_video
+        and recording_spec.screenshot_enabled
+        and (bool(recording_model) or settings.is_local_mode)
     )
     recording_inputs = RecordingInputs(
         media_file=media_file,
@@ -536,10 +531,8 @@ def load_regeneration_context(
         or frames_artifact
     )
 
-    latest_note_task = next((task for task in tasks if task.type == TaskType.NOTE_GENERATION), None)
-    note_model = saved_writer_model(task_folder)
-    if mode == "single" and latest_note_task and latest_note_task.model:
-        note_model = latest_note_task.model
+    writer_selection = next(iter(saved_writer_selections(short_id, clerk_user_id)), None)
+    note_model = writer_selection[0] if writer_selection is not None else None
     language = saved_language(task_folder)
     if "note_parts/run.json" not in paths:
         language = _task_language(tasks) or language
@@ -612,7 +605,6 @@ def load_regeneration_context(
         )
 
     steps = [*source_steps, *note_steps]
-    writer_selection = next(iter(saved_writer_selections(short_id, clerk_user_id)), None)
     writer = (
         NoteWriter(model=writer_selection[0], provider=writer_selection[1])
         if writer_selection is not None

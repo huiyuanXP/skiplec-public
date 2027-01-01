@@ -59,7 +59,8 @@ export function blockNotice(block: ModelCatalogBlock, t: ProviderErrorTranslate)
 
 /**
  * Sources whose models match every whitespace-separated word of `query`.
- * Each word matches a model id, a model label or the source label; sources with no matching model drop out.
+ * Each word matches a model id, a model label or the source label; an unusable source stays when every
+ * word matches its label so its reason remains visible. Usable sources without a matching model drop out.
  */
 export function searchSources(sources: ModelCatalogSources, query: string): ModelCatalogSource[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
@@ -73,6 +74,9 @@ export function searchSources(sources: ModelCatalogSources, query: string): Mode
       return terms.every((term) => sourceLabel.includes(term) || id.includes(term) || label.includes(term))
     })
     if (models.length > 0) results.push({ ...entry, models })
+    else if (!entry.usable && terms.every((term) => sourceLabel.includes(term))) {
+      results.push({ ...entry, models: [] })
+    }
   }
   return results
 }

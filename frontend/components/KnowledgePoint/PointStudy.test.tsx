@@ -32,7 +32,7 @@ const detail: KnowledgePointDetail = {
   id: 'p1', term: '梯度 Gradient', definition: 'Rate of change', kind: 'concept', version: '1',
   mastery: 30, mastery_level: 'low', mastery_source: 'computed', needs_attention: true, review_step: 0,
   next_review_at: null, source_task_id: 'n1', created_at: '', updated_at: '', answers: [], answers_truncated: false,
-  explanation: null, explanation_unavailable: false, changes: [],
+  explanation: null, explanation_unavailable: false, explaining: false, changes: [],
 }
 const saved: PointExplanation = {
   id: 'e1', text: '**Gradient explained**', summary: 'Gradient explained', created_at: '', stale: false, has_previous: false,
@@ -128,6 +128,71 @@ it('shows a failed generation as Retry on the next mount and retries only on cli
   expect(await screen.findByText('Gradient explained')).toBeVisible()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(api.explainKnowledgePoint).toHaveBeenCalledTimes(2)
+})
+
+it('joins an explanation being written elsewhere and opens it when it lands', async () => {
+  const generation = deferred<PointExplanation>()
+  api.getKnowledgePoint.mockResolvedValue({ ...detail, explaining: true })
+  api.explainKnowledgePoint.mockReturnValue(generation.promise)
+  mountStudy()
+  expect(await screen.findByText('Writing a detailed explanation…')).toBeVisible()
+  expect(api.explainKnowledgePoint).toHaveBeenCalledTimes(1)
+  expect(api.explainKnowledgePoint).toHaveBeenCalledWith('p1', { replaces: null, task_id: 'n1', language: 'en' })
+  await act(async () => generation.resolve(saved))
+  expect(screen.queryByText('Writing a detailed explanation…')).toBeNull()
+  expect(screen.getByText('Gradient explained').tagName).toBe('STRONG')
+  expect(screen.getByRole('button', { name: 'Hide explanation' })).toHaveAttribute('aria-expanded', 'true')
+})
+
+it('joins the running generation of an existing explanation', async () => {
+  const generation = deferred<PointExplanation>()
+  api.getKnowledgePoint.mockResolvedValue({ ...detail, explanation: saved, explaining: true })
+  api.explainKnowledgePoint.mockReturnValue(generation.promise)
+  mountStudy()
+  expect(await screen.findByText('Writing a detailed explanation…')).toBeVisible()
+  expect(api.explainKnowledgePoint).toHaveBeenCalledWith('p1', { replaces: 'e1', task_id: 'n1', language: 'en' })
+  expect(screen.getByText('Gradient explained')).toBeVisible()
+  await act(async () => generation.resolve({ ...saved, id: 'e2', text: 'New version' }))
+  expect(screen.getByText('New version')).toBeVisible()
+})
+
+it('joins with the explanation id from the server response when a local write finished during the read', async () => {
+  const generation = deferred<PointExplanation>()
+  const refresh = deferred<KnowledgePointDetail>()
+  api.getKnowledgePoint.mockResolvedValueOnce({ ...detail, explanation: saved })
+  const { result } = renderHook(() => usePointDetail('p1', options))
+  await waitFor(() => expect(result.current.detail?.explanation).toEqual(saved))
+  api.explainKnowledgePoint.mockReturnValueOnce(generation.promise).mockResolvedValueOnce({ ...saved, id: 'e3' })
+  api.getKnowledgePoint.mockReturnValueOnce(refresh.promise)
+  act(() => result.current.explain('e1'))
+  act(() => { void result.current.reload() })
+  await act(async () => generation.resolve({ ...saved, id: 'e2', text: 'New version' }))
+  await act(async () => refresh.resolve({ ...detail, explanation: saved, explaining: true }))
+  expect(api.explainKnowledgePoint).toHaveBeenCalledTimes(2)
+  expect(api.explainKnowledgePoint).toHaveBeenLastCalledWith('p1', {
+    replaces: 'e1', task_id: 'n1', language: 'en',
+  })
+})
+
+it('does not request an explanation when the detail is not being explained', async () => {
+  mountStudy()
+  await screen.findByRole('button', { name: 'Explain in detail' })
+  expect(api.explainKnowledgePoint).not.toHaveBeenCalled()
+})
+
+it('shows an upstream timeout in the UI language and retries on click', async () => {
+  setTestLanguage('zh')
+  api.explainKnowledgePoint
+    .mockRejectedValueOnce(new ApiError('Upstream request timed out', 504, 'Gateway Timeout'))
+    .mockResolvedValueOnce(saved)
+  mountStudy()
+  const button = await screen.findByRole('button', { name: '详细解释' })
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent('上游请求超时')
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('Gradient explained')).toBeVisible()
+  expect(api.explainKnowledgePoint).toHaveBeenLastCalledWith('p1', { replaces: null, task_id: 'n1', language: 'zh' })
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('toggles an existing explanation locally, regenerates and swaps back', async () => {

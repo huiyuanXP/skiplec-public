@@ -6,17 +6,24 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from sqlmodel import Session
 
 from app.agent_sessions import runtime, store
 from app.agent_sessions.kinds import TurnOutcome
+from app.chat import routes as chat_routes
 from app.chat.citations import apply_citation_markers
 from app.chat.service import NewMessage, conversation_service
 from app.chat.turns import ChatTurnKind
+from app.core.db import engine
+from app.core.db_models import LLMProviderConfig
 from app.gateway import agent_provider, agent_server
 from app.gateway.billing import CallAttribution
 from app.gateway.errors import UpstreamError
 from app.llm import agent_provider_registry
 from app.llm.daemon_client import AgentProviderError as DaemonProviderError
+from app.llm.endpoint_config_service import get_endpoint_config
+
+pytestmark = pytest.mark.usefixtures("chat_platform")
 
 
 def ask(
@@ -643,8 +650,9 @@ def test_unauthenticated_turn_submission_is_rejected(client, monkeypatch, queued
     queued.assert_not_called()
 
 
-def test_start_turn_saves_the_model_source_and_thinking(chat_accounts, queued):
-    owner, _ = chat_accounts
+def test_start_turn_saves_the_model_source_and_thinking(local_chat_account, queued, store_endpoint):
+    owner = local_chat_account
+    store_endpoint(owner.clerk_id, "openrouter", model_ids=["gpt-5"], is_active=True)
     url = f"/api/conversations/{uuid4()}"
     body = _body(model="gpt-5", provider="openrouter", thinking="high")
 
@@ -663,8 +671,11 @@ def test_start_turn_saves_the_model_source_and_thinking(chat_accounts, queued):
     assert (fetched["provider"], fetched["thinking"]) == ("openrouter", "high")
 
 
-def test_a_finished_reply_keeps_the_model_chosen_while_it_ran(chat_accounts, chat_provider, queued):
-    owner, _ = chat_accounts
+def test_a_finished_reply_keeps_the_model_chosen_while_it_ran(
+    local_chat_account, chat_provider, queued, store_endpoint
+):
+    owner = local_chat_account
+    store_endpoint(owner.clerk_id, "openrouter", model_ids=["gpt-5"], is_active=True)
     url = f"/api/conversations/{uuid4()}"
     assert owner.client.post(url + "/turns", json=_body(model="gpt-5", provider="openrouter")).status_code == 201
     turn = queued.call_args.args[0]
@@ -927,3 +938,116 @@ def test_chat_turn_reports_an_upstream_key_rejection(chat_accounts, chat_provide
     assert turn.status == "failed"
     assert turn.result["error"] == message
     assert turn.result["client_error"] is True
+
+
+def test_start_turn_rejects_a_model_the_endpoint_does_not_list(local_chat_account, queued, store_endpoint):
+    owner = local_chat_account
+    store_endpoint(owner.clerk_id, "endpoint-b", model_ids=["only-a"], is_active=True)
+    body = _body(model="deepseek-v4.1-flash", provider="endpoint-b")
+
+    rejected = owner.client.post(f"/api/conversations/{uuid4()}/turns", json=body)
+
+    assert rejected.status_code == 422, rejected.text
+    detail = rejected.json()["detail"]
+    assert (detail["code"], detail["endpoint_id"], detail["model"]) == (
+        "model_unavailable",
+        "endpoint-b",
+        "deepseek-v4.1-flash",
+    )
+    assert store.get(body["turn_id"], owner.clerk_id) is None
+    queued.assert_not_called()
+
+
+def test_resending_a_turn_succeeds_after_its_model_is_removed(local_chat_account, queued, store_endpoint):
+    owner = local_chat_account
+    row = store_endpoint(owner.clerk_id, "endpoint-b", model_ids=["only-a"], is_active=True)
+    url = f"/api/conversations/{uuid4()}"
+    body = _body(model="only-a", provider="endpoint-b")
+    first = owner.client.post(url + "/turns", json=body)
+    assert first.status_code == 201, first.text
+
+    with Session(engine) as session:
+        row = session.get(LLMProviderConfig, row.id)
+        row.model_ids = []
+        session.commit()
+
+    replay = owner.client.post(url + "/turns", json=body)
+
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["turn"]["id"] == body["turn_id"]
+    assert replay.json()["turn"] == first.json()["turn"]
+
+
+def test_upstream_503_reports_its_status_without_the_upstream_body(
+    local_chat_account, chat_provider, store_endpoint, monkeypatch
+):
+    owner = local_chat_account
+    store_endpoint(owner.clerk_id, "endpoint-a", model_ids=["gpt-4o-mini"], is_active=True)
+    prepared = MagicMock(model="gpt-4o-mini")
+    prepared.stream.side_effect = UpstreamError(
+        "Upstream returned HTTP 503",
+        upstream_status=503,
+        detail="secret upstream body",
+    )
+    monkeypatch.setattr(agent_server, "prepare_chat", MagicMock(return_value=prepared))
+
+    turn = ask(
+        owner,
+        chat_provider,
+        message="Hello",
+        model="gpt-4o-mini",
+        provider="endpoint-a",
+        node=_GatewayNode(),
+    )
+
+    assert turn.status == "failed"
+    assert turn.result["error"] == "Upstream returned HTTP 503"
+    assert "secret upstream body" not in str(turn.result)
+    assert turn.result["client_error"] is False
+
+
+def test_endpoint_without_an_api_key_says_where_to_add_it(
+    local_chat_account, store_endpoint, monkeypatch
+):
+    owner = local_chat_account
+    store_endpoint(
+        owner.clerk_id,
+        "endpoint-a",
+        display_name="Lab",
+        api_key="",
+        model_ids=["gpt-4o-mini"],
+        is_active=True,
+    )
+    config = get_endpoint_config(owner.clerk_id, "endpoint-a", "gpt-4o-mini")
+    monkeypatch.setattr(chat_routes.gpt_handler, "get_endpoint_config", lambda *args, **kwargs: config)
+
+    turn = ask(
+        owner,
+        MagicMock(),
+        message="Hello",
+        model="gpt-4o-mini",
+        provider="endpoint-a",
+        node=_GatewayNode(),
+    )
+
+    assert turn.status == "failed"
+    assert turn.result["error"] == "Lab is not configured. Add its API key in Settings → Models."
+    assert turn.result["client_error"] is True
+
+
+def test_hosted_upstream_503_stays_generic(chat_accounts, chat_provider, monkeypatch):
+    owner, _ = chat_accounts
+    prepared = MagicMock(model="gpt-4o-mini")
+    prepared.stream.side_effect = UpstreamError(
+        "Upstream returned HTTP 503",
+        upstream_status=503,
+        detail="secret upstream body",
+    )
+    monkeypatch.setattr(agent_server, "prepare_chat", MagicMock(return_value=prepared))
+
+    turn = ask(owner, chat_provider, message="Hello", node=_GatewayNode())
+
+    assert turn.status == "failed"
+    assert turn.result["error"] == runtime.GENERIC
+    assert "503" not in turn.result["error"]
+    assert "secret upstream body" not in str(turn.result)

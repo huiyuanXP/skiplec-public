@@ -138,6 +138,31 @@ describe('searchSources', () => {
     expect(searchSources(catalog, '   ')).toEqual(catalog)
     expect(searchSources(catalog, 'nothing-here')).toEqual([])
   })
+
+  it('keeps an unusable source when every word matches its name', () => {
+    const offline = source({
+      source: 'agent:offline',
+      provider_id: 'claude',
+      endpoint_id: '',
+      label: 'Claude Code',
+      kind: 'agent',
+      driver: '',
+      usable: false,
+      code: 'provider_unavailable',
+      reason: 'The daemon is not running.',
+      models: [],
+    })
+    expect(searchSources([offline], 'claude')).toEqual([offline])
+    expect(searchSources([offline], 'claude code')).toEqual([offline])
+    expect(searchSources([offline], 'claude codex')).toEqual([])
+    expect(searchSources([keylessEndpoint], 'keyless')).toEqual([keylessEndpoint])
+  })
+
+  it('drops a usable source whose models do not match', () => {
+    const empty = source({ source: 'empty', label: 'Empty Source' })
+    expect(searchSources([empty], 'empty')).toEqual([])
+    expect(searchSources([openrouter], 'keyless')).toEqual([])
+  })
 })
 
 describe('selectableSources', () => {

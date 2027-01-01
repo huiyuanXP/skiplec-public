@@ -28,28 +28,28 @@ function createPoint(pointId: string) {
     state = { ...state, ...patch }
     for (const listener of [...listeners]) listener()
   }
-  async function reload(): Promise<boolean> {
+  async function reload(): Promise<KnowledgePointDetail | null> {
     const ticket = ++request
     const previous = state.detail?.explanation
     update({ loadError: null })
     try {
       const detail = await apiService.getKnowledgePoint(pointId)
-      if (ticket !== request) return false
+      if (ticket !== request) return null
       // Reset refreshes answer eligibility even if an explanation finished during the read.
       const latest = state.detail?.explanation
       update({
         detail: latest && latest !== previous ? { ...detail, explanation: latest, explanation_unavailable: false } : detail,
       })
-      return true
+      return detail
     } catch (failure) {
-      if (ticket !== request) return false
+      if (ticket !== request) return null
       const loadError = toMessage(failure)
       if (failure instanceof ApiError && failure.statusCode === 404) {
         update({ detail: null, loadError })
       } else {
         update({ loadError })
       }
-      return false
+      return null
     }
   }
   return {
@@ -96,6 +96,9 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
   const alive = useRef(true)
   const activePoint = useRef(point)
   activePoint.current = point
+  const language: 'en' | 'zh' = (i18n?.resolvedLanguage || i18n?.language || 'en').startsWith('zh') ? 'zh' : 'en'
+  const latest = useRef({ taskId, language, saveExplanation })
+  latest.current = { taskId, language, saveExplanation }
 
   useEffect(() => {
     alive.current = true
@@ -107,10 +110,22 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
   const reload = useCallback(() => {
     const target = point
     return target.reload().then((loaded) => {
-      if (loaded && alive.current && activePoint.current === target) setFresh(true)
-      return loaded
+      if (!loaded) return false
+      if (alive.current && activePoint.current === target) {
+        setFresh(true)
+        if (loaded.explaining && !loaded.explanation_unavailable) {
+          const { taskId: currentTaskId, language: currentLanguage, saveExplanation: onSaved } = latest.current
+          // `replaces` comes from this response so a local write that finished during the read is not charged again.
+          startExplanation(
+            pointId,
+            { replaces: loaded.explanation?.id ?? null, taskId: currentTaskId, language: currentLanguage },
+            onSaved,
+          )
+        }
+      }
+      return true
     })
-  }, [point])
+  }, [point, pointId])
 
   useEffect(() => { void reload() }, [reload])
 
@@ -127,7 +142,6 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
       return
     }
     point.update({ error: null })
-    const language = (i18n?.resolvedLanguage || i18n?.language || 'en').startsWith('zh') ? 'zh' : 'en'
     startExplanation(pointId, { replaces, taskId, language }, saveExplanation)
   }
 

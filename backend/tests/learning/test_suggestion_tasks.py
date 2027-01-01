@@ -239,13 +239,13 @@ def test_enable_starts_one_scan_and_missing_or_html_notes_are_untouched(learner,
 def test_two_requests_at_once_create_one_task(learner, dispatched, monkeypatch):
     learner.put_note("memory", NOTE)
     both_checked = Barrier(2)
-    resolve = suggestion_tasks.resolve_model_default
+    resolve = suggestion_tasks.require_model_default
 
     def wait_for_the_other(*args, **kwargs):
         both_checked.wait(10)
         return resolve(*args, **kwargs)
 
-    monkeypatch.setattr(suggestion_tasks, "resolve_model_default", wait_for_the_other)
+    monkeypatch.setattr(suggestion_tasks, "require_model_default", wait_for_the_other)
     with ThreadPoolExecutor(2) as pool:
         answers = list(pool.map(lambda _: request_scan(learner.current_user, "memory", changed=True), range(2)))
 

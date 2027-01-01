@@ -4,7 +4,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfilesProvider } from '../../contexts/ProfilesContext'
-import { onModelConfigChange } from '../../lib/modelConfigSync'
+import { announceModelConfigChange, onModelConfigChange } from '../../lib/modelConfigSync'
 import type { AgentProvider, ModelCatalogSource, ModelDefaultEntry, Profile } from '../../services/api'
 import { ApiError } from '../../services/api/client'
 import { ProfilesSettings } from './ProfilesSettings'
@@ -225,18 +225,163 @@ beforeEach(() => {
 
 describe('ProfilesSettings', () => {
   it.each([
-    ['removed', 'Endpoint removed'],
-    ['disabled', 'Endpoint disabled'],
+    ['removed', 'Source removed'],
+    ['disabled', 'Source disabled'],
   ])('explains a %s endpoint and lets the user repair the profile', async (endpoint_id, reason) => {
     const user = userEvent.setup()
     api.getProfiles.mockResolvedValue({ profiles: [{ ...fastProfile, endpoint_id }] })
     renderProfiles()
-    expect(await screen.findByRole('status')).toHaveTextContent(`${reason} · Edit this profile to choose another endpoint.`)
+    expect(await screen.findByRole('status')).toHaveTextContent(`${reason} · Choose another model.`)
     await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
     expect(screen.getByLabelText('Endpoint')).toHaveValue(endpoint_id)
     expect(screen.getByRole('button', { name: 'Save profile' })).toBeDisabled()
     await user.selectOptions(screen.getByLabelText('Endpoint'), 'main')
     expect(screen.getByRole('button', { name: 'Save profile' })).toBeEnabled()
+  })
+
+  it('follows catalog Endpoint changes in the dropdown and explains a removed saved Endpoint', async () => {
+    const user = userEvent.setup()
+    const view = renderProfiles()
+    await screen.findByRole('heading', { name: 'Fast' })
+
+    catalogSources = [
+      {
+        source: 'extra',
+        provider_id: 'pi',
+        endpoint_id: 'extra',
+        label: 'Extra Endpoint',
+        kind: 'endpoint',
+        driver: 'openai_chat',
+        is_default: false,
+        usable: true,
+        code: '',
+        reason: '',
+        models: [{ id: 'new-model', label: 'New Model', thinking_options: [], blocked: {} }],
+      },
+      ...catalogFixture().filter((source) => source.source !== 'main'),
+    ]
+    view.rerender(
+      <ProfilesProvider>
+        <ProfilesSettings />
+      </ProfilesProvider>,
+    )
+
+    const fastRow = (await screen.findByRole('heading', { name: 'Fast' })).closest('li') as HTMLElement
+    expect(within(fastRow).getByRole('status')).toHaveTextContent('Source removed · Choose another model.')
+
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+    const endpointSelect = screen.getByLabelText('Endpoint')
+    expect(endpointSelect).toHaveValue('main')
+    expect(within(endpointSelect).getByRole('option', { name: 'main · Source removed' })).toBeDisabled()
+    expect(within(endpointSelect).queryByRole('option', { name: 'Main Endpoint' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'New profile' }))
+    const newEndpointSelect = screen.getByLabelText('Endpoint')
+    expect(within(newEndpointSelect).getByRole('option', { name: 'Extra Endpoint' })).toBeInTheDocument()
+    expect(within(newEndpointSelect).queryByRole('option', { name: 'Main Endpoint' })).not.toBeInTheDocument()
+  })
+
+  it('labels a saved Endpoint that another tab disabled', async () => {
+    const user = userEvent.setup()
+    const view = renderProfiles()
+    await screen.findByRole('heading', { name: 'Fast' })
+
+    catalogSources = catalogFixture().map((source) =>
+      source.source === 'main'
+        ? {
+            ...source,
+            usable: false,
+            code: 'endpoint_disabled',
+            reason: "Endpoint 'Main Endpoint' is disabled.",
+          }
+        : source,
+    )
+    view.rerender(
+      <ProfilesProvider>
+        <ProfilesSettings />
+      </ProfilesProvider>,
+    )
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Source disabled · Choose another model.')
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+    const endpointSelect = screen.getByLabelText('Endpoint')
+    expect(within(endpointSelect).getByRole('option', { name: 'Main Endpoint · Source disabled' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save profile' })).toBeDisabled()
+  })
+
+  it.each<[string, Partial<ModelCatalogSource>, string]>([
+    [
+      'disabled',
+      { usable: false, code: 'provider_disabled', reason: "Agent Provider 'Claude Code' is disabled." },
+      'Source disabled · Choose another model.',
+    ],
+    [
+      'offline',
+      { usable: false, code: 'provider_unavailable', reason: 'The Skiplec daemon is offline' },
+      'The Skiplec daemon is offline · Choose another model.',
+    ],
+    ['missing its model', { models: [] }, 'Model unavailable · Choose another model.'],
+  ])('explains an external Agent Provider when it is %s', async (_case, patch, expected) => {
+    const user = userEvent.setup()
+    catalogSources = catalogFixture().map((source) =>
+      source.source === 'agent:claude' ? { ...source, ...patch } : source,
+    )
+    renderProfiles()
+
+    const row = (await screen.findByRole('heading', { name: 'Claude Plan' })).closest('li') as HTMLElement
+    expect(await within(row).findByRole('status')).toHaveTextContent(expected)
+
+    await user.click(screen.getByRole('button', { name: 'Edit profile Claude Plan' }))
+    expect(screen.getByLabelText('Model')).toHaveValue('sonnet')
+    expect(screen.getByRole('alert')).toHaveTextContent(expected)
+    expect(screen.getByRole('button', { name: 'Save profile' })).toBeDisabled()
+  })
+
+  it('keeps a saved model missing from its source as a disabled option with a reason', async () => {
+    const user = userEvent.setup()
+    catalogSources = catalogFixture().map((source) =>
+      source.source === 'main' ? { ...source, models: [] } : source,
+    )
+    renderProfiles()
+
+    const row = (await screen.findByRole('heading', { name: 'Fast' })).closest('li') as HTMLElement
+    expect(await within(row).findByRole('status')).toHaveTextContent('Model unavailable · Choose another model.')
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+    const modelSelect = screen.getByLabelText('Model')
+    expect(modelSelect).toHaveValue('gpt-5')
+    expect(within(modelSelect).getByRole('option', { name: 'gpt-5 · Model unavailable' })).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Model unavailable · Choose another model.')
+    expect(screen.getByRole('button', { name: 'Save profile' })).toBeDisabled()
+  })
+
+  it('reloads the list on a model config change while keeping the open form draft', async () => {
+    const user = userEvent.setup()
+    renderProfiles()
+    await screen.findByRole('heading', { name: 'Fast' })
+
+    await user.click(screen.getByRole('button', { name: 'Edit profile Fast' }))
+    await user.clear(screen.getByLabelText('Name'))
+    await user.type(screen.getByLabelText('Name'), 'Draft')
+
+    let resolveRefresh: (value: { profiles: Profile[] }) => void = () => {}
+    api.getProfiles.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve
+        }),
+    )
+    act(() => announceModelConfigChange())
+    expect(api.getProfiles).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft')
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New profile' })).toBeEnabled()
+
+    await act(async () => {
+      resolveRefresh({ profiles: [{ ...fastProfile, name: 'Renamed' }, claudeProfile] })
+    })
+    expect(await screen.findByRole('heading', { name: 'Renamed' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft')
   })
 
 
@@ -469,6 +614,7 @@ describe('ProfilesSettings', () => {
     expect(await screen.findByRole('heading', { name: 'Faster' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Fast' })).not.toBeInTheDocument()
     expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+    expect(api.getProfiles).toHaveBeenCalledTimes(3)
   })
 
   it('closes the edit form and drops a profile deleted elsewhere on save', async () => {

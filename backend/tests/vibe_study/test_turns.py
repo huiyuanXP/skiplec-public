@@ -10,12 +10,14 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from app.agent_sessions import kinds, runtime, store
+from app.gateway.errors import EndpointNotConfiguredError, UpstreamError
 from app.kernel.artifacts import FileArtifactError
 from app.llm import profile_service
+from app.llm.endpoint_config_service import DispatchSelectionError
 from app.notes import trash
 from app.vibe_study.artifacts import VibeArtifacts
 from app.vibe_study.schemas import StudyTurnRequest
-from app.vibe_study.turns import KIND, request_payload
+from app.vibe_study.turns import KIND, VibeStudyTurnKind, request_payload
 from tests.cheatsheet.conftest import Teacher, set_balance
 from tests.vibe_study import conftest, turn_runner
 from tests.vibe_study.turn_runner import (
@@ -373,7 +375,8 @@ def test_a_retelling_save_failure_keeps_its_output_and_retries_without_a_model_c
     assert point_answers(client, point_id) == []
     monkeypatch.setattr(VibeArtifacts, "write_retells", original)
     if how == "resubmit":
-        retried = submit(client, TASK, retell_action(created_at), turn_id="turn0002")
+        # The model that wrote the answer has since been removed from the endpoint.
+        retried = submit(client, TASK, retell_action(created_at), turn_id="turn0002", model="removed-model")
     else:
         retried = client.post(f"{TURNS}/turn0001/save")
 
@@ -886,3 +889,50 @@ def test_purge_expired_settles_an_expired_vibe_study_turn(learner, turns, monkey
     assert [
         (item["id"], item["status"], item["lost"], item["error"]) for item in open_turns(client)
     ] == [("turn0001", "failed", True, runtime.INTERRUPTED)]
+
+
+def test_a_model_missing_from_the_endpoint_is_rejected_before_any_turn(learner, turns):
+    create_note(learner)
+    client = learner.client()
+
+    response = submit(
+        client,
+        TASK,
+        {"kind": "explain"},
+        turn_id="turn0001",
+        provider="builtin",
+        model="missing-model",
+    )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["endpoint_id"], detail["model"]) == (
+        "model_unavailable",
+        "builtin",
+        "missing-model",
+    )
+    assert store.get("turn0001", learner.clerk_user_id) is None
+    assert_no_model_call(learner, turns)
+
+
+def test_turn_failure_explains_self_hosted_gateway_errors(self_hosted_edition):
+    kind = VibeStudyTurnKind()
+    upstream = UpstreamError("Upstream returned HTTP 503", upstream_status=503, detail="secret upstream body")
+    rejected = kind.failure(upstream)
+    assert rejected is not None
+    assert rejected.message == "Upstream returned HTTP 503"
+    assert "secret upstream body" not in rejected.message
+    assert rejected.client_error is False
+
+    missing = EndpointNotConfiguredError("Lab is not configured. Add its API key in Settings → Models.")
+    rejected = kind.failure(missing)
+    assert rejected is not None and rejected.message == str(missing) and rejected.client_error is True
+
+    missing_model = DispatchSelectionError("model_unavailable", "lab", "removed")
+    rejected = kind.failure(missing_model)
+    assert rejected is not None and rejected.message == str(missing_model) and rejected.client_error is True
+
+
+def test_turn_failure_hides_upstream_reasons_on_the_hosted_edition():
+    upstream = UpstreamError("Upstream returned HTTP 503", upstream_status=503, detail="secret upstream body")
+    assert VibeStudyTurnKind().failure(upstream) is None

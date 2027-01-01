@@ -25,7 +25,7 @@
 | `follow` | 学习树与卡片 | 卡片内追问 |
 | `retell` | 笔记、模式与目标 | 复述或自测的判定与作答记录状态 |
 
-`turns.py` 使用内置 `pi` 和[模型目录](../llm/README.zh-CN.md#外部-agent-来源)中可用于该用途的 Endpoint 模型，也接受声明 `Capability.SESSION` 的外部 Agent Provider。讲解、分支、追问和复述批改每回合自带全部上下文，不保留 Harness 会话（`TurnPlan.session_id` 与 `resume` 为 `None`）；外部来源的思考强度只取请求的 `thinking`，图片还要求 Provider 握手声明 `images`。Profile 的 Mode 与系统提示由 `session_profile` 选出：讲解、分支和追问的 Mode 在 Provider 当前 `modes` 中时生效，非空系统提示接在系统提示词之前并以空行分隔，使输出格式要求保持在最后；复述批改只应用 Mode。回合记录的 `provider` 为实际执行的 Harness。网关按用途 `vibe_study`、插件 `vibe-study` 记录用量。余额为负时，回合在模型调用前以 `insufficient_tokens` 失败。
+`turns.py` 使用内置 `pi` 和[模型目录](../llm/README.zh-CN.md#外部-agent-来源)中可用于该用途的 Endpoint 模型，也接受声明 `Capability.SESSION` 的外部 Agent Provider。每个新回合在创建回合记录前经 `resolve_endpoint_for_dispatch(..., needs=Capability.SESSION)` 核对；重发已有回合 id，或重新提交答案待补存的复述，直接沿用该回合，无需核对模型。自部署版失败的回合把网关、调度选择或 Endpoint 未找到的原文存为错误；上游故障设 `client_error=false`，上游原文只留在网关日志，线上版继续使用通用失败文案。讲解、分支、追问和复述批改每回合自带全部上下文，不保留 Harness 会话（`TurnPlan.session_id` 与 `resume` 为 `None`）；外部来源的思考强度只取请求的 `thinking`，图片还要求 Provider 握手声明 `images`。Profile 的 Mode 与系统提示由 `session_profile` 选出：讲解、分支和追问的 Mode 在 Provider 当前 `modes` 中时生效，非空系统提示接在系统提示词之前并以空行分隔，使输出格式要求保持在最后；复述批改只应用 Mode。回合记录的 `provider` 为实际执行的 Harness。网关按用途 `vibe_study`、插件 `vibe-study` 记录用量。余额为负时，回合在模型调用前以 `insufficient_tokens` 失败。
 
 生成失败可重试。失败的回合在回合记录里保留原来源、模型和思考强度，`GET /turns` 返回 `provider`、`model`、`thinking` 和 `scope`，重试按同一选择提交。浏览器一直沿用该选择，直到用户改选模型或思考强度；原来源不可用时，原因照常显示在原位，用户换来源后再重试才使用新来源。完成后保存失败时，回合保留 `output` 和 `save_error`。补存直接写入已有结果，无需再次调用模型。点停止、关闭分支或复述框会停止对应回合，删除笔记会停止该笔记的回合，停用插件或退出登录会停止全部学习回合。停止时丢弃草稿，已保存的回答保留。
 

@@ -278,6 +278,7 @@ class PreparedChat:
                     temperature=temperature,
                     extra=extra,
                     timeout=timeout,
+                    deadline=deadline,
                 )
             elif endpoint.protocol == "openai_responses":
                 request_extra = dict(extra or {})
@@ -291,6 +292,7 @@ class PreparedChat:
                     temperature=temperature,
                     extra=request_extra,
                     timeout=timeout,
+                    deadline=deadline,
                 )
             elif endpoint.protocol == AGENT_PROTOCOL:
                 from . import agent_provider as agent_protocol

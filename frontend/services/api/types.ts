@@ -327,7 +327,7 @@ export interface UnfinishedRegeneration {
 export interface RegenerateCatalog {
   task_folder: string
   mode: 'single' | 'chaptered'
-  note_model: string
+  note_model: string | null
   language: string
   /** Model and source of the newest task that wrote this note; null without a writer record. */
   writer: GenerationModelSelection | null

@@ -35,7 +35,6 @@ from app.shared.path_helper import StorageWriteError, UniversalFileHandler
 
 logger = get_logger(__name__)
 
-DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_LANGUAGE = "中文"
 _MARKUP = re.compile(r"[*_`]")
 _HEADING_LINE = re.compile(r"^#{1,6}\s+\S")
@@ -116,10 +115,11 @@ def _saved_run(task_folder: str) -> dict:
     return run if isinstance(run, dict) else {}
 
 
-def saved_writer_model(task_folder: str) -> str:
-    """The chapter model recorded in ``note_parts/run.json``, else ``DEFAULT_MODEL``."""
+def run_writer_model(task_folder: str) -> str:
+    """The writer model recorded in ``note_parts/run.json`` for notes without a writer task."""
     models = _saved_run(task_folder).get("models")
-    return (models.get("writer") if isinstance(models, dict) else None) or DEFAULT_MODEL
+    value = models.get("writer") if isinstance(models, dict) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def saved_language(task_folder: str) -> str:

@@ -23,6 +23,8 @@ from app.notes.note_helpers import NoteItem
 from tests.chat.conftest import ChatAccount, LocalChatStorage
 from tests.chat.test_chat_api import ask
 
+pytestmark = pytest.mark.usefixtures("chat_platform")
+
 
 def _create_note(
     account: ChatAccount,

@@ -44,7 +44,8 @@ x-backend-base: &backend-base
       bind:
         create_host_path: true
   extra_hosts:
-    - "host.docker.internal:host-gateway"
+    # Set SKIPLEC_HOST_GATEWAY in deploy/.env when host-gateway is unreachable (for example 172.17.0.1 on Linux).
+    - "host.docker.internal:${SKIPLEC_HOST_GATEWAY:-host-gateway}"
   restart: unless-stopped
   depends_on:
     migrate:
@@ -82,9 +83,6 @@ x-backend-base: &backend-base
     LOW_EFFORT_HOSTS: ${LOW_EFFORT_HOSTS:-}
     CLAUDE_REASONING_EFFORT: ${CLAUDE_REASONING_EFFORT:-medium}
     NOTE_GENERATION_MODE: ${NOTE_GENERATION_MODE:-chaptered}
-    USER_NOTE_GENERATION_MODELS: '[{"id":"claude-opus-5-5","name":"claude-opus-5-5"}]'
-    USER_SLIDE_PARSING_MODELS: '[{"id":"qwen3.8:27b","name":"qwen3.8:27b"}]'
-    USER_LECTURE_PARSING_MODELS: '[{"id":"qwen3.8:27b","name":"qwen3.8:27b"}]'
     PICTURE_AGENT_MAX_CONCURRENCY: ${PICTURE_AGENT_MAX_CONCURRENCY:-15}
     VITE_ENABLE_STRIPE: "false"
 
@@ -150,6 +148,9 @@ services:
       <<: *backend-env
       # Alembic d6a4f8b2c7e1 imports Endpoint credentials, URLs and MODEL_PROVIDER_MAP
       # once. Accounts then manage their connections in Settings → Models.
+      USER_NOTE_GENERATION_MODELS: '[{"id":"claude-opus-5-5","name":"claude-opus-5-5"}]'
+      USER_SLIDE_PARSING_MODELS: '[{"id":"qwen3.8:27b","name":"qwen3.8:27b"}]'
+      USER_LECTURE_PARSING_MODELS: '[{"id":"qwen3.8:27b","name":"qwen3.8:27b"}]'
       CODEX2API_TOKEN: ${CODEX2API_TOKEN:-}
       CODEX_PROXY_BASE_URL: http://host.docker.internal:8080/v1
       CODEX_PROXY_DEFAULT_MODEL: gpt-5.5

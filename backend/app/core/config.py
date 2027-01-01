@@ -143,12 +143,6 @@ class Settings(BaseSettings):
 
     PICTURE_AGENT_MAX_RETRIES: int = 6  # resends of one image after its first call (exponential backoff)
 
-    # User Model Lists (JSON strings from environment)
-    USER_NOTE_GENERATION_MODELS: str | None = None
-    USER_PARSING_MODELS: str | None = None
-    USER_SLIDE_PARSING_MODELS: str | None = None
-    USER_LECTURE_PARSING_MODELS: str | None = None
-
     # MinerU Settings
     MINERU_API_TOKEN: str = ""
     MINERU_API_BASE_URL: str = "https://mineru.net/api/v4"

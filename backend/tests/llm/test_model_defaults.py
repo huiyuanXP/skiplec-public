@@ -21,6 +21,7 @@ from app.core.db_models import (
 from app.llm import agent_provider_registry, endpoint_config_service, profile_store, url_security
 from app.llm.endpoint_config_service import DispatchSelectionError
 from app.llm.model_defaults_service import (
+    require_model_default,
     resolve_model_default,
     resolve_model_defaults,
     save_profile_default,
@@ -627,18 +628,49 @@ def local_regular_user(monkeypatch):
     monkeypatch.setattr(settings, "LOCAL_USER_ROLE", "user")
 
 
-def test_note_generation_fallback_uses_a_note_generation_model(
+def test_require_model_default_raises_model_not_configured_without_a_usable_model():
+    with pytest.raises(DispatchSelectionError) as refused:
+        require_model_default(USER, "testuser", "note_generation")
+
+    assert refused.value.code == "model_not_configured"
+    assert refused.value.endpoint_id == ""
+    assert refused.value.model is None
+    assert str(refused.value) == (
+        "No model is set up yet. Add an API key and choose models in Settings → Models."
+    )
+
+
+def test_require_model_default_returns_the_first_catalog_model(unified_authenticated_client):
+    _create_endpoint(unified_authenticated_client, models=("m1", "m2"))
+
+    resolved = require_model_default(USER, "testuser", "note_generation")
+
+    assert (resolved.endpoint_id, resolved.model, resolved.source) == ("mine", "m1", "fallback")
+
+
+def test_hosted_require_model_default_reports_the_unconfigured_platform(monkeypatch):
+    from app.llm.endpoint_config_service import (
+        ENDPOINT_NOT_CONFIGURED_DETAIL,
+        BuiltinEndpointNotConfiguredError,
+    )
+
+    monkeypatch.setattr(settings, "APP_MODE", "clerk")
+
+    with pytest.raises(BuiltinEndpointNotConfiguredError) as refused:
+        require_model_default(USER, "testuser", "note_generation")
+
+    assert str(refused.value) == ENDPOINT_NOT_CONFIGURED_DETAIL
+
+
+def test_self_hosted_fallback_uses_the_first_catalog_model_for_regular_users(
     unified_authenticated_client, local_regular_user
 ):
-    from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS
-
-    allowed = [model["id"] for model in USER_NOTE_GENERATION_MODELS]
-    _create_endpoint(unified_authenticated_client, models=(allowed[0],))
+    _create_endpoint(unified_authenticated_client, models=("m1", "m2"))
 
     defaults = _defaults(unified_authenticated_client)
 
-    assert defaults["note_generation"]["model"] == allowed[0]
-    assert defaults["cheatsheet"]["model"] == allowed[0]
+    assert defaults["note_generation"]["model"] == "m1"
+    assert defaults["cheatsheet"]["model"] == "m1"
 
 
 @pytest.mark.parametrize(
@@ -850,7 +882,7 @@ def test_legacy_translation_default_migrates_once_and_stays_auto_after_reset(
 
 
 @pytest.mark.parametrize("purpose", ["note_generation", "cheatsheet", "knowledge_suggestion"])
-def test_non_admin_model_list_applies_to_direct_and_profile_saves(
+def test_self_hosted_regular_user_saves_any_endpoint_model(
     unified_authenticated_client, purpose, local_regular_user
 ):
     _create_endpoint(unified_authenticated_client)
@@ -864,13 +896,14 @@ def test_non_admin_model_list_applies_to_direct_and_profile_saves(
         f"/api/settings/model-defaults/{purpose}", json={"profile_id": "p_chat_only"}
     )
 
-    assert direct.status_code == 422
-    assert by_profile.status_code == 422
-    assert _defaults(unified_authenticated_client)[purpose]["source"] == "fallback"
+    assert direct.status_code == 200, direct.text
+    assert by_profile.status_code == 200, by_profile.text
+    entry = _defaults(unified_authenticated_client)[purpose]
+    assert (entry["source"], entry["endpoint_id"], entry["model"]) == ("saved", "mine", "m1")
 
 
 @pytest.mark.parametrize("purpose", ["note_generation", "cheatsheet", "knowledge_suggestion"])
-def test_existing_disallowed_profile_falls_back_with_model_unavailable(
+def test_self_hosted_regular_user_saved_profile_stays_valid(
     unified_authenticated_client, purpose, local_regular_user
 ):
     _create_endpoint(unified_authenticated_client)
@@ -879,14 +912,9 @@ def test_existing_disallowed_profile_falls_back_with_model_unavailable(
 
     entry = _defaults(unified_authenticated_client)[purpose]
 
-    assert entry["source"] == "fallback"
-    assert entry["invalidated"] == {
-        "profile_id": "p_chat_only",
-        "profile_name": "Chat only",
-        "endpoint_id": "mine",
-        "model": "m1",
-        "reason": "model_unavailable",
-    }
+    assert entry["source"] == "saved"
+    assert entry["invalidated"] is None
+    assert (entry["endpoint_id"], entry["model"]) == ("mine", "m1")
 
 
 def test_system_endpoint_restricted_for_calls_and_defaults(

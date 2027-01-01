@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.auth.dependencies import CurrentUser, get_current_user
 from app.cheatsheet.service import Scope, ScopeType
 from app.document_parsing.helpers import (
-    USER_NOTE_GENERATION_MODELS,
     check_negative_balance,
     validate_user_model_access,
 )
@@ -23,7 +22,7 @@ from app.learning.relation_routes import RelationEnd, get_relation_service
 from app.learning.relation_service import BlockedReason
 from app.learning.relations import RelationKind
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_defaults_service import resolve_model_default
+from app.llm.model_defaults_service import require_model_default
 from app.shared.path_helper import StorageReadError
 
 router = APIRouter()
@@ -100,10 +99,10 @@ def start_relation_search(body: SearchRequest, current_user: CurrentUser = Depen
     if running is not None:
         return SearchStarted(task_id=running.id, status=running.status.value, existing=True)
 
-    saved = resolve_model_default(
+    saved = require_model_default(
         current_user.clerk_user_id, current_user.username, "note_generation", role=current_user.effective_role
     )
-    model = saved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
+    model = saved.model
     provider = resolve_endpoint_for_dispatch(current_user.clerk_user_id, saved.endpoint_id, model)
     validate_user_model_access(current_user.effective_role, model, "note_generation", provider)
     try:

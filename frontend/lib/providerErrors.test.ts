@@ -50,6 +50,12 @@ describe('formatProviderError', () => {
     )
   })
 
+  it.each(['api.example.com', 'Lab 1.0', 'localhost:8000'])('keeps the endpoint name %s whole', (name) => {
+    expect(formatProviderError(SETTINGS_MESSAGE.replace('Lab', name), translator(zh))).toBe(
+      `${name} 未配置。请在设置 → 模型 中添加其 API 密钥。`,
+    )
+  })
+
   it.each([
     [TRASH_MESSAGE, "Endpoint 'lab' 已移至废纸篓。请恢复它或选择其他 Endpoint。"],
     ['This endpoint is in the Trash. Restore it or use another ID.', '此 Endpoint 已移至废纸篓。请恢复它或使用其他 ID。'],
@@ -1514,6 +1520,180 @@ describe('external Agent Provider failures', () => {
       'Lab 返回了无法使用的转写：Codex returned an empty reply。请检查模型是否支持语音转写，或换一个模型重试。',
     )
   })
+
+  it('explains an unresolvable host gateway without asking to start the daemon', () => {
+    const reason =
+      'Skiplec container cannot resolve host.docker.internal. Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.'
+    const plain = `The ${reason}`
+    const providerForm = `Agent Provider 'codex' is unavailable: the ${reason}`
+    expect(explainError(plain, translator(en))).toBe(plain)
+    expect(explainError(plain, translator(zh))).toBe(
+      'Skiplec 容器解析不到 host.docker.internal。请在 deploy/.env 里把 SKIPLEC_HOST_GATEWAY 设为宿主机地址，再重新执行启动命令。',
+    )
+    expect(explainError(providerForm, translator(en))).toBe(`Agent Provider 'codex' is unavailable: The ${reason}`)
+    expect(explainError(providerForm, translator(zh))).toBe(
+      'Agent Provider“codex”不可用：Skiplec 容器解析不到 host.docker.internal。请在 deploy/.env 里把 SKIPLEC_HOST_GATEWAY 设为宿主机地址，再重新执行启动命令。',
+    )
+  })
+
+  it.each([
+    [
+      'provider_unavailable daemon offline',
+      "The Skiplec daemon is not running at http://host.docker.internal:17890 (ConnectError: refused). Start it on the host with 'npm run -s skiplec -- daemon start'.",
+      "The Skiplec daemon is not running at http://host.docker.internal:17890 (ConnectError: refused). Start it on the host with 'npm run -s skiplec -- daemon start'.",
+      'Skiplec daemon 未在 http://host.docker.internal:17890 运行（ConnectError: refused）。请在宿主机运行 npm run -s skiplec -- daemon start 启动它。',
+    ],
+    [
+      'provider_unavailable unresolved host',
+      'The Skiplec container cannot resolve host.docker.internal. Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.',
+      'The Skiplec container cannot resolve host.docker.internal. Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.',
+      'Skiplec 容器解析不到 host.docker.internal。请在 deploy/.env 里把 SKIPLEC_HOST_GATEWAY 设为宿主机地址，再重新执行启动命令。',
+    ],
+    [
+      'provider_unavailable lost connection',
+      "Agent Provider 'codex' lost its connection to the Skiplec daemon mid-run (ReadError: peer closed connection). The daemon may have stopped; retry the request once it is running at http://host.docker.internal:17890.",
+      "Agent Provider 'codex' lost its connection to the Skiplec daemon mid-run (ReadError: peer closed connection). The daemon may have stopped; retry the request once it is running at http://host.docker.internal:17890.",
+      'Agent Provider“codex”在运行途中与 Skiplec daemon 失去连接（ReadError: peer closed connection）。daemon 可能已停止；请等它重新在 http://host.docker.internal:17890 运行后重试请求。',
+    ],
+    [
+      'provider_unavailable status fallback',
+      "Agent Provider 'Claude Code' is not available. Check it in Settings → Agent Providers.",
+      "Agent Provider 'Claude Code' is not available. Check it in Settings → Agent Providers.",
+      'Agent Provider“Claude Code”当前不可用。请在设置 → Agent Provider 中检查配置。',
+    ],
+    [
+      'provider_unavailable bare',
+      "Agent Provider 'Claude Code' is unavailable.",
+      "Agent Provider 'Claude Code' is unavailable. Check it in Settings → Agent Providers.",
+      'Agent Provider“Claude Code”不可用。请在设置 → Agent Provider 中检查配置。',
+    ],
+    [
+      'timeout catalog',
+      'Timed out waiting for the Skiplec daemon at http://host.docker.internal:17890. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.',
+      'Timed out waiting for the Skiplec daemon at http://host.docker.internal:17890. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.',
+      '等待 http://host.docker.internal:17890 上的 Skiplec daemon 响应超时。请重试请求，或调高 SKIPLEC_DAEMON_RUN_TIMEOUT_SEC。',
+    ],
+    [
+      'timeout provider catalog',
+      "Agent Provider 'codex' timed out waiting for the Skiplec daemon at http://host.docker.internal:17890. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.",
+      "Agent Provider 'codex' timed out waiting for the Skiplec daemon at http://host.docker.internal:17890. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.",
+      'Agent Provider“codex”等待 http://host.docker.internal:17890 上的 Skiplec daemon 响应超时。请重试请求，或调高 SKIPLEC_DAEMON_RUN_TIMEOUT_SEC。',
+    ],
+    [
+      'timeout run',
+      "Agent Provider 'codex' timed out: Run timed out in the Skiplec daemon. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.",
+      "Agent Provider 'codex' timed out: Run timed out in the Skiplec daemon. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.",
+      'Agent Provider“codex”响应超时：在 Skiplec daemon 中运行超时。请重试请求，或调高 SKIPLEC_DAEMON_RUN_TIMEOUT_SEC。',
+    ],
+    [
+      'timeout run time limit',
+      "Agent Provider 'codex' reached this run's time limit. Regenerate fewer steps at a time, then retry.",
+      "Agent Provider 'codex' reached this run's time limit. Regenerate fewer steps at a time, then retry.",
+      'Agent Provider“codex”用完了本次运行的时间。请每次少选几个步骤，再重试。',
+    ],
+    [
+      'unauthorized missing credential',
+      "Skiplec daemon is not configured: the credential file is missing or empty at /run/skiplec-daemon/daemon-credential. Start the daemon on the host with 'npm run -s skiplec -- daemon start' so ~/.skiplec/credential is mounted.",
+      "Skiplec daemon is not configured: the credential file is missing or empty at /run/skiplec-daemon/daemon-credential. Start the daemon on the host with 'npm run -s skiplec -- daemon start' so ~/.skiplec/credential is mounted.",
+      'Skiplec daemon 未配置，/run/skiplec-daemon/daemon-credential 处的凭据文件缺失或为空。请在宿主机运行 npm run -s skiplec -- daemon start 启动 daemon，以挂载 ~/.skiplec/credential。',
+    ],
+    [
+      'unauthorized rejected credential',
+      "Skiplec daemon rejected the credential from /run/skiplec-daemon/daemon-credential. Restart the daemon on the host with 'npm run -s skiplec -- daemon start' to refresh it.",
+      "Skiplec daemon rejected the credential from /run/skiplec-daemon/daemon-credential. Restart the daemon on the host with 'npm run -s skiplec -- daemon start' to refresh it.",
+      'Skiplec daemon 拒绝了来自 /run/skiplec-daemon/daemon-credential 的凭据。请在宿主机运行 npm run -s skiplec -- daemon start 重启 daemon 以刷新凭据。',
+    ],
+    [
+      'protocol_version_mismatch',
+      'Skiplec daemon protocol version mismatch: backend speaks protocol 2, daemon reported 1. Update and restart the daemon and backend together.',
+      'Skiplec daemon protocol version mismatch: backend speaks protocol 2, daemon reported 1. Update and restart the daemon and backend together.',
+      'Skiplec daemon 协议版本不匹配，后端为 2，daemon 为 1，请同时更新并重启两者',
+    ],
+    [
+      'provider_catalog_missing',
+      'Skiplec daemon did not report its provider catalog; the daemon is older than this backend. Update the daemon on the host and restart it.',
+      'Skiplec daemon did not report its provider catalog; the daemon is older than this backend. Update the daemon on the host and restart it.',
+      'Skiplec daemon 未返回 Provider 目录，说明宿主机上的 daemon 版本低于当前后端。请在宿主机更新 daemon 并重启。',
+    ],
+    [
+      'invalid_catalog unknown validation',
+      'Skiplec daemon returned an invalid provider catalog: provider_catalog[0].foo must be a bar',
+      'Skiplec daemon returned an invalid provider catalog: provider_catalog[0].foo must be a bar. Check the Provider configuration on the host.',
+      'Skiplec daemon 返回的 Provider 目录无效：provider_catalog[0].foo must be a bar。请检查宿主机上的 Provider 配置。',
+    ],
+    [
+      'invalid_catalog known validation',
+      'Skiplec daemon returned an invalid provider catalog: provider_catalog[0].models[0].id must be a non-empty string',
+      'Skiplec daemon returned an invalid provider catalog: provider_catalog[0].models[0].id must be a non-empty string. Check the Provider configuration on the host.',
+      'Skiplec daemon 返回的 Provider 目录无效：provider_catalog[0].models[0].id 必须是非空文本。请检查宿主机上的 Provider 配置。',
+    ],
+    [
+      'not_reported',
+      "Skiplec daemon does not report Agent Provider 'claude'.",
+      "Skiplec daemon does not report Agent Provider 'claude'. Check the Provider configuration on the host.",
+      'Skiplec daemon 未列出 Agent Provider“claude”。请检查宿主机上的 Provider 配置。',
+    ],
+    [
+      'not_reported wrapped',
+      "Agent Provider 'claude' is unavailable: Skiplec daemon does not report Agent Provider 'claude'.",
+      "Agent Provider 'claude' is unavailable: Skiplec daemon does not report Agent Provider 'claude'. Check the Provider configuration on the host.",
+      'Agent Provider“claude”不可用，Skiplec daemon 未列出“claude”，请检查宿主机配置',
+    ],
+    [
+      'not_installed claude',
+      'Claude Code executable was not found at /usr/local/bin/claude. Install Claude Code or set SKIPLEC_CLAUDE_BIN, then retry.',
+      'Claude Code executable was not found at /usr/local/bin/claude. Install Claude Code or set SKIPLEC_CLAUDE_BIN, then retry.',
+      '在 /usr/local/bin/claude 找不到 Claude Code 可执行文件。请安装 Claude Code 或设置 SKIPLEC_CLAUDE_BIN 后重试。',
+    ],
+    [
+      'not_installed codex',
+      'Codex executable was not found at /usr/local/bin/codex. Install Codex or set SKIPLEC_CODEX_BIN, then retry.',
+      'Codex executable was not found at /usr/local/bin/codex. Install Codex or set SKIPLEC_CODEX_BIN, then retry.',
+      '在 /usr/local/bin/codex 找不到 Codex 可执行文件。请安装 Codex 或设置 SKIPLEC_CODEX_BIN 后重试。',
+    ],
+    [
+      'not_installed antigravity',
+      'Antigravity executable was not found at /usr/local/bin/agy. Install Antigravity or set SKIPLEC_AGY_BIN, then retry.',
+      'Antigravity executable was not found at /usr/local/bin/agy. Install Antigravity or set SKIPLEC_AGY_BIN, then retry.',
+      '在 /usr/local/bin/agy 找不到 Antigravity 可执行文件。请安装 Antigravity 或设置 SKIPLEC_AGY_BIN 后重试。',
+    ],
+    [
+      'not_installed custom ACP',
+      'My ACP executable was not found. Install it or check the providers.json entry for my-acp, then retry.',
+      'My ACP executable was not found. Install it or check the providers.json entry for my-acp, then retry.',
+      '找不到 My ACP 的可执行文件。请安装它，或检查 providers.json 中 my-acp 的配置后重试。',
+    ],
+    [
+      'not_signed_in claude',
+      'Claude Code is not signed in on this computer. Run `claude` in a terminal, sign in, then retry.',
+      'Claude Code is not signed in on this computer. Run `claude` in a terminal, sign in, then retry.',
+      '这台电脑上的 Claude Code 尚未登录。请在终端运行 `claude` 登录后重试。',
+    ],
+    [
+      'not_signed_in codex',
+      'Codex is not signed in on this computer. Run `codex` in a terminal, sign in, then retry.',
+      'Codex is not signed in on this computer. Run `codex` in a terminal, sign in, then retry.',
+      '这台电脑上的 Codex 尚未登录。请在终端运行 `codex` 登录后重试。',
+    ],
+    [
+      'not_signed_in antigravity',
+      'Antigravity has no sign-in file Skiplec can use. Run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` in a terminal, sign in, then retry.',
+      'Antigravity has no sign-in file Skiplec can use. Run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` in a terminal, sign in, then retry.',
+      '找不到 Skiplec 可用的 Antigravity 登录文件。请在终端运行 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` 登录后重试。',
+    ],
+    [
+      'not_signed_in custom ACP',
+      'My ACP is not signed in. Sign in with its own command, list its login file under homeFiles in providers.json, then retry.',
+      'My ACP is not signed in. Sign in with its own command, list its login file under homeFiles in providers.json, then retry.',
+      'My ACP 尚未登录。请用它自己的命令登录，在 providers.json 的 homeFiles 中列出登录文件后重试。',
+    ],
+  ])(
+    'translates the %s backend reason with its next step in English and Chinese',
+    (_label, message, english, chinese) => {
+      expect(explainError(message, translator(en))).toBe(english)
+      expect(explainError(message, translator(zh))).toBe(chinese)
+    },
+  )
 
   it('explains a daemon failure with its reason and next step', () => {
     const error = new ApiError(daemonOffline, 503, 'Service Unavailable', daemonOffline, undefined, 'provider_unavailable')

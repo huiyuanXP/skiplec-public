@@ -68,7 +68,8 @@ function withStep(step: string, ...keys: string[]) {
   return keys.map((key) => rule(key, step))
 }
 
-const provider = /[^.;:\n]+?/
+// Endpoint names are user input, such as "api.example.com" or "Lab 1.0".
+const provider = /(?:[^.;:\n]|[.:](?! ))+?/
 const sttName = /.+?/
 // An identifier or filename ends before the recovery sentence on a second pass.
 const identifier = /(?!.*\. [A-Z][a-z]+ [^.]+$).+/
@@ -446,6 +447,9 @@ export const errorRules = [
     'Skiplec daemon protocol version mismatch: backend speaks protocol {{backendVersion}}, daemon reported {{daemonVersion}}. Update and restart the daemon and backend together.',
   ),
   rule("The Skiplec daemon is not running at {{url}} ({{diagnostic}}). Start it on the host with '{{command}}'."),
+  rule(
+    'The Skiplec container cannot resolve {{host}}. Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.',
+  ),
   rule('Skiplec daemon returned a non-JSON response for {{method}} {{path}}.', undefined, { method: /\S+/, path: /\S+/ }),
   rule('Skiplec daemon returned an unexpected response shape for {{method}} {{path}}.', undefined, {
     method: /\S+/, path: /\S+/,
@@ -1113,6 +1117,7 @@ function translateSingle(message: string, t: ProviderErrorTranslate, fallbackSte
   const text = message
     .trimStart()
     .replace(/^the Skiplec daemon is not running at /, 'The Skiplec daemon is not running at ')
+    .replace(/^the Skiplec container cannot resolve /, 'The Skiplec container cannot resolve ')
     .replace(/^Outline model error:\s*/, '')
     .replace(/^Proxy error:\s*\d{3}\s*/, '')
     .replace(/^\d{3}:\s*/, '')

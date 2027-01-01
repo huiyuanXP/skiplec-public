@@ -77,6 +77,7 @@ function detail(overrides: Partial<KnowledgePoint> = {}) {
     answers_truncated: false,
     explanation: null,
     explanation_unavailable: false,
+    explaining: false,
   }
 }
 

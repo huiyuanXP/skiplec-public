@@ -10,8 +10,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.gateway.errors import GatewayError, UpstreamTimeoutError
 from app.persistence import paid_attempts, shared_attempt
-from app.persistence.shared_attempt import share_attempt
+from app.persistence.locking import held_lock
+from app.persistence.shared_attempt import (
+    attempt_running,
+    describe_failure,
+    restore_failure,
+    share_attempt,
+)
 
 
 def _keys() -> tuple[str, str]:
@@ -187,3 +194,49 @@ def test_an_abandoned_pending_attempt_is_replaced(monkeypatch):
     assert share_attempt(
         name, attempt, reuse=lambda: None, run=lambda: "fresh", describe=str, restore=_restore
     ) == "fresh"
+
+
+def test_attempt_running_reads_the_row_and_the_lock():
+    name, attempt = _keys()
+    assert attempt_running(name, attempt) is False
+
+    entered, release = threading.Event(), threading.Event()
+
+    def hold():
+        with held_lock(name):
+            paid_attempts.start_attempt(attempt)
+            entered.set()
+            assert release.wait(20)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert entered.wait(20)
+        assert attempt_running(name, attempt) is True
+    finally:
+        release.set()
+        holder.join()
+    # The pending row stays after the holder leaves without an outcome, and its lock is free.
+    assert paid_attempts.read_attempt(attempt).outcome is None
+    assert attempt_running(name, attempt) is False
+
+    attempt_id = paid_attempts.read_attempt(attempt).attempt_id
+    paid_attempts.record_outcome(attempt, attempt_id, "succeeded")
+    assert attempt_running(name, attempt) is False
+
+    other = _keys()[1]
+    paid_attempts.start_attempt(other)
+    failed_id = paid_attempts.read_attempt(other).attempt_id
+    paid_attempts.record_outcome(other, failed_id, "failed", "upstream broke")
+    assert attempt_running(name, other) is False
+
+
+def test_described_gateway_timeout_restores_status_code_and_message():
+    error = UpstreamTimeoutError("Upstream request timed out")
+
+    restored = restore_failure(describe_failure(error, {}), {})
+
+    assert isinstance(restored, GatewayError)
+    assert restored.status_code == 504
+    assert restored.code == "upstream_timeout"
+    assert restored.message == "Upstream request timed out"

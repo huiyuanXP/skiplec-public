@@ -7,23 +7,32 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
 
+from app.core.config import settings
+from app.gateway.errors import AgentProviderError, UpstreamError, UpstreamTimeoutError
 from app.kernel import retention
 from app.kernel.artifacts import get_artifact_store
 from app.kernel.note_source import NoteText
-from app.learning.explanations import ExplanationUnavailableError, NoEarlierExplanationError, PointExplanations
-from app.learning.model_call import ModelChoice, ModelReplyError
+from app.learning import explanations as explanations_module
+from app.learning.explanations import (
+    ExplanationUnavailableError,
+    NoEarlierExplanationError,
+    PointExplanations,
+    PointGoneError,
+)
+from app.learning.model_call import ModelChoice, ModelReplyError, call_model
 from app.learning.models import KnowledgeKind, KnowledgePoint, MasterySource
 from app.llm.reply import TRUNCATED
 from app.shared.path_helper import UniversalFileHandler, get_app_path
@@ -31,7 +40,9 @@ from app.shared.path_helper import UniversalFileHandler, get_app_path
 
 @pytest.fixture(autouse=True)
 def instant_save_retries(monkeypatch):
-    monkeypatch.setattr("app.learning.explanations.time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(
+        "app.learning.explanations.time", SimpleNamespace(sleep=lambda _: None, monotonic=time.monotonic)
+    )
 
 
 @pytest.fixture
@@ -66,7 +77,21 @@ def model():
 
 
 @pytest.fixture
-def explain(store, point):
+def explanation_keys(point, monkeypatch):
+    state = SimpleNamespace(key=point.explanation_key, broken=False)
+
+    class KeyStore:
+        def explanation_key(self, clerk_user_id: str, point_id: str) -> str | None:
+            if state.broken:
+                raise RuntimeError("Knowledge store unavailable")
+            return state.key
+
+    monkeypatch.setattr("app.learning.knowledge_backend.get_knowledge_store", lambda: KeyStore())
+    return state
+
+
+@pytest.fixture
+def explain(store, point, explanation_keys):
     return partial(
         store.explain,
         point.id,
@@ -579,3 +604,169 @@ def test_restore_preserves_pending_regeneration(point, store, explain, model, fa
     current = store.restore(point.id, read_point=lambda: point, replaces=second.id)
     assert current.text == "Awaiting upload"
     assert store.restore(point.id, read_point=lambda: point, replaces=current.id) == second
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("local", 300.0), ("clerk", 50.0)])
+def test_writing_uses_the_edition_timeout(point, explain, model, monkeypatch, mode, expected):
+    monkeypatch.setattr(settings, "APP_MODE", mode)
+    monkeypatch.setattr("app.learning.explanations.time.monotonic", lambda: 1_000.0)
+
+    explain()
+
+    assert model.call_args.kwargs["timeout"] == expected
+    assert model.call_args.kwargs["deadline"] == 1_000.0 + expected
+
+
+def test_call_model_keeps_the_fifty_second_default(monkeypatch):
+    calls = []
+
+    class Service:
+        def generate_response(self, **kwargs):
+            calls.append(kwargs)
+            return {"choices": [{"message": {"content": "answer"}}]}
+
+    monkeypatch.setattr("app.gateway.service.get_chat_service", lambda *args, **kwargs: Service())
+
+    assert call_model(
+        ModelChoice("learner", "builtin", "model"),
+        [{"role": "user", "content": "hi"}],
+        purpose="knowledge_suggestion",
+        max_tokens=100,
+    ) == "answer"
+    assert (calls[0]["timeout"], calls[0]["deadline"]) == (50.0, None)
+
+
+def test_an_effort_retry_keeps_the_deadline(monkeypatch):
+    calls = []
+    outcomes = [UpstreamError("bad param", upstream_status=400), {"choices": [{"message": {"content": "answer"}}]}]
+
+    class Service:
+        def generate_response(self, **kwargs):
+            calls.append(kwargs)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    monkeypatch.setattr("app.gateway.service.get_chat_service", lambda *args, **kwargs: Service())
+
+    result = call_model(
+        ModelChoice("learner", "builtin", "glm-5.3-flash"),
+        [{"role": "user", "content": "hi"}],
+        purpose="knowledge_suggestion",
+        max_tokens=100,
+        timeout=300.0,
+        deadline=1_234.0,
+    )
+
+    assert result == "answer"
+    assert [call["timeout"] for call in calls] == [300.0, 300.0]
+    assert [call["deadline"] for call in calls] == [1_234.0, 1_234.0]
+    assert "reasoning_effort" in calls[0] and "reasoning_effort" not in calls[1]
+
+
+def test_an_external_agent_timeout_is_reported_as_an_upstream_timeout(point, explain, model):
+    model.side_effect = AgentProviderError("timeout", "The agent run timed out", provider="claude", call_id="call-1")
+
+    with pytest.raises(UpstreamTimeoutError) as caught:
+        explain()
+
+    assert caught.value.status_code == 504
+    assert caught.value.code == "upstream_timeout"
+    assert caught.value.message == "Upstream request timed out"
+    assert caught.value.call_id == "call-1"
+
+
+def test_restoring_an_earlier_version_while_writing_keeps_every_version(point, store, explain, model):
+    first = explain()
+    model.return_value = "Second"
+    second = explain(replaces=first.id)
+    started, release = Event(), Event()
+
+    def during(*args, **kwargs):
+        started.set()
+        assert release.wait(30)
+        return "Third"
+
+    model.side_effect = during
+    with ThreadPoolExecutor(2) as pool:
+        pending = pool.submit(explain, replaces=second.id)
+        assert started.wait(30)
+        restored = pool.submit(
+            store.restore, point.id, read_point=lambda: point, replaces=second.id
+        ).result(timeout=5)
+        assert restored.text == first.text
+        release.set()
+        third = pending.result(30)
+
+    assert third.text == "Third" and third.has_previous
+    document = json.loads(UniversalFileHandler.read_file(store.path(point.explanation_key), strict=True))
+    assert document["current"]["text"] == "Third"
+    assert [item["text"] for item in document["earlier"]] == [first.text, "Second"]
+
+
+def test_permanent_deletion_while_writing_removes_the_result(point, store, explain, model, explanation_keys):
+    first = explain()
+    started, release = Event(), Event()
+
+    def during(*args, **kwargs):
+        started.set()
+        assert release.wait(30)
+        return "Paid"
+
+    model.side_effect = during
+    with ThreadPoolExecutor(2) as pool:
+        pending = pool.submit(explain, replaces=first.id)
+        assert started.wait(30)
+        explanation_keys.key = None
+        pool.submit(store.delete, point.id, point.explanation_key).result(timeout=5)
+        assert not UniversalFileHandler.exists(store.path(point.explanation_key))
+        release.set()
+        with pytest.raises(PointGoneError):
+            pending.result(30)
+
+    assert not UniversalFileHandler.exists(store.path(point.explanation_key))
+
+
+@pytest.mark.parametrize("failure", ["key", "load", "lock"])
+def test_a_paid_result_is_saved_when_the_save_path_fails(
+    point, store, explain, model, explanation_keys, monkeypatch, failure
+):
+    first = explain()
+    model.reset_mock()
+    broken = Event()
+
+    def during(*args, **kwargs):
+        broken.set()
+        return "Fresh"
+
+    model.side_effect = during
+    if failure == "key":
+        explanation_keys.broken = True
+    elif failure == "load":
+        original_load = explanations_module._load
+
+        def load(path, *, local=False):
+            if broken.is_set():
+                raise ExplanationUnavailableError("Storage unavailable")
+            return original_load(path, local=local)
+
+        monkeypatch.setattr("app.learning.explanations._load", load)
+    else:
+        real_held_lock = explanations_module.held_lock
+        calls: list[str] = []
+
+        def held_lock(name, **kwargs):
+            calls.append(name)
+            if len(calls) > 1:
+                raise RuntimeError("Lock unavailable")
+            return real_held_lock(name, **kwargs)
+
+        monkeypatch.setattr("app.learning.explanations.held_lock", held_lock)
+
+    saved = explain(replaces=first.id)
+
+    assert saved.text == "Fresh" and saved.has_previous
+    explanation_keys.broken = False
+    broken.clear()
+    assert store.read(point) == saved

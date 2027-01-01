@@ -877,6 +877,7 @@ export interface PointDetailResponse {
   answers_truncated: boolean
   explanation: ExplanationResponse | null
   explanation_unavailable: boolean
+  explaining: boolean
   changes: PointChangeSummary[]
 }
 export interface AnswerResponse {

@@ -266,12 +266,9 @@ class ChatTurnKind:
             raise TurnRejected(exc.detail) from exc
 
     def failure(self, error: Exception) -> TurnRejected | None:
-        rejection = provider_rejection(error)
-        if rejection is not None:
-            return rejection
         if is_image_rejection_failure(error):
             return TurnRejected(IMAGE_REJECTION_MESSAGE)
-        return None
+        return provider_rejection(error)
 
     def finish(self, turn: Turn, plan: TurnPlan, outcome: TurnOutcome, live: Callable[[], bool]) -> TurnOutcome:
         document = turn.request.get("document_scope")

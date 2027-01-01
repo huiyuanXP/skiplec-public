@@ -1,6 +1,7 @@
 """Host daemon client: explicit failures, protocol, run payloads and cancellation."""
 
 import json
+import socket
 import threading
 
 import httpx
@@ -71,6 +72,30 @@ def test_daemon_not_running_is_an_explicit_unavailable_error(tmp_path, error_fac
     assert "not running" in str(exc.value)
     assert "npm run -s skiplec -- daemon start" in str(exc.value)
     assert "http://daemon.test" in str(exc.value)
+
+
+def test_dns_resolution_failure_points_to_host_gateway_instead_of_daemon_start(tmp_path):
+    def dns_handler(request: httpx.Request) -> httpx.Response:
+        try:
+            raise socket.gaierror(-2, "Name or service not known")
+        except socket.gaierror as cause:
+            raise httpx.ConnectError("getaddrinfo failed", request=request) from cause
+
+    with pytest.raises(AgentProviderError) as exc:
+        _client(tmp_path, dns_handler).run(provider="codex", model="gpt-5.6-luna", prompt="hello")
+    message = str(exc.value)
+    assert exc.value.code == "provider_unavailable"
+    assert exc.value.retryable is True
+    assert "SKIPLEC_HOST_GATEWAY" in message
+    assert "daemon.test" in message
+    assert "daemon start" not in message
+
+    def refused_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    with pytest.raises(AgentProviderError) as refused:
+        _client(tmp_path, refused_handler).run(provider="codex", model="gpt-5.6-luna", prompt="hello")
+    assert "daemon start" in str(refused.value)
 
 
 @pytest.mark.parametrize("error", [httpx.RemoteProtocolError("peer closed"), httpx.ReadError("reset")])

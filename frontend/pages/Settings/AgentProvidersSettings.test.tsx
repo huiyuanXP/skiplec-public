@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfilesProvider } from '../../contexts/ProfilesContext'
 import { onModelConfigChange } from '../../lib/modelConfigSync'
+import { explainBlock } from '../../lib/modelCatalog'
+import type { ProviderErrorTranslate } from '../../lib/providerErrors'
 import type { AgentProvider } from '../../services/api'
 import { AgentProvidersSettings } from './AgentProvidersSettings'
 
@@ -183,30 +185,46 @@ describe('AgentProvidersSettings', () => {
     expect(input).toHaveValue('')
   })
 
-  it('maps a known unavailable code to localized recovery steps with the daemon start command', async () => {
-    api.getAgentProviders.mockResolvedValueOnce({
-      providers: [
-        piProvider,
-        {
-          ...claudeProvider,
-          available: false,
-          unavailable_code: 'provider_unavailable',
-          unavailable_reason: 'The Skiplec daemon is not running at http://host.docker.internal:17890.',
-          models: [],
-        },
-      ],
-    })
-    renderProviders()
+  it.each([
+    [
+      'en',
+      'The Skiplec container cannot resolve host.docker.internal. Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.',
+    ],
+    [
+      'zh',
+      'Skiplec 容器解析不到 host.docker.internal。请在 deploy/.env 里把 SKIPLEC_HOST_GATEWAY 设为宿主机地址，再重新执行启动命令。',
+    ],
+  ] as const)(
+    'shows the backend unavailable reason in %s and matches explainBlock for the same source',
+    async (language, expected) => {
+      await i18n.changeLanguage(language)
+      const reason =
+        'The Skiplec container cannot resolve host.docker.internal. Set SKIPLEC_HOST_GATEWAY in deploy/.env to the host address and run the start command again.'
+      api.getAgentProviders.mockResolvedValueOnce({
+        providers: [
+          piProvider,
+          {
+            ...claudeProvider,
+            available: false,
+            unavailable_code: 'provider_unavailable',
+            unavailable_reason: reason,
+            models: [],
+          },
+        ],
+      })
+      renderProviders()
 
-    expect(
-      await screen.findByText(
-        'The Skiplec daemon is not running. Start it on the host (in the Skiplec folder): npm run -s skiplec -- daemon start',
-      ),
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/host\.docker\.internal/)).not.toBeInTheDocument()
-    expect(screen.getByText('Unavailable')).toBeInTheDocument()
-    expect(screen.getByText('No models in the catalog yet.')).toBeInTheDocument()
-  })
+      const t: ProviderErrorTranslate = (key, options) => i18n.t(key, options)
+      const explanation = explainBlock({ code: 'provider_unavailable', reason }, t)
+      expect(explanation).toBe(expected)
+      expect(await screen.findByText(explanation)).toBeInTheDocument()
+      expect(screen.queryByText(/daemon is not running|daemon 未运行/i)).not.toBeInTheDocument()
+      expect(screen.getByText(language === 'zh' ? '不可用' : 'Unavailable')).toBeInTheDocument()
+      expect(
+        screen.getByText(language === 'zh' ? '目录中还没有模型。' : 'No models in the catalog yet.'),
+      ).toBeInTheDocument()
+    },
+  )
 
   it('shows the raw unavailable reason for an unknown code', async () => {
     api.getAgentProviders.mockResolvedValueOnce({

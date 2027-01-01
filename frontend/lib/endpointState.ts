@@ -1,5 +1,6 @@
 import { IS_LOCAL_AUTH_MODE } from '../contexts/AuthContext'
 import type { ProviderErrorTranslate } from './providerErrors'
+import { explainBlock, modelBlock, type ModelCatalogSources } from './modelCatalog'
 import type { EndpointConfig, ModelDefaultEntry } from '../services/api'
 
 const AGENT_SOURCE_PREFIX = 'agent:'
@@ -49,22 +50,46 @@ const INVALID_REASON_KEYS: Record<string, string> = {
   model_unavailable: 'Model unavailable',
 }
 
+export interface InvalidatedDefaultCatalog {
+  purpose?: string
+  sources?: ModelCatalogSources
+  catalogReady?: boolean
+}
+
 export function invalidatedDefaultNotice(
   entry: ModelDefaultEntry | undefined,
   t: ProviderErrorTranslate,
   fallbackName?: string,
+  catalog: InvalidatedDefaultCatalog = {},
 ): string | null {
   const saved = entry?.invalidated
   if (!saved) return null
+  const block =
+    catalog.catalogReady && catalog.purpose && saved.endpoint_id
+      ? modelBlock(catalog.sources ?? [], catalog.purpose, saved.endpoint_id, saved.model)
+      : null
+  const reason = block
+    ? explainBlock(block, t)
+    : t(INVALID_REASON_KEYS[saved.reason] ?? saved.reason)
+  const retained = Boolean(retainedInvalidatedDefault(entry))
+  const values = {
+    profile: saved.profile_name || fallbackName,
+    model: saved.model,
+    reason,
+  }
+  if (/[.。]$/.test(reason)) {
+    return t(
+      retained
+        ? 'Saved default {{profile}} / {{model}} is unavailable: {{reason}}'
+        : 'Saved default {{profile}} / {{model}} is unavailable: {{reason}} Using the automatic default.',
+      values,
+    )
+  }
   return t(
-    retainedInvalidatedDefault(entry)
+    retained
       ? 'Saved default {{profile}} / {{model}} is unavailable ({{reason}}). Choose another model.'
       : 'Saved default {{profile}} / {{model}} is unavailable ({{reason}}). Using the automatic default.',
-    {
-      profile: saved.profile_name || fallbackName,
-      model: saved.model,
-      reason: t(INVALID_REASON_KEYS[saved.reason] ?? saved.reason),
-    },
+    values,
   )
 }
 

@@ -192,11 +192,11 @@ def _request(case, client, uid, folder, monkeypatch, *, use_saved=False):
     if case == "relation":
         monkeypatch.setattr("app.knowledge_map.relation_routes._require_scope", lambda *_: None)
         if not use_saved:
-            monkeypatch.setattr("app.knowledge_map.relation_routes.resolve_model_default", lambda *a, **kw: saved)
+            monkeypatch.setattr("app.knowledge_map.relation_routes.require_model_default", lambda *a, **kw: saved)
         return "/api/knowledge-map/relation-searches", {"json": {"scope_type": "note", "scope_id": "dispatch"}}
     if case == "quiz":
         if not use_saved:
-            monkeypatch.setattr("app.learning.model_call.resolve_model_default", lambda *a, **kw: saved)
+            monkeypatch.setattr("app.learning.model_call.require_model_default", lambda *a, **kw: saved)
         text = "## Intro\nA lecture."
         monkeypatch.setattr(
             "app.learning.quiz_service.QuizService._note", lambda _, task_id: NoteText(task_id, "Intro", text)

@@ -125,6 +125,7 @@ function knowledgeApi(note) {
           answers_truncated: false,
           explanation: stored,
           explanation_unavailable: false,
+          explaining: false,
           changes: [],
         },
       }
@@ -564,7 +565,7 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
     if (path === endpoint) {
       assert.ok(added)
       return {
-        json: { ...accepted, answers: [], explanation: null, explanation_unavailable: false, changes: [] },
+        json: { ...accepted, answers: [], explanation: null, explanation_unavailable: false, explaining: false, changes: [] },
       }
     }
     if (method === 'GET' && path === '/api/knowledge-map/relation-suggestions') {

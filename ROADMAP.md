@@ -7,12 +7,11 @@ This page shows where Skiplec is heading, not a schedule or a promise. If you wa
 ## What we are working on
 
 - **Open and stabilize the single-user Docker edition.** Making the public release solid is the current focus. Fixing problems that users report comes first.
-- **Plugin foundation.** A plugin today ships only its UI. The work goes in four steps:
-  1. **Plugin backend.** A plugin can bring its own backend and use notes, models and other capabilities through the SDK, so developers can build features with real logic.
-  2. **Cheat sheets become a standalone plugin.** You can turn cheat sheets on or off on their own, and the core app stays focused on notes.
-  3. **Vibe Study becomes a standalone plugin.** Vibe Study explains a topic step by step and lets you branch off with follow-up questions; as a standalone plugin you can turn it on or off and update it on its own.
-  4. **Third-party plugins.** Install plugins written by others. This comes with a development template, documentation and a stable plugin interface, so plugins keep working across releases.
-- **Chat with external agents.** Chat answers with the built-in agent. Local agents such as Claude Code and Codex can already handle single tasks like outlines, one-shot note generation and paper translation; the next step is letting Chat hold conversations with them.
+- **Plugin foundation.** A plugin can bring its own backend and use notes, models and other capabilities through the SDK; see the [plugin guide](plugins/README.md). Three steps come next:
+  1. **Cheat sheets become a standalone plugin.** You can turn cheat sheets on or off on their own, and the core app stays focused on notes.
+  2. **Vibe Study becomes a standalone plugin.** Vibe Study explains a topic step by step and lets you branch off with follow-up questions; as a standalone plugin you can turn it on or off and update it on its own.
+  3. **Third-party plugins.** Install plugins written by others. This comes with a development template, documentation and a stable plugin interface, so plugins keep working across releases.
+- **Let Chat edit notes.** Chat can answer with the built-in agent or with local agents such as Claude Code and Codex, and it reads your course materials. The next step is letting it edit the current note, while you decide whether it may only read, propose changes first, or edit directly with undo.
 
 ## Where help is welcome
 

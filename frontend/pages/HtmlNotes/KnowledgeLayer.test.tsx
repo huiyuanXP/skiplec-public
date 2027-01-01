@@ -85,7 +85,7 @@ function found(...matches: KnowledgeMatch[]) {
 }
 
 function detail(overrides: Partial<KnowledgePointDetail> = {}): KnowledgePointDetail {
-  return { ...point(), answers: [], answers_truncated: false, explanation: null, explanation_unavailable: false, changes: [], ...overrides }
+  return { ...point(), answers: [], answers_truncated: false, explanation: null, explanation_unavailable: false, explaining: false, changes: [], ...overrides }
 }
 
 const openPanel = vi.fn()

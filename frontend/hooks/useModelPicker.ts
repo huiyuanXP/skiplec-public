@@ -113,7 +113,11 @@ export function useModelPicker({
   const invalidatedSourceLabel = invalidatedSource
     ? findSource(sources, invalidatedSource)?.label ?? invalidatedSource
     : undefined
-  const defaultInvalidatedNotice = invalidatedDefaultNotice(defaultEntry, t, invalidatedSourceLabel)
+  const defaultInvalidatedNotice = invalidatedDefaultNotice(defaultEntry, t, invalidatedSourceLabel, {
+    purpose,
+    sources,
+    catalogReady: status === 'ready',
+  })
 
   const savedDefaultMatches = Boolean(
     defaultEntry?.source === 'saved' &&

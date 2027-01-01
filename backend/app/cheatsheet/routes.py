@@ -17,14 +17,13 @@ from app.cheatsheet.artifacts import SheetArtifacts, SheetMeta
 from app.cheatsheet.service import CheatSheetService, EmptyScopeError, Scope, ScopeNotFoundError, ScopeType
 from app.cheatsheet.tasks import DispatchError, start_generation
 from app.document_parsing.helpers import (
-    USER_NOTE_GENERATION_MODELS,
     check_negative_balance,
     validate_user_model_access,
 )
 from app.kernel.note_source import UserNoteSource
 from app.learning.knowledge_backend import get_knowledge_store
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_defaults_service import resolve_model_default
+from app.llm.model_defaults_service import require_model_default
 from app.notes import trash
 from app.notes.trash_store import get_trash_store
 from app.shared.content_disposition import content_disposition
@@ -117,10 +116,10 @@ def generate_sheet(
         model = body.model
         provider = body.provider or ""
     else:
-        saved = resolve_model_default(
+        saved = require_model_default(
             current_user.clerk_user_id, current_user.username, "cheatsheet", role=current_user.effective_role
         )
-        model = saved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
+        model = saved.model
         provider = body.provider or saved.endpoint_id
     provider = resolve_endpoint_for_dispatch(current_user.clerk_user_id, provider, model)
     validate_user_model_access(current_user.effective_role, model, "note_generation", provider)

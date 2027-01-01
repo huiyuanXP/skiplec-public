@@ -15,11 +15,11 @@ from fastapi import HTTPException
 
 from app.auth.dependencies import CurrentUser
 from app.core.config import settings
-from app.document_parsing.helpers import USER_NOTE_GENERATION_MODELS, validate_user_model_access
+from app.document_parsing.helpers import validate_user_model_access
 from app.gateway.billing import TokenUsage, token_usage
 from app.gateway.capabilities import Capability
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_defaults_service import resolve_model_default
+from app.llm.model_defaults_service import require_model_default
 from app.llm.purpose_registry import get_purpose
 from app.llm.reply import reply_problem
 
@@ -53,8 +53,8 @@ def purpose_model(
     if not model:
         if not definition.defaultable:
             raise HTTPException(status_code=422, detail="This purpose requires an explicit model")
-        saved = resolve_model_default(user.clerk_user_id, user.username, purpose, role=user.effective_role)
-        model = saved.model or USER_NOTE_GENERATION_MODELS[0]["id"]
+        saved = require_model_default(user.clerk_user_id, user.username, purpose, role=user.effective_role)
+        model = saved.model
         provider = provider or saved.endpoint_id
     endpoint = resolve_endpoint_for_dispatch(user.clerk_user_id, provider, model, needs=Capability(definition.needs))
     if definition.platform_note_models or settings.is_hosted_mode:
@@ -75,9 +75,17 @@ def call_model(
     plugin: str = "",
     task_id: str | None = None,
     timeout: float = MODEL_TIMEOUT_SECONDS,
+    deadline: float | None = None,
 ) -> str:
     text, _ = complete(
-        choice, messages, purpose=purpose, max_tokens=max_tokens, plugin=plugin, task_id=task_id, timeout=timeout
+        choice,
+        messages,
+        purpose=purpose,
+        max_tokens=max_tokens,
+        plugin=plugin,
+        task_id=task_id,
+        timeout=timeout,
+        deadline=deadline,
     )
     return text
 
@@ -91,9 +99,12 @@ def complete(
     plugin: str = "",
     task_id: str | None = None,
     timeout: float = MODEL_TIMEOUT_SECONDS,
+    deadline: float | None = None,
 ) -> tuple[str, TokenUsage]:
     """The reply and usage of one completion, billed once by the gateway under `purpose`.
 
+    `deadline` is an absolute `time.monotonic()` instant that bounds the whole call, including
+    the retry without reasoning_effort.
     Raises GatewayError (including 402 insufficient balance) when the gateway refuses or the
     call fails, and ModelReplyError when the reply was truncated, refused, failed, had no
     message, or is empty.
@@ -130,6 +141,7 @@ def complete(
             max_tokens=max_tokens,
             temperature=0.3,
             timeout=timeout,
+            deadline=deadline,
             **extra,
         )
     except GatewayError as exc:
@@ -142,6 +154,7 @@ def complete(
             max_tokens=max_tokens,
             temperature=0.3,
             timeout=timeout,
+            deadline=deadline,
             **extra,
         )
     problem = reply_problem(response)

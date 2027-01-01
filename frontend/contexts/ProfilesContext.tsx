@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { endpointSignature } from '../lib/endpointState'
 import { captureError } from '../lib/errors'
-import { announceModelConfigChange } from '../lib/modelConfigSync'
+import { announceModelConfigChange, onModelConfigChange } from '../lib/modelConfigSync'
 import { apiService } from '../services/api'
 import { ApiError } from '../services/api/client'
 import { useEndpointConfig } from './EndpointConfigContext'
@@ -51,12 +51,14 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
   const [error, setError] = useState<string | null>(null)
   const requestRef = useRef(0)
   const pendingRef = useRef(false)
+  const loadedRef = useRef(false)
+  const ownChangeRef = useRef(false)
   const signature = endpointSignature(useEndpointConfig().endpoints)
 
   const refresh = useCallback(async (): Promise<void> => {
     const request = ++requestRef.current
     pendingRef.current = true
-    setLoading(true)
+    if (!loadedRef.current) setLoading(true)
     try {
       const [providerResponse, profileResponse] = await Promise.all([
         apiService.getAgentProviders(),
@@ -66,6 +68,7 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
       setProviders(providerResponse.providers)
       setProfiles(sortProfiles(profileResponse.profiles))
       setError(null)
+      loadedRef.current = true
     } catch (loadError: unknown) {
       if (request !== requestRef.current) return
       setError(captureError(loadError, 'agent-profiles-load'))
@@ -90,6 +93,19 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
     }
   }, [refresh, signature])
 
+  useEffect(() => {
+    return onModelConfigChange(() => {
+      if (!ownChangeRef.current) void refresh()
+    })
+  }, [refresh])
+
+  // The caller applies its own saved value, so this tab's listener skips the reload.
+  const announceOwnChange = useCallback((): void => {
+    ownChangeRef.current = true
+    announceModelConfigChange()
+    ownChangeRef.current = false
+  }, [])
+
   const saveProfile = useCallback(
     async (profileId: string | null, input: ProfileInput): Promise<Profile> => {
       let saved: Profile
@@ -102,14 +118,14 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
         }
         throw saveError
       }
-      announceModelConfigChange()
+      announceOwnChange()
       restartPendingRefresh()
       setProfiles((current) =>
         sortProfiles([...current.filter((profile) => profile.profile_id !== saved.profile_id), saved]),
       )
       return saved
     },
-    [restartPendingRefresh],
+    [announceOwnChange, restartPendingRefresh],
   )
 
   const deleteProfile = useCallback(
@@ -123,24 +139,24 @@ export function ProfilesProvider({ children }: { children: ReactNode }): JSX.Ele
         }
         throw deleteError
       }
-      announceModelConfigChange()
+      announceOwnChange()
       restartPendingRefresh()
       setProfiles((current) => current.filter((profile) => profile.profile_id !== profileId))
     },
-    [restartPendingRefresh],
+    [announceOwnChange, restartPendingRefresh],
   )
 
   const updateProvider = useCallback(
     async (providerId: string, update: AgentProviderUpdateRequest): Promise<AgentProvider> => {
       const saved = await apiService.updateAgentProvider(providerId, update)
-      announceModelConfigChange()
+      announceOwnChange()
       restartPendingRefresh()
       setProviders((current) =>
         current.map((provider) => (provider.provider_id === saved.provider_id ? saved : provider)),
       )
       return saved
     },
-    [restartPendingRefresh],
+    [announceOwnChange, restartPendingRefresh],
   )
 
   const value = useMemo<ProfilesContextType>(

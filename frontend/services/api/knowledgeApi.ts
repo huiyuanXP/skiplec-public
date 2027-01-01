@@ -83,6 +83,8 @@ export interface KnowledgePointDetail extends KnowledgePoint {
   answers_truncated: boolean
   explanation: PointExplanation | null
   explanation_unavailable: boolean
+  /** True while an explanation is being written; a request with this response's explanation id as `replaces` waits for that writing. */
+  explaining: boolean
   changes: PointChangeSummary[]
 }
 

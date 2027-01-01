@@ -8,7 +8,7 @@ English · [简体中文](README.zh-CN.md)
 
 | File | Responsibility |
 | --- | --- |
-| `operations.py` | `note.enrich` checks the note and transcript, checks for duplicate tasks and the model selection under the submit lock, creates a `note_enrichment` task, and dispatches after releasing the lock |
+| `operations.py` | `note.enrich` checks the note and transcript, resolves the model and source with `writer_choice` (the newest writer pair, the legacy `run.json` model on the default endpoint, or the `note_generation` purpose default), checks for duplicate tasks under the submit lock, creates a `note_enrichment` task, and dispatches after releasing the lock |
 | `pipeline.py` | `load_enrich_inputs` pins the source snapshot. `record_original` registers the original draft checkpoint. `enrich_note` prepares `RecipeInputs` from the passed original snapshot, runs the pipeline, calls `before_save` before writing back, and saves the note text and manifest. `enrichment_progress` converts progress |
 | `recipe.py` | Registers the same-named recipe and goal, defines the four steps, reply validation, fallback results, `AlignmentCheckpoint` and `ChapterCheckpoint`, and describes chapter results with `ChapterEnrichment` |
 | `align.py` | `build_align_messages` builds the alignment request. `repair_alignment` clamps time ranges, `proportional_alignment` splits the recording across chapters by text length, and `segments_in` returns transcript segments that overlap a time range |

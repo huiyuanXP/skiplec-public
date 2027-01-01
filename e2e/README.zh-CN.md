@@ -25,7 +25,7 @@ Chromium 在所在主机的任何网卡增减地址时，会用 `net::ERR_NETWOR
 | `pnpm run test:workbench-smoke chat-document` | 在当前文档上传长文本附件并发送 | 核对上传全文和回合的 `document_scope`（`kind: "html_note"`、`task_id`、`file_name`）、问题与附件。`read_current_document` 从运行中更新为完成，随后显示 `get_page_text`。刷新后保留两个步骤、附件、来源截断标记与整体提示。 |
 | `pnpm run test:workbench-smoke chat-resume` | 生成中刷新、切换笔记、双标签页同步、断网恢复、停止和失联重试 | 刷新与切回时显示已生成文字，两个标签页同步问题、部分回答和完整回答。离线请求失败后按 `after` 续读。停止与失联都显示原因、部分回答和 Retry，重试只替换对应回答。每个 `turn_id` 只启动一次。 |
 | `pnpm run test:workbench-smoke chat-default-model` | 挂起模型目录和默认模型请求、模拟默认模型读取失败并重试、从旧会话新建 Chat、两轮之间修改用户指令 | 模型目录挂起时按 Enter 不发送并提示默认模型仍在加载，目录到达后发送已保存的模型及其 Endpoint。默认模型加载中或读取失败时保留输入并提示原因，加载完成或点击 Retry 后可发送。旧会话沿用原模型与来源，New Chat 恢复默认模型，两轮请求均省略 `custom_instruction`。 |
-| `pnpm run test:workbench-smoke model-picker` | 模型选择器：两个 Endpoint 提供同名模型，搜索后键盘选第二个来源并发送；另一标签页在 Endpoint 设置移除该来源的模型 | 搜索后两个来源各列一个模型，按 ArrowDown、Enter 选中第二个来源，发送请求的 `model` 与 `provider` 分别是对应模型和第二个 Endpoint；另一标签页保存后，第一个标签页的选择器把所选模型标为 `Model unavailable`，说明中带来源与模型，并只保留另一个来源的同名模型。 |
+| `pnpm run test:workbench-smoke model-picker` | 模型选择器：两个 Endpoint 提供同名模型，目录里有离线的外部 Agent，搜索后键盘选第二个来源并发送；另一标签页停用再启用该 Endpoint，然后在 Endpoint 设置移除其模型 | 搜索 `claude` 列出离线 Agent 分组及 daemon 原因和启动命令；搜索后两个来源各列一个模型，按 ArrowDown、Enter 选中第二个来源，发送请求的 `model` 与 `provider` 分别是对应模型和第二个 Endpoint；另一标签页停用第二个 Endpoint 后打开的选择器移除它，启用后恢复；另一标签页保存移除模型后，第一个标签页的选择器把所选模型标为 `Model unavailable`，说明中带来源与模型，并只保留另一个来源的同名模型。 |
 | `pnpm run test:workbench-smoke chat-early-input` | 笔记列表与论文列表返回前就在 Chat 输入并加附件、刷新、从设置页返回、列表返回 500 后重试 | 列表返回前按 Enter 不发送，提示笔记或论文仍在加载，文字、附件和光标位置保留；列表到达后正文打开、输入框保持焦点，发送归到打开的笔记。刷新后恢复原会话并接着发送；从设置页返回后的输入归到打开的笔记；列表 500 时 Chat 显示 alert 与 Retry，重试后恢复并发送。论文发送的 `create.note_id` 是 `paper/<taskId>`。 |
 | `pnpm run test:workbench-smoke add-to-chat` | 右侧停在 Vibe Study 时拖选正文并从选区工具栏“Add to Chat”，切换到 Vibe 再切回 Chat，Chat 在左栏、与 Vibe Study 上下分栏时各添加一次，仅鼠标拖选不点按钮，390×844 窄屏重新打开页面后添加 | 添加后 Chat 可见（窄屏为 Chat 抽屉），“Context added” 显示所选文字，焦点在 `#chat-input`，直接键入落在输入框；切换后 Vibe Study 的标签与内容、Chat 的引用与草稿保持；左栏与分栏布局不变；仅拖选出现确认弹窗且已附引用不变。 |
 | `pnpm run test:workbench-smoke database-resume` | 数据库恢复期间的保存、Chat、分享页与取消生成：接口先返回 503 `Database is resuming` 与 `Retry-After` | 编辑器键盘输入后连续两次 503，`PUT` 共 3 次且三次请求体相同，`note.writes` 1 条且状态 200，正文含新文字，期间无保存失败提示，最终显示已保存；等待恢复期间继续输入并立即刷新，最新正文以同一版本号写入，刷新后仍在；保存先收到 503、重试请求被接口扣住时继续输入并刷新，旧请求与关页请求依次写入（`note.writes` 两次 200），关页请求带在途请求的版本和正文 sha256，重新加载后显示最新文字；Chat 按 `Retry-After` 等待，两次重试与首次提交的路径和请求体一致，只启动一个回合，固定回复只出现一次且无 `Proxy error`；分享页等待期间保持 `/shared/share-smoke`，随后显示正文且请求共 3 次；Chat 提交遇到 503 时点击 `Stop generating`，停止核对请求返回 404，界面显示 `Stopped` 且发送按钮恢复，等过 `Retry-After` 后提交保持 1 次、没有启动回合；点击 `Retry` 后共 3 次提交（第 2 次仍 503）、三次路径与请求体一致，回合只启动一次并显示第二个答案，问题在界面上只多出一条。 |
@@ -112,7 +112,7 @@ Chromium 在所在主机的任何网卡增减地址时，会用 `net::ERR_NETWOR
 | 文件 | 覆盖 |
 | --- | --- |
 | `workbench-chat-turns.mjs`、`workbench-chat-resume.mjs` | 共用内存会话、消息树、活动回合与 SSE 事件；会话保存模型、来源与思考强度。场景控制分段输出和终态，检查续读、停止、重试与跨标签页同步。 |
-| `workbench-model-picker.mjs` | 模型选择器双来源搜索与键盘选择、发送来源核对、跨标签页模型停用同步 |
+| `workbench-model-picker.mjs` | 模型选择器双来源搜索与键盘选择、离线 Agent 按名称搜索并显示原因、发送来源核对、跨标签页 Endpoint 停用与启用及模型停用同步 |
 | `workbench-fixture.mjs` 模型目录 | 由默认 Endpoint 生成 `/api/settings/model-catalog`，`/api/settings/model-defaults` 每项带 `thinking`；`modelCatalogFor` 供多来源场景构造目录 |
 | `workbench-wait.mjs` | 工作台场景共用的自动重试断言 `expect`、停稳后取坐标的 `stableBox`、按坐标或目标元素拖动的 `drag`、滚轮滚动后验证目标可见并点击的 `wheelAndClick`、用键盘展开章节目录的 `openOutline` 与按选中状态打开面板的 `showPanel`，用法见[场景怎样等待](#场景怎样等待) |
 | `readme-screenshots.mjs` | 运行 `scripts/heavy.sh node e2e/readme-screenshots.mjs`，用自制的 `sample-slides.pdf` 和双语笔记重拍 README 的四张明暗主题 WebP 截图。 |

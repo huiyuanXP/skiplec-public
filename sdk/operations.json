@@ -11048,6 +11048,9 @@
           "explanation_unavailable": {
             "type": "boolean"
           },
+          "explaining": {
+            "type": "boolean"
+          },
           "changes": {
             "items": {
               "$ref": "#/$defs/PointChangeSummary"
@@ -11078,6 +11081,7 @@
           "answers_truncated",
           "explanation",
           "explanation_unavailable",
+          "explaining",
           "changes"
         ],
         "title": "PointDetailResponse",

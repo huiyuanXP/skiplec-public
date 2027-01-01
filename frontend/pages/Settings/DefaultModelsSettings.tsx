@@ -126,7 +126,11 @@ export function DefaultModelsSettings({ active = true }: { active?: boolean } = 
                     data-testid={`default-invalidated-${purpose}`}
                     className="mt-1 break-words text-sm text-muted-foreground"
                   >
-                    {invalidatedDefaultNotice(entry, t, sourceName(invalidated.endpoint_id))}
+                    {invalidatedDefaultNotice(entry, t, sourceName(invalidated.endpoint_id), {
+                      purpose,
+                      sources,
+                      catalogReady,
+                    })}
                   </p>
                 )}
               </div>

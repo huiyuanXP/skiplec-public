@@ -28,6 +28,21 @@ const backup = {
   is_active: false,
 }
 const answer = (question) => 'Reply to ' + question
+const DAEMON_OFFLINE =
+  "The Skiplec daemon is not running at http://host.docker.internal:17890 (connection refused). Start it on the host with 'npm run -s skiplec -- daemon start'."
+const offlineAgent = {
+  source: 'agent:claude',
+  provider_id: 'claude',
+  endpoint_id: '',
+  label: 'Claude Code',
+  kind: 'agent',
+  driver: '',
+  is_default: false,
+  usable: false,
+  code: 'provider_unavailable',
+  reason: DAEMON_OFFLINE,
+  models: [],
+}
 
 export default async function modelPicker({ page, context, open, api }) {
   const { submissions } = chatTurns(api, (turn) => turn.reply(answer(turn.body.user_message.content)))
@@ -60,9 +75,18 @@ export default async function modelPicker({ page, context, open, api }) {
       return { json: { models: liveModels } }
     }
     if (method === 'GET' && path === '/api/settings/model-catalog') {
-      return { json: modelCatalogFor(endpoints) }
+      const catalog = modelCatalogFor(endpoints)
+      return { json: { ...catalog, sources: [...catalog.sources, offlineAgent] } }
     }
     if (method === 'GET' && path === '/api/settings/model-defaults') return defaults
+    const enabledMatch = /^\/api\/config\/endpoints\/([^/]+)\/enabled$/.exec(path)
+    if (method === 'POST' && enabledMatch) {
+      const endpointId = decodeURIComponent(enabledMatch[1])
+      const enabled = request.postDataJSON().enabled === true
+      const updated = { ...endpoints.find((item) => item.endpoint_id === endpointId), enabled }
+      endpoints = endpoints.map((item) => (item.endpoint_id === endpointId ? updated : item))
+      return { json: updated }
+    }
     if (method === 'POST' && path === '/api/config/endpoints') {
       const body = request.postDataJSON()
       const existing = endpoints.find((item) => item.endpoint_id === body.endpoint_id)
@@ -100,8 +124,12 @@ export default async function modelPicker({ page, context, open, api }) {
 
     const search = page.getByRole('combobox', { name: 'Search models' })
     await search.waitFor()
-    await search.fill('shared')
     const listbox = page.getByRole('listbox', { name: 'Models' })
+    await search.fill('claude')
+    const offlineGroup = listbox.getByRole('group', { name: /Claude Code/ })
+    await expect(offlineGroup, 'An offline Agent is found by name').toBeVisible()
+    await expect(offlineGroup, 'The offline Agent shows its real reason').toContainText(DAEMON_OFFLINE)
+    await search.fill('shared')
     await expect(listbox.getByRole('option'), 'Both Endpoints offer the shared model').toHaveCount(2)
     await expect(search, 'The first match is active after searching').toHaveAttribute('aria-activedescendant', /.+/)
     await search.press('ArrowDown')
@@ -128,6 +156,14 @@ export default async function modelPicker({ page, context, open, api }) {
       await other.goto('/setting?section=models')
       const backupRow = other.getByRole('list', { name: 'Endpoints' }).getByRole('button', { name: /Backup endpoint/ })
       await backupRow.click()
+      const pickerSwitch = other.getByRole('switch', { name: 'Show in model pickers' })
+      await expect(pickerSwitch, 'The backup Endpoint is shown in pickers').toBeChecked()
+      await pickerSwitch.click()
+      await expect(pickerSwitch, 'The backup Endpoint is disabled').not.toBeChecked()
+      await expect(listbox.getByRole('group', { name: /Backup endpoint/ }), 'The open picker removes the disabled Endpoint').toHaveCount(0)
+      await pickerSwitch.click()
+      await expect(pickerSwitch, 'The backup Endpoint is enabled again').toBeChecked()
+      await expect(listbox.getByRole('group', { name: /Backup endpoint/ }), 'The open picker restores the enabled Endpoint').toBeVisible()
       const sharedModel = other.getByRole('checkbox', { name: 'Shared model', exact: true })
       await expect(sharedModel, 'Backup endpoint has the shared model selected').toBeChecked()
       await sharedModel.uncheck()

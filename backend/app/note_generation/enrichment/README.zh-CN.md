@@ -8,7 +8,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `operations.py` | `note.enrich` 检查笔记和转写，在提交锁内检查重复任务与模型选择，创建 `note_enrichment` 任务，释放锁后派发 |
+| `operations.py` | `note.enrich` 检查笔记和转写，经 `writer_choice` 解析模型与来源（最新写稿配对、旧笔记 `run.json` 模型搭配默认 Endpoint，或 `note_generation` 用途默认），在提交锁内检查重复任务，创建 `note_enrichment` 任务，释放锁后派发 |
 | `pipeline.py` | `load_enrich_inputs` 固定来源快照。`record_original` 登记原稿检查点。`enrich_note` 使用传入的原稿快照准备 `RecipeInputs`、执行流程、在写回前调用 `before_save`、保存正文和清单。`enrichment_progress` 转换进度 |
 | `recipe.py` | 登记同名 Recipe 和 Goal，定义四步处理、回复验收、保底结果、`AlignmentCheckpoint` 与 `ChapterCheckpoint`，用 `ChapterEnrichment` 描述章节结果 |
 | `align.py` | `build_align_messages` 构造对齐请求。`repair_alignment` 修整时间段，`proportional_alignment` 按章长分配录音，`segments_in` 取与时间段相交的转写 |

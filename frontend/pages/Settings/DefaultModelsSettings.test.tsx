@@ -72,3 +72,28 @@ it('keeps an auto-created profile unnamed', () => {
 
   expect(screen.queryByText(/来自 Profile/)).not.toBeInTheDocument()
 })
+
+it('shows why a saved default was invalidated with a short phrase', () => {
+  state.defaults = {
+    chat: {
+      profile_id: 'p-old',
+      profile_name: '旧配置',
+      endpoint_id: 'gone',
+      model: 'gone-model',
+      thinking: '',
+      source: 'fallback',
+      invalidated: {
+        profile_id: 'p-old',
+        profile_name: '旧配置',
+        endpoint_id: 'gone',
+        model: 'gone-model',
+        reason: 'endpoint_missing',
+      },
+    },
+  }
+  render(<DefaultModelsSettings />)
+
+  expect(screen.getByTestId('default-invalidated-chat')).toHaveTextContent(
+    '已保存的默认值 旧配置 / gone-model 不可用（Endpoint 已移除）。请选择其他模型。',
+  )
+})

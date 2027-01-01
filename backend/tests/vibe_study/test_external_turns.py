@@ -553,3 +553,29 @@ def test_external_branch_failure_lists_its_source_for_retry(account, external):
     assert first["model"] == second["model"] == "claude-opus-5-6"
     assert first["effort"] == second["effort"] == "high"
     assert all(value == 0 for value in external.forbidden.values())
+
+
+def test_self_hosted_endpoint_without_the_model_rejects_before_any_turn(account, external, store_endpoint):
+    create_note(account)
+    store_endpoint(account.clerk_user_id, "endpoint-b", model_ids=["only-a"], is_active=True)
+    client = account.client()
+
+    response = submit(
+        client,
+        TASK,
+        {"kind": "explain"},
+        turn_id="turn0001",
+        provider="endpoint-b",
+        model="deepseek-v4.1-flash",
+    )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["endpoint_id"], detail["model"]) == (
+        "model_unavailable",
+        "endpoint-b",
+        "deepseek-v4.1-flash",
+    )
+    assert store.get("turn0001", account.clerk_user_id) is None
+    assert external.runner.records() == []
+    assert external.runner.model.calls == []

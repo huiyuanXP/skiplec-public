@@ -207,6 +207,7 @@ async function run(browser, baseURL) {
           answers_truncated: false,
           explanation: null,
           explanation_unavailable: false,
+          explaining: false,
           changes: [],
         } }
       } else if (method === 'GET' && pathname === '/api/knowledge-map/points/p1/notes') {

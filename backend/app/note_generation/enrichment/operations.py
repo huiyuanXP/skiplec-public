@@ -7,13 +7,17 @@ from pydantic import Field
 from app.core.errors import capture_error
 from app.document_parsing.enrichment_job import ALREADY_ENRICHED, already_enriched
 from app.document_parsing.execution import dispatch_note_enrichment
-from app.document_parsing.helpers import check_negative_balance, validate_user_model_access
+from app.document_parsing.helpers import (
+    check_negative_balance,
+    validate_user_model_access,
+    writer_choice,
+)
 from app.document_parsing.run_liveness import settle_lost_run
 from app.document_parsing.task_service import TaskStatus, TaskType, task_manager
+from app.gateway.capabilities import Capability
 from app.kernel import operations as ops
 from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_source import agent_provider_id
-from app.note_generation.chaptered.regenerate import saved_writer_model
+from app.note_generation.chaptered.regenerate import run_writer_model
 from app.note_generation.enrichment.pipeline import TranscriptMissing, load_enrich_sources
 from app.note_generation.step_inputs import resolve_note_folder
 from app.notes import note_helpers
@@ -80,16 +84,15 @@ def enrich(request: EnrichNote, call: ops.OperationCall) -> ops.JobHandle:
                 short_id, user.clerk_user_id, task_types=[TaskType.NOTE_ENRICHMENT]
             ):
                 raise ops.conflict(_ALREADY_RUNNING)
-            agent_provider = agent_provider_id(request.provider) is not None
-            if agent_provider:
-                model = (request.model or "").strip()
-                if not model:
-                    raise ops.OperationError(
-                        "invalid_input", 422, f"Choose a model for Agent Provider '{request.provider}'."
-                    )
-            else:
-                model = request.model or saved_writer_model(folder)
-            provider = resolve_endpoint_for_dispatch(user.clerk_user_id, request.provider, model)
+            model, provider = writer_choice(
+                user,
+                short_id,
+                request.model,
+                request.provider,
+                needs=Capability.CHAT,
+                legacy_model=run_writer_model(folder),
+            )
+            provider = resolve_endpoint_for_dispatch(user.clerk_user_id, provider, model)
             validate_user_model_access(user.effective_role, model, "note_generation", provider)
             check_negative_balance(user.clerk_user_id)
             task = task_manager.create_task(

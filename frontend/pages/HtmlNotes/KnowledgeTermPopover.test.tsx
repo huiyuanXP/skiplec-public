@@ -52,6 +52,7 @@ const detail: KnowledgePointDetail = {
   answers_truncated: false,
   explanation: null,
   explanation_unavailable: false,
+  explaining: false,
   changes: [],
 }
 

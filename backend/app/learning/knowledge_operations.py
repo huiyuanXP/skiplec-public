@@ -19,6 +19,7 @@ from app.learning.explanations import (
     ExplanationUnavailableError,
     NoEarlierExplanationError,
     PointExplanations,
+    PointGoneError,
 )
 from app.learning.grading import GradingInputError, Verdict, grade_closed
 from app.learning.mastery import MasteryLevel, mastery_level
@@ -178,6 +179,8 @@ class PointDetailResponse(PointResponse):
     answers_truncated: bool
     explanation: ExplanationResponse | None
     explanation_unavailable: bool
+    # True while a request is writing this point's explanation.
+    explaining: bool
     changes: list[PointChangeSummary]
 
 
@@ -330,9 +333,10 @@ def _detail_response(
     detail: PointDetail, username: str, changes: list[PointChangeSummary]
 ) -> PointDetailResponse:
     point = detail.view.point
+    explanations = PointExplanations(username)
     unavailable = False
     try:
-        entry = PointExplanations(username).read(point)
+        entry = explanations.read(point)
     except ExplanationUnavailableError:
         logger.warning(
             "Could not read knowledge point explanation",
@@ -340,12 +344,17 @@ def _detail_response(
             exc_info=True,
         )
         entry, unavailable = None, True
+    # Checked after reading the explanation: a client joins a running write by passing the id
+    # from this response as `replaces`, so reading the id first lets it get the saved result
+    # once the write finishes instead of writing again.
+    explaining = explanations.writing(point.id)
     return PointDetailResponse(
         **point_response(detail.view).model_dump(),
         answers=[answer_response(answer) for answer in detail.answers],
         answers_truncated=detail.answers_truncated,
         explanation=entry,
         explanation_unavailable=unavailable,
+        explaining=explaining,
         changes=changes,
     )
 
@@ -687,6 +696,8 @@ def explain_point(request: ExplainPoint, call: ops.OperationCall) -> Explanation
             note=note,
             choose_model=lambda: note_generation_model(user),
         )
+    except PointGoneError:
+        raise point_not_found() from None
     except ModelReplyError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ExplanationUnavailableError as exc:

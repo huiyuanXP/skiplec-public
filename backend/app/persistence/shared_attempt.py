@@ -1,17 +1,22 @@
 """One paid step per name: a request that waits takes the holder's result or failure.
 
 The holder runs under `held_lock(name)` with an attempt row for `attempt`. A waiter reuses
-whatever the holder saved; when the holder failed after the call was metered, the waiter
-raises the same failure through `restore` without calling the model again.
+whatever the holder saved; when the holder failed after the call was metered, or with an error
+in `shared_errors`, the waiter raises the same failure through `restore` without calling the
+model again.
 """
 
 from __future__ import annotations
 
+import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TypeVar
 
+from fastapi import HTTPException
+
 from app.gateway.billing import observe_usage
+from app.gateway.errors import GatewayError
 from app.persistence import paid_attempts
 from app.persistence.locking import NamedLockTimeout, held_lock
 from app.shared.logger import get_logger
@@ -24,6 +29,65 @@ T = TypeVar("T")
 INTERRUPTED = "The earlier request ended without a result. Please try again"
 
 
+def describe_failure(exc: BaseException, known: Mapping[str, type[BaseException]]) -> str:
+    """A JSON record of the failure, so a waiting request can raise the same error."""
+    if isinstance(exc, GatewayError):
+        return json.dumps(
+            {
+                "kind": "gateway",
+                "status": exc.status_code,
+                "code": exc.code,
+                "message": exc.message,
+                "call_id": exc.call_id,
+                "reached_upstream": exc.reached_upstream,
+            }
+        )
+    name = type(exc).__name__
+    return json.dumps(
+        {
+            "kind": "known" if name in known else "unknown",
+            "type": name,
+            "message": str(exc),
+        }
+    )
+
+
+def restore_failure(text: str, known: Mapping[str, type[BaseException]]) -> BaseException:
+    """Rebuild the failure `describe_failure` recorded; plain text is an interrupted holder."""
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        return HTTPException(status_code=503, detail=text)
+    if payload.get("kind") == "gateway":
+        error = GatewayError(
+            str(payload.get("message", "")),
+            call_id=payload.get("call_id"),
+            status_code=int(payload.get("status", 502)),
+        )
+        error.code = str(payload.get("code", error.code))
+        error.reached_upstream = bool(payload.get("reached_upstream", True))
+        return error
+    message = str(payload.get("message", text))
+    error_type = known.get(str(payload.get("type")))
+    if error_type is None:
+        return RuntimeError(message)
+    return error_type(message)
+
+
+def attempt_running(name: str, attempt: str) -> bool:
+    """True while a holder is running this attempt; an abandoned row has a free lock."""
+    current = paid_attempts.read_attempt(attempt)
+    if current is None or current.outcome is not None:
+        return False
+    try:
+        with held_lock(name, wait=False):
+            return False
+    except NamedLockTimeout:
+        return True
+
+
 def share_attempt(
     name: str,
     attempt: str,
@@ -32,6 +96,7 @@ def share_attempt(
     run: Callable[[], T],
     describe: Callable[[BaseException], str],
     restore: Callable[[str], BaseException],
+    shared_errors: tuple[type[BaseException], ...] = (),
 ) -> T:
     """Return the holder's stored result, share its failure, or run and publish the result."""
     prior_id = _prior_attempt_id(attempt, name)
@@ -51,11 +116,12 @@ def share_attempt(
             try:
                 result = run()
             except BaseException as exc:
+                shared = usage.metered or isinstance(exc, shared_errors)
                 _finish_attempt(
                     attempt,
                     attempt_id,
-                    "failed" if usage.metered else None,
-                    describe(exc) if usage.metered else None,
+                    "failed" if shared else None,
+                    describe(exc) if shared else None,
                 )
                 raise
         _finish_attempt(attempt, attempt_id, "succeeded")

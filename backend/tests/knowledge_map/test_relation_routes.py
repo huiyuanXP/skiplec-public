@@ -645,13 +645,13 @@ def test_a_client_following_a_search_whose_worker_is_gone_learns_that(learner, p
 def test_two_requests_at_once_start_one_search(learner, points, dispatched, monkeypatch):
     # Both have looked for a running search and found none before either creates one.
     both_looked = Barrier(2)
-    resolve = relation_routes.resolve_model_default
+    resolve = relation_routes.require_model_default
 
     def wait_for_the_other(*args: Any, **kwargs: Any) -> Any:
         both_looked.wait(10)
         return resolve(*args, **kwargs)
 
-    monkeypatch.setattr(relation_routes, "resolve_model_default", wait_for_the_other)
+    monkeypatch.setattr(relation_routes, "require_model_default", wait_for_the_other)
     clients = [learner.client(), learner.client()]
     with ThreadPoolExecutor(2) as pool:
         answers = [response.json() for response in pool.map(search, clients)]
@@ -659,6 +659,22 @@ def test_two_requests_at_once_start_one_search(learner, points, dispatched, monk
     assert len(dispatched) == 1
     assert [answer["task_id"] for answer in answers] == dispatched * 2
     assert sorted(answer["existing"] for answer in answers) == [False, True]
+
+
+def test_missing_model_answers_422_without_creating_a_task(
+    learner, dispatched, self_hosted_edition, monkeypatch
+):
+    from app.auth.dependencies import get_current_user
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: learner.current_user)
+    learner.put_note("memory", NOTE)
+
+    response = search(learner.client())
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "model_not_configured"
+    assert dispatched == []
+    assert task_manager.get_active_tasks(learner.clerk_user_id) == {}
 
 
 def test_negative_balance_answers_402_before_a_task_exists(learner, points, dispatched):

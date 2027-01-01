@@ -14,11 +14,9 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Protocol
 
-from fastapi import HTTPException
-
-from app.gateway.errors import GatewayError
 from app.kernel.note_source import NoteText
 from app.learning import quiz_generation, quiz_judge
 from app.learning.chapters import Chapter, chapter_terms, note_chapters
@@ -69,7 +67,7 @@ from app.learning.service import (
 from app.learning.store import KnowledgeStoreError, QuestionClose
 from app.notes.note_store import note_lock
 from app.persistence.locking import NamedLockTimeout
-from app.persistence.shared_attempt import share_attempt
+from app.persistence.shared_attempt import describe_failure, restore_failure, share_attempt
 from app.shared.logger import get_logger
 from app.shared.path_helper import StorageReadError, StorageWriteError
 
@@ -142,53 +140,6 @@ _RESTORED_ERRORS: dict[str, type[BaseException]] = {
     "StorageWriteError": StorageWriteError,
     "NamedLockTimeout": NamedLockTimeout,
 }
-
-
-def _describe_failure(exc: BaseException) -> str:
-    """A JSON record of the failure, so a waiting request can raise the same error."""
-    if isinstance(exc, GatewayError):
-        return json.dumps(
-            {
-                "kind": "gateway",
-                "status": exc.status_code,
-                "code": exc.code,
-                "message": exc.message,
-                "call_id": exc.call_id,
-                "reached_upstream": exc.reached_upstream,
-            }
-        )
-    name = type(exc).__name__
-    return json.dumps(
-        {
-            "kind": "known" if name in _RESTORED_ERRORS else "unknown",
-            "type": name,
-            "message": str(exc),
-        }
-    )
-
-
-def _restore_failure(text: str) -> BaseException:
-    """Rebuild the failure `_describe_failure` recorded; plain text is an interrupted holder."""
-    try:
-        payload = json.loads(text)
-    except ValueError:
-        payload = None
-    if not isinstance(payload, dict):
-        return HTTPException(status_code=503, detail=text)
-    if payload.get("kind") == "gateway":
-        error = GatewayError(
-            str(payload.get("message", "")),
-            call_id=payload.get("call_id"),
-            status_code=int(payload.get("status", 502)),
-        )
-        error.code = str(payload.get("code", error.code))
-        error.reached_upstream = bool(payload.get("reached_upstream", True))
-        return error
-    message = str(payload.get("message", text))
-    error_type = _RESTORED_ERRORS.get(str(payload.get("type")))
-    if error_type is None:
-        return RuntimeError(message)
-    return error_type(message)
 
 
 class QuizService:
@@ -285,7 +236,12 @@ class QuizService:
             return result
 
         return share_attempt(
-            name, name, reuse=reuse, run=run, describe=_describe_failure, restore=_restore_failure
+            name,
+            name,
+            reuse=reuse,
+            run=run,
+            describe=partial(describe_failure, known=_RESTORED_ERRORS),
+            restore=partial(restore_failure, known=_RESTORED_ERRORS),
         )
 
     def _link(self, task_id: str) -> None:
@@ -429,7 +385,12 @@ class QuizService:
             )
 
         return share_attempt(
-            name, attempt, reuse=reuse, run=run, describe=_describe_failure, restore=_restore_failure
+            name,
+            attempt,
+            reuse=reuse,
+            run=run,
+            describe=partial(describe_failure, known=_RESTORED_ERRORS),
+            restore=partial(restore_failure, known=_RESTORED_ERRORS),
         )
 
     def _answer_closed(self, question: QuizQuestion, answer: str) -> Answered:
