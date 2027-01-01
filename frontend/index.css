@@ -18,7 +18,7 @@ textarea:where([lang]) {
   text-underline-offset: 3px;
 }
 
-/* Knowledge-point terms in a note body: a light underline only, mastered terms are not painted. */
+/* Knowledge-point terms in a note body: a light underline while the server marks them as needing attention. */
 ::highlight(knowledge-term) {
   text-decoration: underline dotted;
   text-decoration-color: oklch(var(--muted-foreground));

@@ -11,7 +11,7 @@ plugins/study-cards/
 └── server/skiplec_plugin_study_cards.py
 ```
 
-目录名是插件 ID。用小写字母开头，单词由小写字母和数字组成，用连字符连接，最长 64 个字符。Python 模块名全局唯一，以 `skiplec_plugin_` 开头。前端入口可选，已有的 `vibe-study/client.tsx` 与 `cheatsheet/client.tsx` 是 Cordis 插件。
+目录名是插件 ID。用小写字母开头，单词由小写字母和数字组成，用连字符连接，最长 64 个字符。Python 模块名全局唯一，以 `skiplec_plugin_` 开头。插件用 `skiplec.client.entry` 声明浏览器入口，用 `skiplec.server.module` 声明服务端工具，至少给出一项。浏览器入口是 `plugins/<id>/client.tsx`，按 Cordis 插件加载；`vibe-study` 和 `cheatsheet` 只有浏览器入口，`example` 两者都有。
 
 ## 声明入口和权限
 
@@ -82,6 +82,12 @@ contribute(server, Contributions(
 - 宿主把 `read_only_hint=True` 的公开工具登记为 `read`，只签发只读令牌，写入和调模型都会被拒绝。其余公开工具默认按 `write` 登记，设置 `destructive_hint=True` 时按 `destructive` 登记。重复执行效果相同时设 `idempotent_hint=True`。
 - 要让插件发起复习回合，在 `permissions` 中加 `agents:run` 和 `agents:read`，从写工具中调用 [`agent.start`](../backend/app/plugin_host/README.zh-CN.md#模型与会话)，`purpose` 填 `study_cards_review`。单次模型请求需要 `models:invoke`。
 - `contribute` 发布 `skiplec://contributions`。事件处理、文档验收、Recipe 步骤、`on_finish` 和 Task 指定的执行工具只供宿主调用。Task 以自己声明的名称对外提供后台任务。
+
+## 加一个前端面板
+
+在 `package.json` 中用 `"client": { "entry": "client.tsx" }` 声明浏览器入口；同时提供服务端工具时与 `server.module` 并列。入口导出 `name`、`inject: ['slots']` 和 `apply`，用 `registerWorkbenchPanel` 注册工作台面板，用 `lazyComponent` 懒加载面板组件，用 `registerMessages` 注册插件界面文案。
+
+面板通过 `ctx.skiplec`（[浏览器插件客户端](../sdk/README.zh-CN.md#浏览器插件)）调用插件的服务端工具和文档。调模型、写文档和开启 Agent 回合都放在服务端工具里，网关把用量记在插件名下。完整示例是 `plugins/example`：`client.tsx` 注册面板，`ExamplePanel.tsx` 显示题目和回答，`messages.ts` 保存界面文案。
 
 ## 在本地试用
 

@@ -33,13 +33,16 @@ const scenario = ${JSON.stringify(scenario)}
 const logFile = ${JSON.stringify(logFile)}
 const log = (entry) => fs.appendFileSync(logFile, JSON.stringify(entry) + '\\n')
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
-const threadId = 'thread-1'
+let threadId = 'thread-1'
 let turnId = 'turn-1'
+let resumed = false
 let pendingServerRequest = null
 let finishAfterResponse = false
 
 let credentialBefore = null
 try { credentialBefore = fs.readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8') } catch {}
+let sessionMarker = null
+try { sessionMarker = fs.readFileSync(process.env.CODEX_HOME + '/sessions/thread-1/rollout.json', 'utf8') } catch {}
 log({
   event: 'start',
   argv: process.argv.slice(2),
@@ -56,7 +59,43 @@ log({
   httpsProxy: process.env.HTTPS_PROXY ?? null,
   nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
   credentialBefore,
+  sessionMarker,
 })
+
+function sendUsage(last, total, usageTurnId = turnId) {
+  send({
+    method: 'thread/tokenUsage/updated',
+    params: {
+      threadId,
+      ...(usageTurnId === null ? {} : { turnId: usageTurnId }),
+      tokenUsage: total ? { last, total } : { last },
+    },
+  })
+}
+
+function finishWithUsage(events, text = JSON.stringify({ answer: 'fake', nested: { count: 2 } })) {
+  send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', id: 'msg-1', text } } })
+  for (const event of events) {
+    const usageTurnId = Object.prototype.hasOwnProperty.call(event, 'turnId') ? event.turnId : turnId
+    sendUsage(event.last, event.total, usageTurnId)
+  }
+  send({
+    method: 'turn/completed',
+    params: { threadId, turn: { id: turnId, status: 'completed', items: [{ type: 'agentMessage', text }] } },
+  })
+  setTimeout(() => process.exit(0), 2000)
+}
+
+function threadResult(params, id) {
+  return {
+    thread: { id },
+    approvalPolicy: params.approvalPolicy,
+    approvalsReviewer: params.approvalsReviewer,
+    activePermissionProfile: params.permissions,
+    instructionSources: [],
+    model: params.model,
+  }
+}
 
 function finishSuccess(text = JSON.stringify({ answer: 'fake', nested: { count: 2 } })) {
   send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', id: 'msg-1', text } } })
@@ -64,6 +103,7 @@ function finishSuccess(text = JSON.stringify({ answer: 'fake', nested: { count: 
     method: 'thread/tokenUsage/updated',
     params: {
       threadId,
+      turnId,
       tokenUsage: { last: { inputTokens: 20, cachedInputTokens: 4, cacheWriteInputTokens: 2, outputTokens: 6, totalTokens: 30 } },
     },
   })
@@ -145,6 +185,38 @@ function startScenario() {
     fs.writeFileSync(process.env.CODEX_HOME + '/provider-large.bin', Buffer.alloc(8192, 0x61))
     return
   }
+  if (scenario === 'usage_multi') {
+    return finishWithUsage([
+      {
+        last: { inputTokens: 100, cachedInputTokens: 10, cacheWriteInputTokens: 5, outputTokens: 20, totalTokens: 130 },
+        total: { totalTokens: 230 },
+      },
+      {
+        last: { inputTokens: 100, cachedInputTokens: 10, cacheWriteInputTokens: 5, outputTokens: 20, totalTokens: 130 },
+        total: { totalTokens: 230 },
+      },
+      {
+        last: { inputTokens: 50, cachedInputTokens: 5, cacheWriteInputTokens: 0, outputTokens: 8, totalTokens: 63 },
+        total: { totalTokens: 293 },
+      },
+    ])
+  }
+  if (scenario === 'usage_partial') {
+    return finishWithUsage([
+      { last: { inputTokens: 30, outputTokens: 3 } },
+      { last: { inputTokens: 10, outputTokens: 2, totalTokens: 45 } },
+    ])
+  }
+  if (scenario === 'usage_no_turn_id') {
+    return finishWithUsage([
+      {
+        last: { inputTokens: 9999, cachedInputTokens: 999, cacheWriteInputTokens: 99, outputTokens: 999, totalTokens: 11996 },
+        total: { totalTokens: 9999 },
+        turnId: null,
+      },
+      { last: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+    ])
+  }
   finishSuccess()
 }
 
@@ -181,23 +253,59 @@ rl.on('line', (line) => {
   if (message.method === 'initialized') return
   if (message.method === 'thread/start') {
     log({ event: 'thread_start', params: message.params })
-    send({
-      id: message.id,
-      result: {
-        thread: { id: threadId },
-        approvalPolicy: message.params.approvalPolicy,
-        approvalsReviewer: message.params.approvalsReviewer,
-        activePermissionProfile: message.params.permissions,
-        instructionSources: [],
-        model: message.params.model,
-      },
-    })
+    if (['session_tools', 'resume_not_found', 'resume_auth'].includes(scenario)) {
+      const sessionDir = process.env.CODEX_HOME + '/sessions/thread-1'
+      fs.mkdirSync(sessionDir, { recursive: true })
+      fs.writeFileSync(sessionDir + '/rollout.json', JSON.stringify({ threadId }))
+    }
+    if (['usage_multi', 'usage_partial', 'usage_resume_late', 'usage_no_turn_id'].includes(scenario)) {
+      sendUsage(
+        { inputTokens: 9999, cachedInputTokens: 999, cacheWriteInputTokens: 99, outputTokens: 999, totalTokens: 11996 },
+        { totalTokens: 9999 },
+        'turn-history',
+      )
+    }
+    send({ id: message.id, result: threadResult(message.params, threadId) })
+    return
+  }
+  if (message.method === 'thread/resume') {
+    log({ event: 'thread_resume', params: message.params })
+    if (scenario === 'resume_not_found') {
+      send({ id: message.id, error: { code: -32600, message: 'no rollout found for thread' } })
+      return
+    }
+    if (scenario === 'resume_auth') {
+      send({ id: message.id, error: { code: -32600, message: 'not logged in' } })
+      return
+    }
+    threadId = message.params.threadId
+    resumed = true
+    if (['usage_multi', 'usage_partial', 'usage_resume_late', 'usage_no_turn_id'].includes(scenario)) {
+      sendUsage(
+        { inputTokens: 9999, cachedInputTokens: 999, cacheWriteInputTokens: 99, outputTokens: 999, totalTokens: 11996 },
+        { totalTokens: 9999 },
+        'turn-history',
+      )
+    }
+    send({ id: message.id, result: threadResult(message.params, threadId) })
     return
   }
   if (message.method === 'turn/start') {
     log({ event: 'turn_start', params: message.params })
     turnId = 'turn-1'
     send({ id: message.id, result: { turn: { id: turnId } } })
+    if (scenario === 'usage_resume_late' && resumed) {
+      sendUsage(
+        { inputTokens: 9999, cachedInputTokens: 999, cacheWriteInputTokens: 99, outputTokens: 999, totalTokens: 11996 },
+        { totalTokens: 9999 },
+        'turn-previous',
+      )
+      sendUsage(
+        { inputTokens: 8888, cachedInputTokens: 888, cacheWriteInputTokens: 88, outputTokens: 888, totalTokens: 10752 },
+        { totalTokens: 8888 },
+        null,
+      )
+    }
     setTimeout(startScenario, 10)
     return
   }
@@ -470,6 +578,7 @@ test('codex: describe reports installation, sign-in, sandbox and probe statuses 
       images: true,
       structured_output: 'native',
       streaming: true,
+      sessions: true,
     })
 
     const codexBin = path.join(dir, 'fake-codex')
@@ -535,6 +644,7 @@ test('codex: describe reports installation, sign-in, sandbox and probe statuses 
       images: true,
       structured_output: 'native',
       streaming: true,
+      sessions: true,
     })
   } finally {
     if (previousHome === undefined) delete process.env.HOME
@@ -673,4 +783,208 @@ test('codex: a refreshed auth file in the run copy writes back to the host login
   assert.equal(fs.readFileSync(hostCredential, 'utf8'), '{"tokens":{"access_token":"codex-refreshed"}}')
   assert.equal(fs.statSync(hostCredential).mode & 0o777, 0o600)
   assert.ok(logs.some((entry) => entry.event === 'credential_refreshed' && entry.fields.provider === 'codex'))
+})
+
+test('codex: a run without a session stays ephemeral and configures no MCP server', async () => {
+  const { provider, logFile } = setup('success')
+  const result = await provider.run(runInput())
+  assert.equal(result.harness_session_id, undefined)
+  const events = readEvents(logFile)
+  const start = events.find((event) => event.event === 'start')
+  assert.ok(!(start?.argv as string[]).some((entry) => entry.includes('mcp_servers')))
+  const threadStart = events.find((event) => event.event === 'thread_start')
+  assert.equal(threadStart?.params.ephemeral, true)
+})
+
+test('codex: tools and session configure the Skiplec MCP server and save a credential-free snapshot', async () => {
+  const { provider, stateDir, logFile } = setup('session_tools')
+  const result = await provider.run(
+    runInput({
+      systemPrompt: 'follow these instructions',
+      tools: [{ name: 'note_read', description: 'Read a note', input_schema: { type: 'object', properties: {} } }],
+      callTool: async () => ({ content: [{ type: 'text', text: 'note body' }] }),
+      session: { id: 'sess-1' },
+    }),
+  )
+  assert.equal(result.text, JSON.stringify({ answer: 'fake', nested: { count: 2 } }))
+  assert.equal(result.harness_session_id, 'thread-1')
+
+  const events = readEvents(logFile)
+  const start = events.find((event) => event.event === 'start')
+  const argv: string[] = start?.argv ?? []
+  for (const expected of [
+    'skills.include_instructions=false',
+    'permissions.skiplec-outline.extends=":read-only"',
+    'permissions.skiplec-outline.filesystem={"/"="deny"}',
+    'default_permissions="skiplec-outline"',
+    'shell_tool',
+    'multi_agent_v2',
+  ]) {
+    assert.ok(argv.includes(expected), `locked arg missing: ${expected}`)
+  }
+  const config = new Map<string, string>()
+  for (let i = 0; i < argv.length - 1; i += 1) {
+    if (argv[i] !== '-c') continue
+    const entry = argv[i + 1]
+    const eq = entry.indexOf('=')
+    if (eq > 0) config.set(entry.slice(0, eq), entry.slice(eq + 1))
+  }
+  assert.equal(JSON.parse(config.get('mcp_servers.skiplec.command') ?? '""'), '/opt/skiplec-proxy/node')
+  const toolArgs = JSON.parse(config.get('mcp_servers.skiplec.args') ?? '[]') as string[]
+  assert.ok(toolArgs.includes('/opt/skiplec-proxy/tools.mjs'))
+  assert.ok(toolArgs.includes('--socket'))
+  assert.ok(toolArgs.includes('/run/skiplec/proxy/tools.sock'))
+  assert.equal(config.get('mcp_servers.skiplec.required'), 'true')
+  assert.equal(JSON.parse(config.get('mcp_servers.skiplec.default_tools_approval_mode') ?? '""'), 'approve')
+  assert.equal(config.get('mcp_servers.skiplec.tool_timeout_sec'), '600')
+  const mcpIndex = argv.findIndex((entry) => entry.startsWith('mcp_servers.skiplec.'))
+  assert.ok(mcpIndex > argv.indexOf('default_permissions="skiplec-outline"'))
+  assert.ok(argv.indexOf('--listen') > mcpIndex)
+
+  const threadStart = events.find((event) => event.event === 'thread_start')
+  assert.equal(threadStart?.params.ephemeral, false)
+  assert.equal(threadStart?.params.permissions, 'skiplec-outline')
+  assert.equal(threadStart?.params.developerInstructions, 'follow these instructions')
+
+  const snapshot = path.join(stateDir, 'sessions', 'sess-1')
+  assert.ok(fs.existsSync(snapshot))
+  const manifest = JSON.parse(fs.readFileSync(path.join(snapshot, 'session.json'), 'utf8'))
+  assert.equal(manifest.provider, 'codex')
+  assert.equal(manifest.harness_session_id, 'thread-1')
+  assert.ok(fs.existsSync(path.join(snapshot, 'provider', 'sessions', 'thread-1', 'rollout.json')))
+  const savedFiles: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else savedFiles.push(full)
+    }
+  }
+  walk(snapshot)
+  assert.ok(!savedFiles.some((file) => path.basename(file) === 'auth.json'))
+})
+
+test('codex: a resumed session sends thread/resume and keeps the previous CODEX_HOME files', async () => {
+  const { provider, logFile } = setup('session_tools')
+  const first = await provider.run(runInput({ session: { id: 'sess-1' } }))
+  assert.equal(first.harness_session_id, 'thread-1')
+  const second = await provider.run(
+    runInput({
+      prompt: 'continue',
+      systemPrompt: 'stay concise',
+      session: { id: 'sess-2', resume: 'sess-1' },
+    }),
+  )
+  assert.equal(second.harness_session_id, 'thread-1')
+
+  const events = readEvents(logFile)
+  const starts = events.filter((event) => event.event === 'start')
+  assert.equal(starts.length, 2)
+  assert.equal(starts[0].sessionMarker, null)
+  assert.equal(starts[1].sessionMarker, JSON.stringify({ threadId: 'thread-1' }))
+  assert.equal(events.filter((event) => event.event === 'thread_start').length, 1)
+  const resume = events.find((event) => event.event === 'thread_resume')
+  assert.equal(resume?.params.threadId, 'thread-1')
+  assert.equal(resume?.params.model, 'gpt-5.6-luna')
+  assert.equal(resume?.params.cwd, '/workspace')
+  assert.equal(resume?.params.approvalPolicy, 'on-request')
+  assert.equal(resume?.params.approvalsReviewer, 'user')
+  assert.equal(resume?.params.permissions, 'skiplec-outline')
+  assert.equal(resume?.params.developerInstructions, 'stay concise')
+  assert.equal(resume?.params.excludeTurns, true)
+  assert.equal(resume?.params.ephemeral, undefined)
+  const turnStarts = events.filter((event) => event.event === 'turn_start')
+  assert.equal(turnStarts.length, 2)
+  assert.deepEqual(turnStarts[1].params.input, [{ type: 'text', text: 'continue' }])
+})
+
+test('codex: resume failures map missing rollouts to session_not_found and keep auth errors', async () => {
+  const cases: Array<{ scenario: string; code: string; message: string | RegExp }> = [
+    { scenario: 'resume_not_found', code: 'session_not_found', message: 'The saved Codex session could not be loaded' },
+    { scenario: 'resume_auth', code: 'provider_auth_error', message: /Sign in to Codex again on this computer, then retry\.$/ },
+  ]
+  for (const entry of cases) {
+    const { provider } = setup(entry.scenario)
+    const first = await provider.run(runInput({ session: { id: 'sess-1' } }))
+    assert.equal(first.harness_session_id, 'thread-1')
+    await assert.rejects(
+      () => provider.run(runInput({ session: { id: 'sess-2', resume: 'sess-1' } })),
+      (error: unknown) => {
+        assert.ok(error instanceof DaemonError)
+        assert.equal(error.code, entry.code)
+        if (typeof entry.message === 'string') assert.equal(error.message, entry.message)
+        else assert.match(error.message, entry.message)
+        return true
+      },
+    )
+  }
+})
+
+test('codex: usage sums each turn last by turnId, deduplicates repeated totals and ignores other turns', async () => {
+  const { provider } = setup('usage_multi')
+  const expected = {
+    input_tokens: 130,
+    output_tokens: 28,
+    cache_read_tokens: 15,
+    cache_write_tokens: 5,
+    total_tokens: 193,
+  }
+  const first = await provider.run(runInput({ session: { id: 'sess-usage' } }))
+  assert.deepEqual(first.usage, expected)
+  const second = await provider.run(runInput({ session: { id: 'sess-usage-2', resume: 'sess-usage' } }))
+  assert.deepEqual(second.usage, expected)
+
+  const partial = setup('usage_partial')
+  const partialResult = await partial.provider.run(runInput())
+  assert.deepEqual(partialResult.usage, {
+    input_tokens: 40,
+    output_tokens: 5,
+    cache_read_tokens: null,
+    cache_write_tokens: null,
+    total_tokens: 45,
+  })
+
+  const late = setup('usage_resume_late')
+  const lateFirst = await late.provider.run(runInput({ session: { id: 'sess-late' } }))
+  assert.deepEqual(lateFirst.usage, {
+    input_tokens: 14,
+    output_tokens: 6,
+    cache_read_tokens: 4,
+    cache_write_tokens: 2,
+    total_tokens: 30,
+  })
+  const lateSecond = await late.provider.run(runInput({ session: { id: 'sess-late-2', resume: 'sess-late' } }))
+  assert.deepEqual(lateSecond.usage, {
+    input_tokens: 14,
+    output_tokens: 6,
+    cache_read_tokens: 4,
+    cache_write_tokens: 2,
+    total_tokens: 30,
+  })
+
+  const noTurnId = setup('usage_no_turn_id')
+  const noTurnIdResult = await noTurnId.provider.run(runInput())
+  assert.deepEqual(noTurnIdResult.usage, {
+    input_tokens: 5,
+    output_tokens: 2,
+    cache_read_tokens: null,
+    cache_write_tokens: null,
+    total_tokens: 7,
+  })
+})
+
+test('codex: a failed session save omits harness_session_id but keeps the result', async () => {
+  const { provider, stateDir, logFile } = setup('success')
+  const result = await provider.run(runInput({ session: { id: 'bad session!' } }))
+  assert.equal(result.text, JSON.stringify({ answer: 'fake', nested: { count: 2 } }))
+  assert.equal(result.harness_session_id, undefined)
+  assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'bad session!')), false)
+  const threadStart = readEvents(logFile).find((event) => event.event === 'thread_start')
+  assert.equal(threadStart?.params.ephemeral, false)
+})
+
+test('codex: a failed turn does not save the session snapshot', async () => {
+  const { provider, stateDir } = setup('quota')
+  await assert.rejects(() => provider.run(runInput({ session: { id: 'sess-fail' } })))
+  assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'sess-fail')), false)
 })

@@ -15,7 +15,7 @@ Vite + React 单页应用。`frontend/` 提供入口、provider 组合、路由�
 | `styles/fontStacks.css`、`styles/fontFaces.css`、`styles/chineseFontFaces.css` | 字体列表的唯一来源（按 `lang` 切换中日韩字形，HTML 导出原样内联）；随应用打包的 `@font-face`，由应用入口单独引入，中文字体单独放在 `chineseFontFaces.css`。 |
 | `pdfjs-dist.d.ts`、`vite-env.d.ts` | ambient 类型声明。 |
 | `test/setup.ts` | vitest 全局 setup（jsdom）。 |
-| `test/slotHarness.tsx` | 组件测试用的同步 Cordis 槽位宿主：加载核心与可选前端插件、挂载根槽位并注入 `renderSlot` 与目录 hooks；`settleLazyContent` 等待 lazy 槽位组件加载并渲染完；`buttonQueries.ts` 提供大页面用的按钮查询（先按标签或文本初筛，再校验命中按钮的可访问名称与可见性）；`workbenchFixture.ts` 提供布局/URL 元数据夹具。 |
+| `test/slotHarness.tsx` | 组件测试用的同步 Cordis 槽位宿主：加载核心与可选前端插件（显式传入 `disabledPlugins` 时以该列表为准，否则按清单 `defaultEnabled` 跳过默认关闭的插件）、挂载根槽位并注入 `renderSlot` 与目录 hooks；`settleLazyContent` 等待 lazy 槽位组件加载并渲染完；`buttonQueries.ts` 提供大页面用的按钮查询（先按标签或文本初筛，再校验命中按钮的可访问名称与可见性）；`workbenchFixture.ts` 提供布局/URL 元数据夹具。 |
 | `public/` | 静态资源与 i18n 语言包。 |
 
 ### 路由
@@ -45,7 +45,9 @@ Vite + React 单页应用。`frontend/` 提供入口、provider 组合、路由�
 
 | 文件 | 职责 |
 | --- | --- |
-| `boot.tsx`、`showBootError.ts`、`components/AppErrorFallback.tsx` | `bootClient(target, options)`：启动 Cordis、提供最小 `modules` 服务与空 session 作用域、并行加载核心插件与按 `skiplec.plugins.disabled` 过滤的 `plugins/*/client.tsx` 可选插件，再调用 `ctx.uiRenderer.mount` 挂载根槽位；启动失败时 `showBootError` 渲染共享的 `AppErrorFallback` 错误页。 |
+| `boot.tsx`、`showBootError.ts`、`components/AppErrorFallback.tsx` | `bootClient(target, options)`：启动 Cordis、提供最小 `modules` 服务与空 session 作用域、并行加载核心插件与 `startOptionalPlugins(ctx)` 的 `plugins/*/client.tsx` 可选插件，再调用 `ctx.uiRenderer.mount` 挂载根槽位；启动失败时 `showBootError` 渲染共享的 `AppErrorFallback` 错误页。 |
+| `optionalPlugins.ts` | `startOptionalPlugins(ctx)` 按上次服务端结果缓存 `skiplec.plugins.enabled`、旧停用列表 `skiplec.plugins.disabled` 或清单 `defaultEnabled` 加载 `plugins/*/client.tsx`，账户登录后经 `plugin.list` 刷新。`pluginStore` 提供列表状态、已安装与未安装插件、上次列表错误和客户端加载错误。`refreshPlugins` 把旧停用列表经 `plugin.set_enabled` 迁移到服务端，全部成功后删除旧键，并丢弃前一账户或较早请求的列表响应。`setPluginEnabled` 等服务端返回后更新快照和缓存，再加载或撤下插件并调用其 `disabled` 钩子；同一插件的队列让快速切换最终只保留一份注册。 |
+| `pluginHost.ts` | `loadPlugin(ctx, id, plugin)`：创建隔离的 Cordis 作用域，用 `createPluginClient(id, pluginTransport)` 提供 `ctx.skiplec`，以追加 `skiplec` 的 `inject` 注册插件并等待 `apply` 完成，返回 `dispose`；`pluginTransport` 经 `authFetch` 发送请求，把 `ApiError` 转成 SDK 能还原为 `OperationError` 的响应。 |
 | `slots.ts` | 声明合并的 `SlotMap` 槽位类型与 owner props：`workbench.panel`（笔记页）、`paper.panel`（论文页）、`note.selectionAction`、`note.decoration`、`term.action`（笔记弹层与 [Knowledge/](pages/README.zh-CN.md#knowledge) 详情共用）、`note.toolbarAction`、`course.action`、`settings.section`、`settings.item`；`SLOT_DECLARATIONS` 由根槽位声明。组件只接收 owner props 与注册注入，不接触 `ctx`。 |
 | `slots.ts` 的 `TermActionOwner` | [components/KnowledgePoint/](components/README.zh-CN.md#knowledgepoint) 提供术语、知识点 id、面板导航、可空的 `taskId` 和 `explain`。`explain.status` 为 `absent`、`ready`、`running` 或 `unavailable`，`open` 表示正文是否展开，`activate` 负责生成、切换显示或重试读取。 |
 | `workbenchPanels.ts`、`corePanelIds.ts` | `registerWorkbenchPanel` 向 `workbench.panel` 注册笔记面板，`registerPaperPanel` 向 `paper.panel` 注册论文面板。组件与元数据一起注册，条目的 `options.meta` 保存默认位置、顺序、优先级、`keepAlive`、URL 命名空间、尺寸、最小分屏尺寸、收缩顺序与禁用判断。两页共用空目录 hook `useEmptyPanelCatalog`。 |
@@ -57,7 +59,7 @@ Vite + React 单页应用。`frontend/` 提供入口、provider 组合、路由�
 | `purposes.ts`、`purposeContext.ts`、`PurposeCatalogProvider.tsx` | 用途目录与核心用途（核心注册 `chat`、`note_generation`、`translation`、`knowledge_suggestion`、`slide_parsing`、`lecture_parsing`；插件注册 `vibe_study`、`cheatsheet`）；设置页默认模型与 `UserModelSelector` 从用途目录读取可设默认的用途和模型来源。加新用途时先在后端 `purpose_registry.py` 或插件路由注册（声明 `needs`、`defaultable`、`fallback_purpose`、`reasoning_effort` 与平台模型限制），再在前端用 `registerPurpose` 声明 `id`、`labelKey`、`order`、`defaultable` 和 `modelSource`；统一模型目录、默认模型设置和选择器的用途检查随用途目录生效。 |
 | `commands.tsx`、`commandContext.ts`、`CommandCatalogProvider.tsx` | 工作区导航与快速切换条目目录，核心条目含短标签、路径匹配与桌面栏位置（左侧主导航或右侧偏好区），`order` 是全应用唯一的排序来源；`AppBar` 与 `GlobalSearch` 从 Provider 读取。 |
 | `catalog.ts`、`routeCatalog.ts`、`routes.tsx` | 通用 `Catalog<T>` 服务与整页路由定义（`CORE_ROUTES` 与 `routesPlugin`）；路由、命令、用途共用该目录实现。 |
-| `settingsCatalog.ts`、`settingsContext.ts`、`SettingsCatalogProvider.tsx`、`plugins/settingsSections.tsx`、`settingsItems.tsx` | `settings.section` 和 `settings.item` 的 `options.meta` 分别保存分组和设置项元数据，根 hook 经 `entriesOfSlot` 读取有效目录。插件调用 `registerSettingsItem`，提供 `id`、`groupId`、`order`、`component` 以及标题和描述的翻译键 `labelKey`、`descriptionKey`。外层 `PageSection` 自动渲染标题栏，在多项分组中支持折叠。自带 `PageSection` 的内置项使用 `ownHeading: true`。分组按需加载，切换时已加载的条目保持挂载并隐藏以保留草稿。 |
+| `settingsCatalog.ts`、`settingsContext.ts`、`SettingsCatalogProvider.tsx`、`plugins/settingsSections.tsx`、`settingsItems.tsx` | `settings.section` 和 `settings.item` 的 `options.meta` 分别保存分组和设置项元数据，根 hook 经 `entriesOfSlot` 读取有效目录。插件调用 `registerSettingsItem`，提供 `id`、`groupId`、`order`、`component` 以及标题和描述的翻译键 `labelKey`、`descriptionKey`。外层 `PageSection` 自动渲染标题栏，在多项分组中支持折叠。自带 `PageSection` 的内置项使用 `ownHeading: true`。分组按需加载，切换时已加载的条目保持挂载并隐藏以保留草稿。内置 `plugins` 分组始终注册自己的设置项；`settingsSections.tsx` 在 `pluginStore.uninstalled` 非空时用子 fiber 注册「已卸载插件留下的内容」的 `plugin-content` 项，列表清空时撤下该项。 |
 | `modules.ts`、`register.ts` | 渲染器要求的最小模块服务、空 session scope 与列表槽位注册辅助。 |
 
 `@deepseek-ai/cordis` 固定在 `package.json`；槽位核心与 React 渲染从 `sdk/ts/ui-slots`、`sdk/ts/ui-renderer` 使用（源码来源见 `sdk/README.md`）。

@@ -3,7 +3,9 @@ export default {
   darkMode: ["class"],
   content: [
     './index.html',
-    './frontend/**/*.{js,ts,jsx,tsx}'
+    './frontend/**/*.{js,ts,jsx,tsx}',
+    './plugins/**/*.{js,ts,jsx,tsx}',
+    './sdk/ts/plugin/**/*.{js,ts,jsx,tsx}'
   ],
   theme: {
     container: {

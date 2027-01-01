@@ -1,0 +1,4 @@
+{
+  "title": "Example plugin",
+  "description": "A reference for plugin developers: writes questions for the open note and lets an Agent answer them."
+}

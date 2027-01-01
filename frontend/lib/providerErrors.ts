@@ -354,6 +354,7 @@ export const errorRules = [
     '{{catalogPath}}.images must be a boolean',
     "{{catalogPath}}.structured_output must be 'native' or 'prompted'",
     '{{catalogPath}}.streaming must be a boolean',
+    '{{catalogPath}}.sessions must be a boolean',
     "{{catalogPath}}.id duplicates model id '{{model}}'",
     '{{catalogPath}}.description must be a string',
     "{{catalogPath}}.extends must be '{{base}}' for provider '{{provider}}'",
@@ -457,6 +458,7 @@ export const errorRules = [
   }, true),
   rule("Agent Provider '{{provider}}' reached this run's time limit. Regenerate fewer steps at a time, then retry."),
   rule("Agent Provider '{{provider}}' task failed: {{reason}}", RETRY_SERVER),
+  rule("Agent Provider '{{provider}}' could not deliver a tool result: {{detail}}", RETRY_SERVER),
   rule("Regeneration failed at '{{stepTitle}}': {{reason}}", RETRY_SERVER),
   rule(
     'Model {{model}} failed: Upstream returned HTTP {{status}}',
@@ -878,7 +880,8 @@ export const errorRules = [
   rule("Agent Provider '{{provider}}' had actions denied: {{reason}}", 'Choose another model or retry.'),
   rule("Agent Provider '{{provider}}' does not support this request: {{reason}}", CHANGE_MODEL),
   rule("Agent Provider '{{provider}}' run was cancelled."),
-  rule("{{provider}} is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step."),
+  rule("{{provider}} needs a newer Skiplec daemon to hold a conversation. Update Skiplec on the computer that runs the daemon and restart the daemon, or choose another model."),
+  rule("{{provider}} is not supported for this step yet: this step runs in Skiplec's built-in agent. Choose an API model for this step."),
   rule("{{provider}} runs one-shot tasks in Skiplec, and writing a note by chapters needs Skiplec's tool loop. Start the new note again and choose a Pi model as the note generation model."),
   rule("{{provider}} does not accept images. Choose a model that accepts images or a Pi model for this step."),
   rule("{{provider}} does not support {{capability}}. Choose a Pi model or the matching Endpoint for this step.", undefined, {
@@ -924,6 +927,8 @@ export const errorRules = [
     undefined,
     { detail: /[\s\S]+?/ },
   ),
+  rule("Claude Code used all of its tool turns before answering. Ask a narrower question, then retry."),
+  rule("Unsupported Claude Code mode: {{mode}}. Use default or plan.", undefined, { mode: /[^.\n]+/ }),
   rule(
     "Claude Code could not produce valid structured output within its retry limit. Simplify the schema or prompt, then retry.",
   ),
@@ -936,6 +941,9 @@ export const errorRules = [
   rule("{{provider}} ACP session/new returned no session id", RETRY_SERVER),
   rule('{{provider}} does not offer model "{{model}}"; choose another model. Available models: {{available}}', undefined, {
     model: /[^"]+/,
+  }),
+  rule('{{provider}} does not offer mode "{{mode}}"; available modes: {{available}}', undefined, {
+    mode: /[^"]+/,
   }),
   rule(
     '{{provider}} did not switch to model "{{model}}" (current model is "{{current}}"); choose another model.',
@@ -1017,6 +1025,11 @@ export const errorRules = [
     undefined,
     { actions: /[\s\S]+?/ },
   ),
+  rule(
+    "{{provider}} tried actions that Skiplec does not allow ({{actions}}) and wrote no answer. Retry, or choose another model.",
+    undefined,
+    { actions: /[\s\S]+?/ },
+  ),
   rule("{{provider}} ACP error (code {{code}})", RETRY_SERVER, { code: /-?\d+/ }),
   rule("{{provider}} ACP error", RETRY_SERVER),
   rule("Codex structured outputs require {{schemaPath}} to set additionalProperties to false for object schemas", 'Contact the administrator.', {
@@ -1043,7 +1056,7 @@ export const errorRules = [
     true,
   ),
   rule("Run timed out in the Skiplec daemon"),
-  rule("Skiplec daemon shut down before the run finished"),
+  rule("Skiplec daemon shut down before the run finished", "Start the daemon again, then retry."),
   rule("Client disconnected; the daemon cancelled the run"),
   rule("Run was cancelled"),
   rule('Unknown provider "{{provider}}"; available providers: {{available}}', 'Check the Provider configuration on the host.', {
@@ -1232,7 +1245,7 @@ function hasInlineStep(key: string, t: ProviderErrorTranslate): boolean {
   const options = { ...NO_SEPARATORS, lng: 'en', skipInterpolation: true, defaultValue: '' }
   const template = t(key, options) || t(key + '.', options)
   return template.startsWith(key.replace(/\.$/, '') + '. ') ||
-    /\. (?:Add|Attach|Check|Choose|Contact|Enable|Fix|Install|Please|Raise|Retry|Run|Set|Sign in|Simplify|Start|Update|Use|Wait for) |; (?:choose|install|set|try again|retry)\b/.test(template)
+    /\. (?:Add|Ask|Attach|Check|Choose|Contact|Enable|Fix|Install|Please|Raise|Retry|Run|Set|Sign in|Simplify|Start|Update|Use|Wait for) |; (?:choose|install|set|try again|retry)\b/.test(template)
 }
 
 function renderExplanation({ reason, step, reasonKey }: Explanation, t: ProviderErrorTranslate, fallbackStep?: string): string {

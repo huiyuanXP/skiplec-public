@@ -51,6 +51,25 @@ export interface RunImage {
   data: string
 }
 
+/** A Skiplec tool the backend serves for one run. */
+export interface RunTool {
+  name: string
+  description: string
+  input_schema: Record<string, unknown>
+}
+
+export type ToolContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+export interface ToolResult {
+  content: ToolContent[]
+  is_error?: boolean
+}
+
+/** Save the harness session as `id`, continuing from the saved session `resume`. */
+export interface RunSession {
+  id: string
+  resume?: string
+}
 
 export interface RunRequest {
   protocol_version: number
@@ -65,6 +84,9 @@ export interface RunRequest {
   max_turns?: number
   images?: RunImage[]
   stream?: boolean
+  mode?: string
+  tools?: RunTool[]
+  session?: RunSession
   client?: ClientIdentity
 }
 
@@ -78,6 +100,7 @@ export interface RunResponse {
   duration_ms: number
   client_identity?: ClientIdentity
   provider_meta?: Record<string, unknown>
+  session?: { id: string; harness_session_id: string }
 }
 
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timed_out'
@@ -101,6 +124,7 @@ export type ErrorCode =
   | 'duplicate_run'
   | 'not_found'
   | 'run_not_found'
+  | 'session_not_found'
   | 'payload_too_large'
   | 'concurrency_limit'
   | 'rate_limited'
@@ -123,6 +147,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   duplicate_run: 409,
   not_found: 404,
   run_not_found: 404,
+  session_not_found: 404,
   payload_too_large: 413,
   concurrency_limit: 429,
   rate_limited: 429,

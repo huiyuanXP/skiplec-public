@@ -17,6 +17,10 @@ import {
   type HandshakeResponse,
   type RunImage,
   type RunRequest,
+  type RunSession,
+  type RunTool,
+  type ToolContent,
+  type ToolResult,
 } from './protocol.js'
 import type { ProviderDescriptor } from './providers/catalog.js'
 import type { AgentProvider } from './providers/types.js'
@@ -121,6 +125,109 @@ function parseClientIdentity(value: unknown, field: string): ClientIdentity | un
 }
 
 const RUN_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+const TOOL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+const MAX_TOOLS = 64
+
+function validateTools(value: unknown): RunTool[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new DaemonError('invalid_request', 'tools must be an array')
+  if (value.length > MAX_TOOLS) {
+    throw new DaemonError('invalid_request', `tools must contain at most ${MAX_TOOLS} entries`)
+  }
+  const seen = new Set<string>()
+  return value.map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new DaemonError('invalid_request', `tools[${index}] must be an object`)
+    }
+    const record = entry as Record<string, unknown>
+    if (typeof record.name !== 'string' || !TOOL_NAME_RE.test(record.name)) {
+      throw new DaemonError(
+        'invalid_request',
+        `tools[${index}].name must match ^[A-Za-z0-9_-]{1,64}$`,
+      )
+    }
+    if (seen.has(record.name)) {
+      throw new DaemonError('invalid_request', `tools[${index}].name "${record.name}" is duplicated`)
+    }
+    seen.add(record.name)
+    if (typeof record.description !== 'string') {
+      throw new DaemonError('invalid_request', `tools[${index}].description must be a string`)
+    }
+    if (
+      typeof record.input_schema !== 'object' ||
+      record.input_schema === null ||
+      Array.isArray(record.input_schema)
+    ) {
+      throw new DaemonError('invalid_request', `tools[${index}].input_schema must be a JSON object`)
+    }
+    return {
+      name: record.name,
+      description: record.description,
+      input_schema: record.input_schema as Record<string, unknown>,
+    }
+  })
+}
+
+function validateSession(value: unknown): RunSession | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new DaemonError('invalid_request', 'session must be an object')
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.id !== 'string' || !SESSION_ID_RE.test(record.id)) {
+    throw new DaemonError('invalid_request', 'session.id must match ^[A-Za-z0-9_-]{1,64}$')
+  }
+  if (record.resume !== undefined && (typeof record.resume !== 'string' || !SESSION_ID_RE.test(record.resume))) {
+    throw new DaemonError('invalid_request', 'session.resume must match ^[A-Za-z0-9_-]{1,64}$')
+  }
+  return {
+    id: record.id,
+    ...(typeof record.resume === 'string' ? { resume: record.resume } : {}),
+  }
+}
+
+function validateToolResult(body: Record<string, unknown>): ToolResult & { call_id: string } {
+  if (typeof body.call_id !== 'string' || !body.call_id.trim()) {
+    throw new DaemonError('invalid_request', 'call_id must be a non-empty string')
+  }
+  if (!Array.isArray(body.content)) {
+    throw new DaemonError('invalid_request', 'content must be an array')
+  }
+  const content: ToolContent[] = body.content.map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new DaemonError('invalid_request', `content[${index}] must be an object`)
+    }
+    const record = entry as Record<string, unknown>
+    if (record.type === 'text') {
+      if (typeof record.text !== 'string') {
+        throw new DaemonError('invalid_request', `content[${index}].text must be a string`)
+      }
+      return { type: 'text', text: record.text }
+    }
+    if (record.type === 'image') {
+      if (typeof record.data !== 'string' || !record.data.length || !BASE64_RE.test(record.data)) {
+        throw new DaemonError('invalid_request', `content[${index}].data must be non-empty base64`)
+      }
+      if (typeof record.mimeType !== 'string' || !record.mimeType.trim()) {
+        throw new DaemonError('invalid_request', `content[${index}].mimeType must be a non-empty string`)
+      }
+      return { type: 'image', data: record.data, mimeType: record.mimeType.trim() }
+    }
+    throw new DaemonError(
+      'invalid_request',
+      `content[${index}].type must be "text" or "image"`,
+    )
+  })
+  if (body.is_error !== undefined && typeof body.is_error !== 'boolean') {
+    throw new DaemonError('invalid_request', 'is_error must be a boolean')
+  }
+  return {
+    call_id: body.call_id.trim(),
+    content,
+    ...(typeof body.is_error === 'boolean' ? { is_error: body.is_error } : {}),
+  }
+}
 
 function validateImages(value: unknown): RunImage[] | undefined {
   if (value === undefined) return undefined
@@ -189,6 +296,14 @@ export function validateRunRequest(body: Record<string, unknown>): RunRequest {
   if (body.stream !== undefined && typeof body.stream !== 'boolean') {
     throw new DaemonError('invalid_request', 'stream must be a boolean')
   }
+  if (body.mode !== undefined && (typeof body.mode !== 'string' || !body.mode.trim())) {
+    throw new DaemonError('invalid_request', 'mode must be a non-empty string')
+  }
+  const tools = validateTools(body.tools)
+  const session = validateSession(body.session)
+  if (tools?.length && body.stream !== true) {
+    throw new DaemonError('invalid_request', 'tools require a streaming run (stream: true)')
+  }
   const images = validateImages(body.images)
   const client = parseClientIdentity(body.client, 'client')
   return {
@@ -204,6 +319,9 @@ export function validateRunRequest(body: Record<string, unknown>): RunRequest {
     ...(body.max_turns !== undefined ? { max_turns: body.max_turns as number } : {}),
     ...(images ? { images } : {}),
     ...(typeof body.stream === 'boolean' ? { stream: body.stream } : {}),
+    ...(typeof body.mode === 'string' ? { mode: body.mode.trim() } : {}),
+    ...(tools ? { tools } : {}),
+    ...(session ? { session } : {}),
     ...(client ? { client } : {}),
   }
 }
@@ -398,7 +516,18 @@ export class DaemonServer {
       const runPromise = this.options.runManager.start(runRequest, {
         client: runRequest.client,
         onActive: startStream,
-        ...(streaming ? { onText: (delta: string) => writeLine({ type: 'text', text: delta }) } : {}),
+        ...(streaming
+          ? {
+              onText: (delta: string) => writeLine({ type: 'text', text: delta }),
+              onToolCall: (call: { call_id: string; name: string; arguments: Record<string, unknown> }) =>
+                writeLine({
+                  type: 'tool_call',
+                  call_id: call.call_id,
+                  name: call.name,
+                  arguments: call.arguments,
+                }),
+            }
+          : {}),
       })
       const onClose = () => {
         if (!res.writableEnded && activeId) void this.options.runManager.cancel(activeId, 'client_disconnected')
@@ -429,6 +558,18 @@ export class DaemonServer {
           sendError(res, error)
         }
       }
+      return
+    }
+
+    const toolResultMatch = /^\/v1\/runs\/([^/]+)\/tool-results$/.exec(url.pathname)
+    if (toolResultMatch && method === 'POST') {
+      const runId = decodeURIComponent(toolResultMatch[1])
+      const body = await readJsonObject(req, this.options.config.maxBodyBytes)
+      const { call_id, ...result } = validateToolResult(body)
+      if (!this.options.runManager.resolveTool(runId, call_id, result)) {
+        throw new DaemonError('run_not_found', `Run ${runId} has no pending tool call ${call_id}`)
+      }
+      sendJson(res, 200, { ok: true })
       return
     }
 

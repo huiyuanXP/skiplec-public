@@ -238,6 +238,58 @@ def test_a_truncated_reply_keeps_the_old_explanation(learner, teacher, knowledge
     assert len(gateway.calls) == 2
 
 
+def test_summary_is_the_first_paragraph(explain, model):
+    model.return_value = "First paragraph.\nStill first.\n\nSecond paragraph."
+
+    assert explain().summary == "First paragraph.\nStill first."
+
+
+def test_summary_skips_a_leading_heading(explain, model):
+    model.return_value = "# 标题\n\n标题后的第一段。\n\n第二段。"
+
+    assert explain().summary == "标题后的第一段。"
+
+
+@pytest.mark.parametrize("heading", ["**怎么用**", "__How to use it__"])
+def test_summary_skips_a_bold_heading_line_and_keeps_a_bold_lead_in(explain, model, heading):
+    model.return_value = f"{heading}\n\n**缓存**是最近读过的数据。\n\n第二段。"
+
+    assert explain().summary == "**缓存**是最近读过的数据。"
+
+
+def test_bold_heading_lines_are_saved_as_their_own_paragraphs(explain, model):
+    model.return_value = "是什么。\n\n**怎么用**  \n**缓存**先查。\n\n**例子**\n\n读两次。"
+
+    assert explain().text == "是什么。\n\n**怎么用**\n\n**缓存**先查。\n\n**例子**\n\n读两次。"
+
+
+@pytest.mark.parametrize(
+    ("definition", "expected", "absent"),
+    [
+        ("地址翻译缓存", "读者已经看到 definition 里的定义，从用法写起，不复述定义。", "首行直接写正文"),
+        ("  ", "首行直接写正文，用一两句话说清它是什么，单独成段。", "读者已经看到 definition 里的定义"),
+    ],
+)
+def test_prompt_starts_from_usage_when_a_definition_exists(point, explain, model, definition, expected, absent):
+    explain(read_point=lambda: replace(point, definition=definition))
+    system = model.call_args.args[1][0]["content"]
+    assert expected in system and absent not in system
+
+
+@pytest.mark.parametrize(
+    ("language", "expected", "absent"),
+    [
+        ("zh", ["只用中文", "200–300 字", "**怎么用** 和 **例子**"], "How to use it"),
+        ("en", ["只用英文", "120–200 词", "**How to use it** 和 **Example**"], "怎么用**"),
+    ],
+)
+def test_prompt_names_only_the_requested_language(explain, model, language, expected, absent):
+    explain(language=language)
+    system = model.call_args.args[1][0]["content"]
+    assert all(text in system for text in expected)
+    assert absent not in system
+
+
 def test_restore_swaps_versions_and_retries_are_idempotent(point, store, explain, model):
     first = explain()
     assert first.text == "**缓存**"
@@ -499,7 +551,7 @@ def test_prompt_uses_first_occurrence_and_quotes_the_note(point, explain, model)
     assert model.call_args.kwargs["purpose"] == "knowledge_explanation"
     assert model.call_args.kwargs["task_id"] == note.task_id
     system, user = model.call_args.args[1]
-    assert "English" in system["content"]
+    assert "英文" in system["content"]
     prompt = user["content"]
     assert all(value in prompt for value in [point.term, point.kind.value, point.definition, note.title])
     assert "far" not in prompt and "later" not in prompt

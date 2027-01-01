@@ -12,6 +12,8 @@ import { vibeStudyPlugin } from '../components/VibeStudy/plugin'
 import type { VibeRuntime } from '../components/VibeStudy/vibeRuntime'
 import { createVibeTestServer, type VibeTestServer } from '../components/VibeStudy/vibeTestServer'
 import { setAuthToken } from '../services/api/client'
+import { apiService } from '../services/api'
+import { refreshPlugins } from './optionalPlugins'
 import { announceSignOut, setAccountSession } from '../lib/accountSession'
 import { publishNotesDeleted } from '../lib/noteDeletions'
 import { defaultLayout, normalizeLayout } from '../components/Workbench/workbenchLayout'
@@ -173,9 +175,35 @@ describe('Cordis slot registry integration', () => {
       'reading',
       'ai',
       'agents',
+      'plugins',
       'shares',
     ])
     expect(sections.every((entry) => entry.options.label === (entry.options.meta as SettingsSectionMeta).labelKey)).toBe(true)
+  })
+
+  it('shows the uninstalled plugin content item only while that content remains', async () => {
+    const listPlugins = vi.spyOn(apiService, 'listPlugins').mockResolvedValue({
+      plugins: [],
+      uninstalled: [
+        { id: 'flashcards', titles: { zh: '单词卡片' }, document_count: 2, updated_at: '2026-12-20T10:00:00Z' },
+      ],
+    })
+    try {
+      await act(async () => {
+        await refreshPlugins()
+      })
+      const ctx = createSyncSlotsContext(() => null)
+      const itemIds = () => ctx.slots.entriesOfSlot('settings.item').map((entry) => entry.options.id)
+      await waitFor(() => expect(itemIds()).toContain('plugin-content'))
+
+      listPlugins.mockResolvedValue({ plugins: [], uninstalled: [] })
+      await act(async () => {
+        await refreshPlugins()
+      })
+      await waitFor(() => expect(itemIds()).not.toContain('plugin-content'))
+    } finally {
+      listPlugins.mockRestore()
+    }
   })
 
   it('rejects a duplicate panel or slot contribution id', () => {

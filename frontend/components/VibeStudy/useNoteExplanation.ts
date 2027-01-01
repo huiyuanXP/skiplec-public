@@ -16,6 +16,8 @@ export interface NoteExplanationState {
   draft: ExplanationDraft | null
   steps: ReadonlyArray<ChatAgentStep>
   error: string | null
+  /** The saved choice a retry of the failed generation runs with; null when there is none. */
+  retryContext: VibeRunContext | null
   /** Why the stored explanation could not be read; a retry reads it again. */
   readFailure: SourceFailure | null
   /** Why the server could not store the generated explanation. */
@@ -62,14 +64,15 @@ export function useNoteExplanation(
   }, [documents, taskId, readAttempt, doc.loading, doc.readFailure])
 
   const generate = useCallback(() => {
+    const failed = turn?.error && !turn.unsaved ? turn.context : null
     agents.prompt(explainSession(taskId), {
       id: 'explain',
       lock: 'explain',
       kind: 'explain',
-      context: contextRef.current,
+      context: failed ?? contextRef.current,
       input: {},
     })
-  }, [agents, taskId])
+  }, [agents, taskId, turn])
 
   const stop = useCallback(() => agents.cancel(explainSession(taskId)), [agents, taskId])
 
@@ -101,6 +104,7 @@ export function useNoteExplanation(
   )
 
   const unsaved = turn?.unsaved ?? false
+  const retryContext = turn?.error && !unsaved ? turn.context : null
   const output = unsaved ? turn?.output : null
   const createdAt = useMemo(() => (output ? new Date().toISOString() : ''), [output])
   const explanation = output
@@ -114,6 +118,7 @@ export function useNoteExplanation(
     draft: turn?.draft ?? null,
     steps: turn?.steps ?? NO_STEPS,
     error: unsaved ? null : turn ? turn.error : doc.error,
+    retryContext,
     readFailure,
     saveError: unsaved ? (turn?.error ?? null) : null,
     saving: unsaved && retrying === turn,

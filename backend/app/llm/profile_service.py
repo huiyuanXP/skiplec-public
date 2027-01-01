@@ -5,10 +5,10 @@ from __future__ import annotations
 from uuid import uuid4
 
 from app.llm import profile_store
-from app.llm.agent_provider_registry import PI_ID, get_agent_provider
+from app.llm.agent_provider_registry import PI_ID, get_agent_provider, offered_thinking
 from app.llm.endpoint_config_service import canonical_endpoint_id
 from app.llm.model_efforts import supported_efforts
-from app.llm.model_source import split_source
+from app.llm.model_source import join_source, split_source
 from app.persistence.locking import named_lock
 
 _MAX_NAME = 120
@@ -115,12 +115,8 @@ def _validated_profile(
             raise ProfileValidationError(
                 f"Mode '{clean_mode}' is not available for Agent Provider '{clean_provider_id}'."
             )
-        thinking_options = catalog_model.thinking_options or provider.thinking_options
-        if (
-            thinking_options
-            and clean_thinking
-            and clean_thinking not in {option.id for option in thinking_options}
-        ):
+        offered = offered_thinking(provider, clean_model)
+        if offered and clean_thinking and clean_thinking not in offered:
             raise ProfileValidationError(
                 f"Thinking option '{clean_thinking}' is not available for Agent Provider '{clean_provider_id}'."
             )
@@ -197,6 +193,46 @@ def update_profile(
 def delete_profile(clerk_user_id: str, profile_id: str) -> None:
     if not profile_store.delete_profile(clerk_user_id, profile_id):
         raise ProfileNotFoundError(f"Profile not found: {profile_id}")
+
+
+def profile_source(profile: profile_store.Profile) -> str:
+    """The source string a Profile selects: its Provider and canonical Endpoint."""
+    return join_source(profile.provider_id, canonical_endpoint_id(profile.endpoint_id))
+
+
+def _source_key(source: str) -> str:
+    provider_id, endpoint_id = split_source(source)
+    return join_source(provider_id, canonical_endpoint_id(endpoint_id))
+
+
+def session_profile(
+    clerk_user_id: str, purpose: str, source: str, model: str
+) -> profile_store.Profile | None:
+    """The Profile whose Mode and system prompt apply to a session turn for this source and model.
+
+    A purpose default with the same source and model wins. Otherwise the one
+    Profile of that source and model that carries a Mode or system prompt is
+    used; several or none leave the turn without a Profile.
+    """
+    wanted_source = _source_key(source)
+    default_id = profile_store.list_purpose_defaults(clerk_user_id).get(purpose)
+    profiles = profile_store.list_profiles(clerk_user_id)
+    if default_id:
+        default = next((profile for profile in profiles if profile.profile_id == default_id), None)
+        if (
+            default is not None
+            and profile_source(default) == wanted_source
+            and default.model == model
+        ):
+            return default
+    matching = [
+        profile
+        for profile in profiles
+        if profile_source(profile) == wanted_source
+        and profile.model == model
+        and (profile.mode or profile.system_prompt)
+    ]
+    return matching[0] if len(matching) == 1 else None
 
 
 def ensure_profile(

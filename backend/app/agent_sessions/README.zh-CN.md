@@ -14,20 +14,21 @@
 | `kinds.py` | 用 `register_kind` 登记 `TurnKind`。业务通过 `prepare`、`failure`、`finish`、`save` 接入。`failure` 可用 `provider_rejection` 映射上游拒绝、余额不足和 Agent Provider 错误。 |
 | `runtime.py` | `dispatch_turn` 派发，`run_turn` 认领并执行，`stop_turn` 停止，`settle_expired` 处理失联。进程生命周期管理实例锁和关闭信号。 |
 | `node_process.py` | 预热一个空闲进程，空闲 10 分钟回收。每次 Node 会话独占一个子进程，工具声明与凭据随一行 stdin JSON 传递，协议见 [Node 会话 CLI](../../../agents/README.zh-CN.md#会话-cli)。 |
+| `external.py` | `ExternalAgent`：按 `TurnPlan.endpoint_id` 在外部 Agent Provider 上执行回合，经网关发出与 `pi` 相同的 `text`、`step`、`meta` 和 `reset` 事件。声明的工具由后端用绑定本回合的令牌经 MCP `tools/call` 执行，令牌的 scope 和写入档位取自 `TurnPlan`，令牌留在后端；`TurnPlan.mode`、`session_id` 和 `resume` 携带 Profile Mode 与保存的会话，停止时取消 daemon 的 run。 |
 | `routes.py` | 当前用户的 SSE、停止和预热接口。 |
 
 ## 状态与失败边界
 
 1. API 发起端先检查 `runtime.draining()`，关闭期间返回 503。调用 `store.start(..., owner=runtime.owner_id())`，与业务写入一起提交。提交后，回合处于 `queued` 就调用 `dispatch_turn(turn)`。同一 id 重发取回已有记录，仍在 `queued` 时再次派发，原子认领保证只执行一次，同一会话有活动回合时抛出 `SessionBusyError`。
-2. `queued` 按派发顺序等待名额。认领后进入 `running`，业务返回 `TurnPlan`。网关每次授权续约，按实际调用累计用量。`session_input` 按 `TurnPlan.tools` 从内核注册表读取各 Operation 的描述和输入 schema，遇到未登记的名称时回合结算为 `failed`。Node 执行工具时通过 MCP `tools/call` 提交参数，使用绑定该回合和工作区的令牌。`TurnPlan.scopes` 为 `None` 时默认使用 `sources:read`，`write_tier` 默认为 `read`。
-3. 先写 meta，首段正文立即写，后续约 80 ms 合批，步骤触发写入。数据库短暂中断时独立线程继续读 Node，执行者保存内容并退避重试，最后一批及结算各重试至多 10 分钟。网关授权最多等待 45 秒。内存缓冲随进程退出释放。
-4. 终态为 `completed`、`stopped` 或 `failed`。结果与 `TurnKind.save` 同事务提交。用户停止时按已落库事件结算，随即中止本进程的模型流和子进程。整个回合限时 30 分钟。SIGTERM / SIGINT 触发约 5 秒的关闭窗口，执行者写出已有内容并结算失败。
+2. `queued` 按派发顺序等待名额。认领后进入 `running`，业务返回 `TurnPlan`。运行时按 `TurnPlan.endpoint_id` 选择执行者：外部 Agent 来源使用 `ExternalAgent`，其他来源使用 Node 会话进程。网关每次授权续约，按实际调用累计用量。`plan_tools` 按 `TurnPlan.tools` 从内核注册表读取各 Operation 的描述和输入 schema，遇到未登记的名称时回合结算为 `failed`。工具经 MCP `tools/call` 使用绑定该回合和工作区的令牌执行：Node 把令牌交给子进程，`ExternalAgent` 自己调用 MCP 并把令牌留在后端。`TurnPlan.scopes` 为 `None` 时默认使用 `sources:read`，`write_tier` 默认为 `read`。
+3. 先写 meta，首段正文立即写，后续约 80 ms 合批，步骤触发写入。数据库短暂中断时独立线程继续读执行者，执行者保存内容并退避重试，最后一批及结算各重试至多 10 分钟。网关授权最多等待 45 秒。内存缓冲随进程退出释放。
+4. 终态为 `completed`、`stopped` 或 `failed`。结果与 `TurnKind.save` 同事务提交。用户停止时按已落库事件结算，随即中止本进程的模型流和回合执行。整个回合限时 30 分钟。SIGTERM / SIGINT 触发约 5 秒的关闭窗口，执行者写出已有内容并结算失败。
 5. 进程每 5 秒给排队和执行中的回合续约。超过 20 秒未续约时，订阅者再等至少 3 秒复查，小时清理任务也检查过期回合。失联失败带 `lost=true`，原执行者可以续约或提交完整回答，用户停止或发起新回合后以用户操作为准。启动时通过临时目录的进程文件锁识别已退出实例，直接结算其遗留回合。
 6. 终态事件保留 1 小时，回合记录保留 7 天。永久删除所属会话或账户时级联清理。
 
 ## 续跑与结果恢复
 
-`prepare` 只执行一次。`TurnPlan.context` 存放传给 `finish` 的业务私有数据，只在进程内传递。`finish` 返回 `TurnOutcome` 时结算，返回 `TurnPlan` 时由执行者写入 `{"type":"reset"}`，写入成功后用该计划启动下一次 Node 会话并再次调用 `finish`。业务决定续跑次数。各次会话共用回合租约、截止时间和累计用量，分别释放自己的进程、网关绑定和会话令牌。
+`prepare` 只执行一次。`TurnPlan.context` 存放传给 `finish` 的业务私有数据，只在进程内传递。`finish` 返回 `TurnOutcome` 时结算，返回 `TurnPlan` 时由执行者写入 `{"type":"reset"}`，写入成功后用该计划启动下一次执行会话（Node 或外部 Agent）并再次调用 `finish`。业务决定续跑次数。各次会话共用回合租约、截止时间和累计用量，分别释放自己的执行资源、网关绑定和会话令牌。
 
 `replay` 拼接正文增量，按 id 更新步骤，遇到 note 步骤或 `reset` 事件时清空正文，保留步骤和元数据。续跑的步骤 id 带上对应 `reset` 的事件序号，确保各次会话的步骤可分别更新。
 

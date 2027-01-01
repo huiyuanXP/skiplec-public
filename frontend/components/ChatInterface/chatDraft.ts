@@ -65,6 +65,13 @@ export interface EditDraft {
   attachments: ChatAttachment[]
 }
 
+/** The model, source and thinking effort a question was submitted with. */
+export interface UnsentSource {
+  model: string
+  provider: string
+  thinking: string
+}
+
 export interface UnsentQuestion {
   turnId: string
   questionId: string
@@ -74,6 +81,8 @@ export interface UnsentQuestion {
   attachments: ChatAttachment[]
   /** Set when the question edits an earlier one. */
   editOf?: string
+  /** The model selection the question was submitted with; absent on older entries. */
+  source?: UnsentSource
   savedAt: number
 }
 
@@ -113,6 +122,15 @@ function isEditDraft(value: unknown): value is EditDraft {
   )
 }
 
+function isUnsentSource(value: unknown): value is UnsentSource {
+  return (
+    isRecord(value) &&
+    typeof value.model === 'string' &&
+    typeof value.provider === 'string' &&
+    typeof value.thinking === 'string'
+  )
+}
+
 function isUnsentQuestion(value: unknown): value is UnsentQuestion {
   if (!isRecord(value)) return false
   return (
@@ -123,6 +141,7 @@ function isUnsentQuestion(value: unknown): value is UnsentQuestion {
     (value.quote === null || isQuote(value.quote)) &&
     isAttachments(value.attachments) &&
     (value.editOf === undefined || typeof value.editOf === 'string') &&
+    (value.source === undefined || isUnsentSource(value.source)) &&
     typeof value.savedAt === 'number' &&
     Number.isFinite(value.savedAt)
   )
@@ -351,8 +370,11 @@ export function readUnsent(id: string | null | undefined): UnsentQuestion[] {
 
 export function saveUnsent(id: string | null | undefined, question: UnsentQuestion): boolean {
   if (!id) return true
-  const questions = readUnsent(id).filter((candidate) => candidate.turnId !== question.turnId)
-  questions.push(question)
+  const existing = readUnsent(id)
+  const previous = existing.find((candidate) => candidate.turnId === question.turnId)
+  const kept = !question.source && previous?.source ? { ...question, source: previous.source } : question
+  const questions = existing.filter((candidate) => candidate.turnId !== question.turnId)
+  questions.push(kept)
   questions.sort((left, right) => left.savedAt - right.savedAt)
   const saved = writeStored(classKey(UNSENT_NAMESPACE, id), JSON.stringify(questions), 'chat-draft-write')
   if (saved) notifyUnsent()

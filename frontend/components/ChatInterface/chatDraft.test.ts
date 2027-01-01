@@ -484,6 +484,44 @@ describe('unsent chat questions', () => {
     expect(stored).toHaveLength(3)
   })
 
+  it('reads older entries without a source and validates a stored source', () => {
+    const older = {
+      turnId: 'turn-old',
+      questionId: 'question-old',
+      conversationId: 'conversation-a',
+      text: 'older question',
+      quote: null,
+      attachments: [],
+      savedAt: 100,
+    }
+    localStorage.setItem('swl_chat_unsent:note-a', JSON.stringify([older]))
+    expect(readUnsent('note-a')).toEqual([older])
+
+    const withSource = asked({
+      turnId: 'turn-new',
+      source: { model: 'claude-sonnet', provider: 'agent:claude', thinking: 'high' },
+    })
+    expect(saveUnsent('note-a', withSource)).toBe(true)
+    expect(readUnsent('note-a').find((entry) => entry.turnId === 'turn-new')?.source).toEqual({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+
+    localStorage.setItem(
+      'swl_chat_unsent:note-b',
+      JSON.stringify([{ ...asked(), source: { model: 'claude-sonnet', provider: 'agent:claude', thinking: 2 } }]),
+    )
+    expect(readUnsent('note-b')).toEqual([])
+  })
+
+  it('keeps the existing source when the same question is saved again without one', () => {
+    const source = { model: 'claude-sonnet', provider: 'agent:claude', thinking: 'high' }
+    saveUnsent('note-a', asked({ turnId: 'turn-1', source }))
+    expect(saveUnsent('note-a', asked({ turnId: 'turn-1', text: 'saved again' }))).toBe(true)
+    expect(readUnsent('note-a')).toEqual([asked({ turnId: 'turn-1', text: 'saved again', source })])
+  })
+
   it('removes a question by turn id and deletes the key when the last one goes', () => {
     saveUnsent('note-a', asked({ turnId: 'turn-1', savedAt: 100 }))
     saveUnsent('note-a', asked({ turnId: 'turn-2', savedAt: 200 }))

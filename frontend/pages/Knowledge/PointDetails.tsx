@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { ContentText } from '@/components/ContentText'
-import { PointEvidence } from '@/components/KnowledgePoint/PointEvidence'
+import { PointEvidence, ReviewDue } from '@/components/KnowledgePoint/PointEvidence'
 import { PointStudy } from '@/components/KnowledgePoint/PointStudy'
 import { usePointDetail } from '@/components/KnowledgePoint/usePointDetail'
 import { useTaskNotifications } from '@/components/NotificationSystem'
@@ -201,7 +201,7 @@ export function PointDetails({
   const taskId = notes.data?.notes.find((note) => note.count > 0)?.task_id ?? null
   const point = usePointDetail(pointId, { taskId, onChanged })
   const { detail, loadError } = point
-  const mastered = detail?.mastery === 100
+  const mastered = detail?.mastery_level === 'mastered'
   const ready = Boolean(detail || loadError)
   const { state } = useLocation()
   const clicked = useNavigationType() !== 'POP' && state?.clicked === true
@@ -323,6 +323,7 @@ export function PointDetails({
       {!ready && <p role="status" className="text-muted-foreground">{t('Loading...')}</p>}
       {detail && (
         <>
+          <ReviewDue detail={detail} onReview={() => navigate('/review')} />
           {detail.definition ? (
             <p {...contentLabel(detail.definition)} className="whitespace-pre-wrap leading-relaxed">
               <ContentText text={detail.definition} />
@@ -373,12 +374,7 @@ export function PointDetails({
           )}
           <PointStudy
             defaultOpen
-            detail={detail}
-            explanation={point.explanation}
-            explaining={point.explaining}
-            error={point.error}
-            onExplain={point.explain}
-            onRestore={point.restoreExplanation}
+            point={{ ...point, detail }}
             renderSlot={renderSlot}
             host={{
               taskId,

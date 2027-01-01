@@ -6,8 +6,11 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from .agent_provider import AgentTurn
 
 from app.llm.endpoint_config_service import DEFAULT_MAX_OUTPUT_TOKENS
 from app.shared.logger import get_logger
@@ -365,12 +368,16 @@ class PreparedChat:
         abort: protocols.StreamAbort | None = None,
         meter: CallMeter | None = None,
         cancel_event: threading.Event | None = None,
+        agent_turn: AgentTurn | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         """Yield provider events; `done` carries the credits charged as `amount`.
 
         For external Agent sources, `preview=True` forwards text deltas as they
         arrive and adds a `final` event when the final answer differs;
         `preview=False` emits the final answer as one `text` event.
+        With `agent_turn`, an external Agent Endpoint runs one conversation turn
+        with tools through `stream_turn` under this call's authorization, meter
+        and call_id.
         """
         call_id = call_id or new_call_id()
         try:
@@ -378,6 +385,14 @@ class PreparedChat:
         except GatewayError as exc:
             raise _ensure_call_id(exc, call_id) from exc
         endpoint = self._endpoint_for_model(model, call_id)
+        if agent_turn is not None and endpoint.protocol != AGENT_PROTOCOL:
+            raise _ensure_call_id(
+                GatewayRequestError(
+                    "Agent turns require an external Agent Provider Endpoint",
+                    call_id=call_id,
+                ),
+                call_id,
+            )
         if endpoint.protocol == AGENT_PROTOCOL and tools:
             refusal = _agent_capability_error(endpoint, Capability.TOOLS)
             if refusal is not None:
@@ -427,17 +442,28 @@ class PreparedChat:
             elif endpoint.protocol == AGENT_PROTOCOL:
                 from . import agent_provider as agent_protocol
 
-                events = agent_protocol.stream(
-                    endpoint,
-                    messages,
-                    extra=extra,
-                    timeout=timeout,
-                    deadline=deadline,
-                    preview=preview,
-                    cancel_event=cancel_event,
-                    task_id=self.attribution.task_id,
-                    clerk_user_id=self.clerk_user_id,
-                )
+                if agent_turn is not None:
+                    events = agent_protocol.stream_turn(
+                        endpoint,
+                        messages,
+                        agent_turn,
+                        extra=extra,
+                        timeout=timeout,
+                        deadline=deadline,
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    events = agent_protocol.stream(
+                        endpoint,
+                        messages,
+                        extra=extra,
+                        timeout=timeout,
+                        deadline=deadline,
+                        preview=preview,
+                        cancel_event=cancel_event,
+                        task_id=self.attribution.task_id,
+                        clerk_user_id=self.clerk_user_id,
+                    )
             else:
                 raise GatewayRequestError(
                     f"Endpoint protocol {endpoint.protocol!r} does not support streaming",

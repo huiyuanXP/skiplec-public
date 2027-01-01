@@ -180,12 +180,12 @@ Data API 索引实现在 [persistence](../persistence/README.zh-CN.md) 的 `arti
 
 每个账户的插件文档都在 `users/<username>/plugin_documents` 工作区。产物 kind 为 `plugin.<id>.<collection>`，由插件 ID 和集合名组成。同一 kind 下用 `key` 区分文档，每个版本保存 `title`、`markdown` 和 `data`。
 
-索引表 `plugin_documents` 以 `(clerk_user_id, kind, key)` 唯一定位文档，记录文档 ID、当前标题与删除时间。链接表 `plugin_document_links` 记录文档当前链接的对象，目标为 `note:<id>`、`point:<id>` 或 `course:<id>`。读取历史版本、恢复旧版或回溯检查点都沿用当前链接。
+索引表 `plugin_documents` 以 `(clerk_user_id, kind, key)` 唯一定位文档，记录文档 ID、当前标题与删除时间。链接表 `plugin_document_links` 记录文档当前链接的对象，目标为 `note:<id>`、`point:<id>` 或 `course:<id>`。读取历史版本、恢复旧版或回溯检查点都沿用当前链接。全实例共用的 `plugin_titles` 表记录每个保存过文档的插件包中的各语言 `title`，写入事务随内容一起更新；插件卸载后这一行仍然保留。
 
 #### 调用权限
 
-- 登录用户可用 `plugin_document.list` 列出自己的可见文档，按 `collection`、`key` 或 `link` 筛选。将结果中的 `id` 作为 `document_id` 传给后续操作。`plugin_document.get` 读取当前或指定版本，`plugin_document.history` 按从新到旧列出版本，`plugin_document.export` 导出当前 Markdown 或含链接的 JSON，`plugin_document.delete` 将文档移入废纸篓。
-- `OperationCaller.plugin_id` 携带插件身份，检查点将其记为 `writer_id`，写入者类型为 `plugin`。插件只看得到当前账户下自己的文档。按 ID 访问其他账户、其他插件或不可见的文档返回 404。
+- 登录用户可用 `plugin_document.list` 列出自己的可见文档，按 `plugin_id`、`collection`、`key`、`link` 或标题中不区分大小写的 `query` 子串筛选；`plugin_id` 对已卸载的插件同样有效。将结果中的 `id` 作为 `document_id` 传给后续操作。`plugin_document.get` 读取当前或指定版本，`plugin_document.history` 按从新到旧列出版本，`plugin_document.export` 导出当前 Markdown 或含链接的 JSON，`plugin_document.delete` 将文档移入废纸篓。
+- `OperationCaller.plugin_id` 携带插件身份，检查点将其记为 `writer_id`，写入者类型为 `plugin`。插件只看得到当前账户下自己的文档，列出时也只含自己的文档，传其他 `plugin_id` 返回 403 `forbidden`。按 ID 访问其他账户、其他插件或不可见的文档返回 404。
 - 读取和导出需要 `plugin_documents:read`，保存、恢复旧版和删除需要 `plugin_documents:write`。`plugin_document.put` 与 `plugin_document.rewind` 声明 `plugin_only=true`，只有插件可以调用。用户与持有 `checkpoints:write` 的 Agent 经 `checkpoint.rewind` 或撤销组回到插件写过的版本，被替换的版本留在历史里。
 
 #### 保存与恢复旧版

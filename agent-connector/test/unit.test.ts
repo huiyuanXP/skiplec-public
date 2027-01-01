@@ -465,11 +465,7 @@ test('provider catalog: lists built-in descriptors when no providers file exists
     assert.ok(entry.id && entry.label)
     assert.deepEqual(entry.thinking_options, levels)
   }
-  assert.deepEqual(catalog[1].modes, [
-    { id: 'read-only', label: 'Read only' },
-    { id: 'workspace-write', label: 'Workspace write' },
-    { id: 'danger-full-access', label: 'Full access' },
-  ])
+  assert.deepEqual(catalog[1].modes, [])
   assert.deepEqual(catalog[2].models, [])
   assert.deepEqual(catalog[2].thinking_options, levels)
   assert.deepEqual(catalog[2].modes.map((entry) => entry.id), ['default', 'plan', 'accept-edits', 'auto'])
@@ -707,6 +703,7 @@ test('provider registry: createProviders runs built-ins first, then custom ACP p
     assert.equal(typeof entry.status.reason, 'string')
     assert.equal(typeof entry.capabilities.images, 'boolean')
     assert.equal(typeof entry.capabilities.streaming, 'boolean')
+    assert.equal(typeof entry.capabilities.sessions, 'boolean')
     assert.ok(['native', 'prompted'].includes(entry.capabilities.structured_output))
   }
   const claude = providers.get('claude')?.describe()
@@ -714,7 +711,12 @@ test('provider registry: createProviders runs built-ins first, then custom ACP p
   assert.equal(claude?.status.code, 'not_installed')
   assert.match(claude?.status.reason ?? '', /missing-claude/)
   assert.match(claude?.status.reason ?? '', /SKIPLEC_CLAUDE_BIN/)
-  assert.deepEqual(claude?.capabilities, { images: true, structured_output: 'native', streaming: true })
+  assert.deepEqual(claude?.capabilities, {
+    images: true,
+    structured_output: 'native',
+    streaming: true,
+    sessions: true,
+  })
 
   const antigravity = providers.get('antigravity')
   assert.ok(antigravity)
@@ -722,7 +724,12 @@ test('provider registry: createProviders runs built-ins first, then custom ACP p
   assert.equal(descriptor.status.available, false)
   assert.equal(descriptor.status.code, 'checking')
   assert.ok(descriptor.status.reason.length > 0)
-  assert.deepEqual(descriptor.capabilities, { images: false, structured_output: 'prompted', streaming: true })
+  assert.deepEqual(descriptor.capabilities, {
+    images: false,
+    structured_output: 'prompted',
+    streaming: true,
+    sessions: true,
+  })
   await assert.rejects(
     () => antigravity.run({} as ProviderRunInput),
     (error: unknown) => error instanceof DaemonError && error.code === 'provider_unavailable',

@@ -274,7 +274,7 @@ test('server: host whitelist, credential checks and health without provider prob
         modes: [],
         thinking_options: [],
         status: { available: false, code: 'not_signed_in', reason: 'Sign in first.' },
-        capabilities: { images: true, structured_output: 'native', streaming: true },
+        capabilities: { images: true, structured_output: 'native', streaming: true, sessions: true },
       },
     ])
 
@@ -338,6 +338,7 @@ test('server: handshake checks protocol version and reports client identity', as
       images: true,
       structured_output: 'native',
       streaming: true,
+      sessions: true,
     })
     assert.equal(fixture.events.some((entry) => entry.event === 'client_handshake'), true)
 
@@ -433,6 +434,7 @@ test('server: handshake publishes custom ACP descriptors without command or env 
       images: false,
       structured_output: 'prompted',
       streaming: true,
+      sessions: true,
     })
     const custom = catalog[3]
     assert.equal(custom.id, 'my-agent')
@@ -451,6 +453,7 @@ test('server: handshake publishes custom ACP descriptors without command or env 
       images: false,
       structured_output: 'prompted',
       streaming: true,
+      sessions: true,
     })
 
     for (const provider of ['antigravity', 'my-agent']) {
@@ -885,7 +888,7 @@ test('server: validates images and rejects images for providers without image ca
 
   const textOnly = new FakeProvider('text-only', async () => okResult(), {
     label: 'Text Only',
-    capabilities: { images: false, structured_output: 'prompted', streaming: false },
+    capabilities: { images: false, structured_output: 'prompted', streaming: false, sessions: false },
   })
   const second = await startFixture([textOnly])
   try {
@@ -1130,6 +1133,222 @@ test(
     }
   },
 )
+
+function rawStream(
+  fixture: Fixture,
+  body: unknown,
+  onLine?: (line: Record<string, unknown>) => void,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; lines: Array<Record<string, unknown>> }> {
+  const payload = JSON.stringify(body)
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: fixture.port,
+        method: 'POST',
+        path: '/v1/runs',
+        headers: {
+          Host: `127.0.0.1:${fixture.port}`,
+          Authorization: `Bearer ${fixture.credential}`,
+          'Content-Type': 'application/json',
+          'Content-Length': String(Buffer.byteLength(payload)),
+        },
+      },
+      (res) => {
+        let buffer = ''
+        const lines: Array<Record<string, unknown>> = []
+        res.on('data', (chunk: Buffer) => {
+          buffer += chunk.toString('utf8')
+          let newline = buffer.indexOf('\n')
+          while (newline >= 0) {
+            const text = buffer.slice(0, newline).trim()
+            buffer = buffer.slice(newline + 1)
+            if (text) {
+              const line = JSON.parse(text) as Record<string, unknown>
+              lines.push(line)
+              onLine?.(line)
+            }
+            newline = buffer.indexOf('\n')
+          }
+        })
+        res.on('end', () => {
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, lines })
+        })
+      },
+    )
+    req.on('error', reject)
+    req.write(payload)
+    req.end()
+  })
+}
+
+test('server: streaming tool call reaches the client and its result resumes the run', async () => {
+  const tool = {
+    name: 'note_read',
+    description: 'Read a note',
+    input_schema: { type: 'object', properties: { note_id: { type: 'string' } } },
+  }
+  const provider = new FakeProvider('claude', async (input) => {
+    assert.ok(input.callTool)
+    assert.deepEqual(input.tools, [tool])
+    const result = await input.callTool('note_read', { note_id: 'n1' })
+    assert.equal(result.is_error, undefined)
+    const content = result.content[0]
+    assert.equal(content.type, 'text')
+    return okResult(`tool=${content.type === 'text' ? content.text : ''}`)
+  })
+  const fixture = await startFixture([provider])
+  try {
+    let toolCallLine: Record<string, unknown> | undefined
+    let followUps = Promise.resolve()
+    const response = await rawStream(
+      fixture,
+      runBody({ run_id: 'run-tool', stream: true, tools: [tool] }),
+      (line) => {
+        if (line.type !== 'tool_call') return
+        toolCallLine = line
+        followUps = followUps.then(async () => {
+          const first = await call(fixture, 'POST', '/v1/runs/run-tool/tool-results', {
+            body: {
+              call_id: line.call_id,
+              content: [{ type: 'text', text: 'note-body' }],
+            },
+          })
+          assert.equal(first.status, 200)
+          assert.deepEqual(first.body, { ok: true })
+          const second = await call(fixture, 'POST', '/v1/runs/run-tool/tool-results', {
+            body: {
+              call_id: line.call_id,
+              content: [{ type: 'text', text: 'note-body' }],
+            },
+          })
+          assert.equal(second.status, 404)
+          assert.equal(second.body.error.code, 'run_not_found')
+        })
+      },
+    )
+    assert.equal(response.status, 200)
+    assert.ok(toolCallLine)
+    assert.equal(toolCallLine.name, 'note_read')
+    assert.deepEqual(toolCallLine.arguments, { note_id: 'n1' })
+    assert.equal(typeof toolCallLine.call_id, 'string')
+    assert.equal(
+      response.lines.filter((line) => line.type === 'tool_call').length,
+      1,
+    )
+    const resultLine = response.lines.at(-1)
+    assert.equal(resultLine?.type, 'result')
+    assert.match(String(resultLine?.text), /note-body/)
+    await followUps
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('server: cancelling a run while it waits for a tool result rejects the callTool promise', async () => {
+  let callToolError: unknown
+  const provider = new FakeProvider('claude', async (input) => {
+    try {
+      await input.callTool!('note_read', {})
+    } catch (error) {
+      callToolError = error
+      throw error
+    }
+    return okResult('unreachable')
+  })
+  const fixture = await startFixture([provider])
+  try {
+    let requestCancel: Promise<void> | undefined
+    const response = await rawStream(
+      fixture,
+      runBody({
+        run_id: 'run-tool-cancel',
+        stream: true,
+        tools: [{ name: 'note_read', description: 'Read a note', input_schema: { type: 'object' } }],
+      }),
+      (line) => {
+        if (line.type !== 'tool_call' || requestCancel) return
+        requestCancel = call(fixture, 'DELETE', '/v1/runs/run-tool-cancel').then((res) => {
+          assert.equal(res.status, 200)
+          assert.equal(res.body.cancelled, true)
+        })
+      },
+    )
+    assert.ok(requestCancel)
+    await requestCancel
+    assert.equal(response.lines.at(-1)?.type, 'error')
+    assert.deepEqual((response.lines.at(-1)?.error as { code: string }).code, 'cancelled')
+    await waitFor(() => callToolError !== undefined)
+    assert.ok(callToolError instanceof DaemonError)
+    assert.equal(callToolError.code, 'cancelled')
+    const status = await call(fixture, 'GET', '/v1/runs/run-tool-cancel')
+    assert.equal(status.body.status, 'cancelled')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('server: rejects tool and session validation errors with 400', async () => {
+  const fixture = await startFixture([new FakeProvider('claude', async () => okResult())])
+  try {
+    const tool = { name: 'note_read', description: 'Read a note', input_schema: { type: 'object' } }
+    const invalidCases: Array<[string, Record<string, unknown>]> = [
+      ['non-stream tools', { tools: [tool] }],
+      ['stream false tools', { stream: false, tools: [tool] }],
+      ['duplicate tool names', { stream: true, tools: [tool, tool] }],
+      ['invalid tool name', { stream: true, tools: [{ ...tool, name: 'bad name!' }] }],
+      [
+        'too many tools',
+        {
+          stream: true,
+          tools: Array.from({ length: 65 }, (_, index) => ({ ...tool, name: `tool_${index}` })),
+        },
+      ],
+      ['tool description not string', { stream: true, tools: [{ ...tool, description: 42 }] }],
+      ['tool input_schema not object', { stream: true, tools: [{ ...tool, input_schema: [] }] }],
+      ['tools not array', { stream: true, tools: tool }],
+      ['invalid session id', { stream: true, session: { id: 'bad id!' } }],
+      ['missing session id', { stream: true, session: {} }],
+      ['session not object', { stream: true, session: 'sess' }],
+      ['invalid session resume', { stream: true, session: { id: 'sess-1', resume: 'bad id!' } }],
+    ]
+    for (const [name, overrides] of invalidCases) {
+      const response = await call(fixture, 'POST', '/v1/runs', {
+        body: runBody({ run_id: 'run-bad-tools', ...overrides }),
+      })
+      assert.equal(response.status, 400, name)
+      assert.equal(response.body.error.code, 'invalid_request', name)
+    }
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('server: session and mode pass to the provider and the result line reports the saved session', async () => {
+  const provider = new FakeProvider('claude', async (input) => {
+    assert.equal(input.mode, 'plan')
+    assert.deepEqual(input.session, { id: 'sess-1', resume: 'harness-prev' })
+    return { ...okResult('session'), harness_session_id: 'harness-123' }
+  })
+  const fixture = await startFixture([provider])
+  try {
+    const response = await rawStream(
+      fixture,
+      runBody({
+        run_id: 'run-session',
+        stream: true,
+        mode: 'plan',
+        session: { id: 'sess-1', resume: 'harness-prev' },
+      }),
+    )
+    assert.equal(response.status, 200)
+    const resultLine = response.lines.at(-1)
+    assert.equal(resultLine?.type, 'result')
+    assert.deepEqual(resultLine?.session, { id: 'sess-1', harness_session_id: 'harness-123' })
+  } finally {
+    await fixture.close()
+  }
+})
 
 test('server: shutdown cancels active runs and reaps recorded child groups', async () => {
   const provider = new FakeProvider('claude', hangingBehavior)

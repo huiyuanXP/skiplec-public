@@ -55,6 +55,7 @@ const highlights = new Map<string, { ranges: Range[] }>()
 const NOTE_TEXT = 'Gradient descent tunes the learning rate.'
 
 function point(overrides: Partial<KnowledgePoint> = {}): KnowledgePoint {
+  const mastery = overrides.mastery ?? 60
   return {
     id: 'p1',
     term: 'Gradient descent',
@@ -62,7 +63,8 @@ function point(overrides: Partial<KnowledgePoint> = {}): KnowledgePoint {
     definition: 'A first-order optimizer.',
     version: 'v1',
     source_task_id: null,
-    mastery: 50,
+    mastery,
+    mastery_level: mastery >= 100 ? 'mastered' : mastery >= 60 ? 'partial' : 'low',
     mastery_source: 'computed',
     needs_attention: true,
     review_step: 0,
@@ -317,8 +319,17 @@ describe('KnowledgeLayer', () => {
     expect(highlights.get('knowledge-term')?.ranges.map((range) => range.toString())).toEqual(['Gradient descent'])
   })
 
-  it.each([false, true])('leaves mastered terms unpainted when review due is %s', async (due) => {
-    matchKnowledgeText.mockResolvedValue(found(match({ mastery: 100, needs_attention: due })))
+  it('highlights a mastered term again when its review is due', async () => {
+    matchKnowledgeText.mockResolvedValue(found(match({ mastery: 100, needs_attention: true })))
+
+    await renderLayer()
+
+    expect(matchKnowledgeText).toHaveBeenCalled()
+    expect(highlights.get('knowledge-term')?.ranges.map((range) => range.toString())).toEqual(['Gradient descent'])
+  })
+
+  it('leaves a mastered term unpainted when its review is not due', async () => {
+    matchKnowledgeText.mockResolvedValue(found(match({ mastery: 100, needs_attention: false })))
 
     await renderLayer()
 
@@ -327,6 +338,21 @@ describe('KnowledgeLayer', () => {
     expect(screen.queryByRole('button', { name: /Highlighted terms/ })).toBeNull()
     fireEvent.click(screen.getByTestId('scroller'), { clientX: 20, clientY: 10 })
     expect(getKnowledgePoint).not.toHaveBeenCalled()
+  })
+
+  it('matches again when the page becomes visible and paints terms that now need attention', async () => {
+    matchKnowledgeText.mockResolvedValueOnce(found(match({ mastery: 100, needs_attention: false })))
+    await renderLayer()
+    expect(highlights.has('knowledge-term')).toBe(false)
+
+    matchKnowledgeText.mockResolvedValueOnce(found(match({ mastery: 100, needs_attention: true })))
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(matchKnowledgeText).toHaveBeenCalledTimes(2)
+    expect(highlights.get('knowledge-term')?.ranges.map((range) => range.toString())).toEqual(['Gradient descent'])
   })
 
   it('keeps the note readable when matching fails', async () => {
@@ -373,12 +399,14 @@ describe('KnowledgeLayer', () => {
     expect(getKnowledgePoint).toHaveBeenCalledWith('p1')
     expect(await screen.findByText('A first-order optimizer.')).toHaveClass('line-clamp-2')
     expect(screen.queryByText('Show full definition')).toBeNull()
+    expect(screen.getByText('Last mistake')).toBeVisible()
     const summary = screen.getByText('Mastery and mistakes')
-    expect(summary.closest('details')).not.toHaveAttribute('open')
+    const details = summary.closest('details') as HTMLElement
+    expect(details).not.toHaveAttribute('open')
     fireEvent.click(summary)
-    expect(screen.getByRole('progressbar', { name: 'Mastery' })).toHaveAttribute('aria-valuenow', '50')
-    expect(screen.getByText('What does gradient descent minimize?')).toBeInTheDocument()
-    expect(screen.getByText('Misunderstanding')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Mastery' })).toHaveAttribute('aria-valuenow', '60')
+    expect(within(details).getByText('What does gradient descent minimize?')).toBeInTheDocument()
+    expect(within(details).getByText('Misunderstanding')).toBeInTheDocument()
     await settleLazySlotActions()
     expect(screen.getByRole('button', { name: 'Explain in detail' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Vibe Study' })).toBeEnabled()
@@ -442,7 +470,7 @@ describe('KnowledgeLayer', () => {
   })
 
   it('offers only reset when the term became mastered after the scan', async () => {
-    getKnowledgePoint.mockResolvedValue(detail({ mastery: 100, needs_attention: false }))
+    getKnowledgePoint.mockResolvedValue(detail({ mastery: 100, mastery_level: 'mastered', needs_attention: false }))
     await renderLayer()
     fireEvent.click(screen.getByTestId('scroller'), { clientX: 20, clientY: 10 })
     fireEvent.click(await screen.findByRole('button', { name: 'More actions' }))
@@ -498,8 +526,47 @@ describe('KnowledgeLayer', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(opener).toHaveFocus()
     expect(selection.anchorNode).toBe(text)
-    expect(selection.anchorOffset).toBe(start)
-    expect(selection.focusOffset).toBe(via === 'hover' ? 1 : 5)
+    expect(selection.anchorOffset).toBe(via === 'hover' ? 16 : start)
+    expect(selection.focusOffset).toBe(via === 'hover' ? 16 : 5)
+  })
+
+  it('collapses the reading selection after the current term on Escape', async () => {
+    await renderLayer()
+    const scroller = screen.getByTestId('scroller')
+    scroller.focus()
+    const selection = document.getSelection()
+    if (!selection) throw new Error('Missing document selection')
+    const text = screen.getByText(NOTE_TEXT).childNodes[0]
+    selection.setBaseAndExtent(text, 1, text, 1)
+    const coords = { clientX: 20, clientY: 10 }
+    fireEvent.pointerDown(scroller, { ...coords, pointerType: 'mouse' })
+    fireEvent.click(scroller, coords)
+    await screen.findByRole('dialog', { name: 'Gradient descent' })
+    selection.removeAllRanges()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(selection.anchorNode).toBe(text)
+    expect(selection.anchorOffset).toBe(16)
+    expect(selection.focusOffset).toBe(16)
+  })
+
+  it('returns the editor caret to where it was on Escape', async () => {
+    await renderLayer({ editable: true })
+    const scroller = screen.getByTestId('scroller')
+    scroller.focus()
+    const selection = document.getSelection()
+    if (!selection) throw new Error('Missing document selection')
+    const text = screen.getByText(NOTE_TEXT).childNodes[0]
+    selection.setBaseAndExtent(text, 3, text, 3)
+    const coords = { clientX: 20, clientY: 10 }
+    fireEvent.mouseDown(scroller, { ...coords, pointerType: 'mouse' })
+    fireEvent.click(scroller, coords)
+    await screen.findByRole('dialog', { name: 'Gradient descent' })
+    selection.removeAllRanges()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(selection.anchorNode).toBe(text)
+    expect(selection.anchorOffset).toBe(3)
+    expect(selection.focusOffset).toBe(3)
   })
 
   it('returns to the original opener after stepping through multiple terms', async () => {

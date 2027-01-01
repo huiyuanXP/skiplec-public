@@ -42,14 +42,14 @@ function detailMessage(detail: unknown): string {
 }
 
 export class OperationError extends Error {
-  readonly operation: OperationName
+  readonly operation: string
   readonly code: string
   readonly status: number
   readonly detail: unknown
   readonly details: unknown
   readonly retryAfter?: string
 
-  constructor(operation: OperationName, failure: Failure) {
+  constructor(operation: string, failure: Failure) {
     super(detailMessage(failure.detail))
     this.name = 'OperationError'
     this.operation = operation
@@ -61,14 +61,14 @@ export class OperationError extends Error {
   }
 }
 
-async function readResponse<N extends OperationName>(operation: N, response: Response): Promise<OperationOutput<N>> {
+async function readResponse<T>(operation: string, response: Response): Promise<T> {
   let body: unknown
   try {
     body = await response.json()
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
-  if (response.ok && body !== undefined) return body as OperationOutput<N>
+  if (response.ok && body !== undefined) return body as T
 
   const { status, headers } = response
   const retry = headers.get('Retry-After') ?? undefined
@@ -83,6 +83,28 @@ async function readResponse<N extends OperationName>(operation: N, response: Res
   })
 }
 
+export interface PostOperationOptions {
+  /** Request path; defaults to `/operations/<name>`. */
+  path?: string
+  signal?: AbortSignal
+}
+
+/** Send one Operation request and parse the response, throwing `OperationError` for failures. */
+export async function postOperation<T>(
+  transport: OperationTransport,
+  name: string,
+  body: unknown,
+  options: PostOperationOptions = {},
+): Promise<T> {
+  const response = await transport(options.path ?? `/operations/${name}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: options.signal,
+  })
+  return readResponse<T>(name, response)
+}
+
 export function createOperationClient(transport: OperationTransport) {
   return {
     async call<N extends OperationName>(
@@ -91,13 +113,10 @@ export function createOperationClient(transport: OperationTransport) {
       options?: { signal?: AbortSignal },
     ): Promise<OperationOutput<N>> {
       const job = jobOperations.has(name)
-      const response = await transport(`/operations/${job ? 'job.start' : name}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(job ? { operation: name, input } : input),
+      return postOperation<OperationOutput<N>>(transport, name, job ? { operation: name, input } : input, {
+        ...(job ? { path: '/operations/job.start' } : {}),
         signal: options?.signal,
       })
-      return readResponse(name, response)
     },
   }
 }

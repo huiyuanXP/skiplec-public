@@ -56,6 +56,7 @@ vi.mock('../../services/api', () => ({
     getAccountDeletion: async () => ({ scheduled: false }),
     requestAccountDeletion: async () => { throw new Error('offline') },
     listShares: async () => [],
+    listPlugins: async () => ({ plugins: [], uninstalled: [] }),
     listProposals: () => listProposals(),
     applyProposal: async () => { throw Object.assign(new Error('Invalid proposal'), { statusCode: 400 }) },
     rejectProposal: async () => { throw new Error('offline') },

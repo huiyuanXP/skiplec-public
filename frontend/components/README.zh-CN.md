@@ -109,12 +109,12 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `usePointDetail.ts` | 按知识点 id 共享详情，先显示缓存再重读，404 清空该项。生成或换回解释、调整掌握度、删除后通知宿主刷新。重置掌握度及其撤销都会重读作答证据。掌握度和删除的提示在卡片关闭后仍可撤销。 |
+| `usePointDetail.ts` | 按知识点 id 共享详情，先显示缓存再重读，404 清空该项。`fresh` 在本次挂载第一次成功读取服务端后才为 true，切换知识点或账户时重置，调用方在读取完成前不按缓存档位行动。`explainStatus` 报告解释生成状态（`idle`、`running`、`failed`、`done`），失败保持可见直到读者点“重试”。生成或换回解释、调整掌握度、删除后通知宿主刷新。重置掌握度及其撤销都会重读作答证据。掌握度和删除的提示在卡片关闭后仍可撤销。 |
 | `explanationRuns.ts` | `startExplanation` 合并同一知识点的并发生成请求，`useExplanationRun` 订阅进度、结果与错误。关闭卡片后生成继续，重新打开可接着查看。 |
-| `PointStudy.tsx` | 通过 [`term.action`](../README.zh-CN.md#platform) 渲染学习按钮。首次生成和重新生成时提示模型用量。已存解释可展开、收起或换回上一版，正文由 `QuizMarkdown` 渲染。知识点版本变化时提示解释已过时，读取失败时主按钮重试读取。 |
-| `PointEvidence.tsx` | “掌握度与错题”默认收起，摘要显示百分比，已达 100% 且复习到期时标“待复习”。展开显示进度条、返回的作答中最近三条计入掌握度的错题、用户答案、参考答案与已记录的错因，并提供“All mistakes”打开该知识点的全部错题对话框。 |
+| `PointStudy.tsx` | 导出笔记弹层与知识点页共用的学习部件。`usePointStudy({ point, renderSlot, host, defaultOpen })` 计算解释状态（`running`、`unavailable`、`ready`、`failed`、`absent`）与展开状态，并构造 `term.action` 宿主；`open` 在读者手动切换前跟随 `defaultOpen`，`activate` 展开或收起已存解释，absent 与 failed 时发起生成，unavailable 时重读而不调用模型。`StudyActions` 通过 [`term.action`](../README.zh-CN.md#platform) 渲染学习按钮，并在 absent 状态提示模型用量。`StudyExplanation` 显示正在生成（保留旧解释可见）、读取不可用说明、错误，以及展开的解释、过期提示、重新生成、换回上一版与用量说明；正文由 `QuizMarkdown` 渲染。`PointStudy` 把学习按钮放在解释上方，供知识点页使用，按知识点 id 做 key。 |
+| `PointEvidence.tsx` | `PointEvidence` 的“掌握度与错题”默认收起，摘要显示百分比；展开显示进度条、返回的作答中最近三条计入掌握度的错题、用户答案、参考答案与已记录的错因，并提供“All mistakes”打开该知识点的全部错题对话框。导出 `Mistake`（一条错题）、`LastMistake`（最近一条计入掌握度的错题，没有时不渲染）与 `ReviewDue`（只在已掌握且复习到期时显示“该复习了”和“去复习”按钮）。 |
 | `MistakesDialog.tsx` | “All mistakes”对话框：按知识点过滤（从详情打开）或列出全部错题（从页头菜单打开），只列答错的作答，每页 20 条并可“Load more”；作废的作答标“Not counted toward mastery”，可“Doesn't count”作废或“Count it again”重新计入并刷新宿主；加载失败显示原因与 Retry。 |
-| `PointDefinition.tsx` | 术语弹层与地图节点卡片共用的定义展示：列出别名，定义先显示两行并可“Show full definition”，为空时显示“No definition yet.”（传入 `edit` 时提供“Write a definition”）；来源在 `note` 时显示“Definition from your notes”，在 `wikipedia` 时显示“Wikipedia · CC BY-SA 4.0”，有 `source_url` 时带链接，`user` 不显示来源。 |
+| `PointDefinition.tsx` | 术语弹层与地图节点卡片共用的定义展示：列出别名，定义先显示两行并可“Show full definition”，为空时显示“No definition yet.”（传入 `edit` 时提供“Write a definition”）。`full` 显示完整定义，不截断也不提供展开按钮；`summary` 在定义为空时代替定义显示，经 `QuizMarkdown` 按 Markdown 渲染并使用 `taskId`，同样截成两行，空字符串使定义区不显示内容。来源在 `note` 时显示“Definition from your notes”，在 `wikipedia` 时显示“Wikipedia · CC BY-SA 4.0”，有 `source_url` 时带链接，`user` 不显示来源。 |
 | `SuggestionActions.tsx` | 待决定建议的“加入知识点”和“忽略”，由术语弹层与地图节点卡片共用：加入调用 `decideKnowledgeSuggestion(..., 'accept')`；忽略关闭卡片并显示带 Undo 的“Ignored”提示，Undo 调用 `restore`；404 或 409 提示已在别处处理并刷新，其余失败在卡片里显示原因（Undo 失败留在提示里并可再次 Undo）。 |
 
 ### KnowledgeMap/
@@ -197,7 +197,7 @@
 - 已有会话保存模型、来源（`provider`）与思考强度（`thinking`），重新打开时恢复；来源被移除或模型不可用时保留选择并显示原因，用户改选后即可发送。未保存模型的会话使用 `chat` 默认模型。新建聊天、删除当前会话后进入草稿或 `noteId` 改变（包括切到空课程）时清除临时选择。同一草稿收起再打开面板时保留手动选择。
 - 分支与操作：消息保留 `parentId`；`chatTree.ts` 从当前叶子沿父链生成当前分支并列出同父兄弟。重新生成把新回答挂在最后一条助手消息的父节点下；编辑用户提问后重发，把新提问接在原提问的父节点下并替换其后的显示分支。`< i/n >` 切换兄弟时后续消息随之切换；编辑重发与重新生成失败时在对应分支展示错误。助手消息点赞/点踩经 `chatHistoryService` 保存到服务端，再点已选中的评级取消，原因在失焦或回车时提交，失败时提示。会话标题行“…”菜单下载当前分支 Markdown 或保存为笔记，成功后提示 `Saved as note`，失败时提示。空会话的建议提问见 `SuggestedQuestions`，助手消息显示该轮 `usage` 的 prompt/completion token 数。
 - 面板完成会话加载后预热一次。发送、编辑、重新生成和重试共用 `useChatTurn.start`，经 [回合服务](../services/README.zh-CN.md) 提交，用户问题立即显示。重新生成传问题的 `parent_id`，失败或停止后的重试再传 `replace_from`。提交超时后的重试沿用原始 ID 与请求体。提交使用独立 `AbortController`：离开面板或卸载后提交继续，并向 `delivery` 回报是否送达；重试同一提交前中止后台停止核对。`REPLY_NOT_REPLACEABLE` 调用 `staleRetry` 并刷新会话，先用提交前的 `seed` 恢复界面；刷新后提示会话已刷新且没有删除任何内容，原回复仍在时提供“在新分支里重新回答”（不带 `replace_from`），发送或切换会话后提示消失。活动回合冲突（409 `TURN_ACTIVE`）时，输入区为空则把问题、手改引文与附件放回（编辑时恢复编辑状态）并移除未送达条目；输入区已有内容则保留条目，均提示另一窗口正在生成本会话回答，重新读详情并续接。
-- 未送达问题与编辑稿：每次带用户问题的提交在 `start` 返回后立即保存问题、引文 html、附件与编辑目标（新聊天的键按 `noteId`，无笔记绑定时用 `new/`，已有会话用 `conversation/<conversationId>`，404 重建换键），送达后移除，失败或停止保留。输入区上方显示 `UnsentQuestionList`，会话加载完成或列表变化时核对服务端是否已收到（问题 id 在消息中或 `activeTurn.id` 等于提交 id），读取失败保留；用户可把条目放回输入框或丢弃。打开会话后若保存的编辑稿属于当前会话且目标消息仍在，核对附件存在性后恢复编辑状态并提示失效附件。
+- 未送达问题与编辑稿：每次带用户问题的提交在 `start` 返回后立即保存问题、引文 html、附件与编辑目标（新聊天的键按 `noteId`，无笔记绑定时用 `new/`，已有会话用 `conversation/<conversationId>`，404 重建换键），送达后移除，失败或停止保留。输入区上方显示 `UnsentQuestionList`，会话加载完成或列表变化时核对服务端是否已收到（问题 id 在消息中或 `activeTurn.id` 等于提交 id），读取失败保留；条目同时保存提交时的模型、来源与思考强度，放回输入框时恢复该选择，失败后改选会同步更新待重发的提交与保存的来源；用户可把条目放回输入框或丢弃。打开会话后若保存的编辑稿属于当前会话且目标消息仍在，核对附件存在性后恢复编辑状态并提示失效附件。
 - 打开会话时从头订阅 `activeTurn`。提交成功后通过 `BroadcastChannel` 通知同会话的面板，空闲时页面恢复可见或联网也会重新读取会话。后台读取保留草稿、编辑状态、分支选择与滚动位置。切换笔记、会话或卸载时中止订阅，服务端继续生成。点击停止时调用 `stopTurn`；提交中点击则中止提交、立即生成可重试的 `stopped` 空回复并在后台调用 `stopSubmitted`，核对结束后若该提交仍未送达则重新读取会话，服务端已收到时以真实状态显示并回报送达；提交恰好成功时跟随该回合并立即请求停止。
 - `liveReply` 以回合 ID 展示实时正文、步骤与来源，排队时显示“正在等待其他回复完成…”，运行时显示“思考中…”，已有完成步骤时显示“正在整理回答…”。工具运行中由时间线图标指示。步骤按 ID 替换，`note` 步骤把工具调用前的旁白移入时间线。
 - `AgentStepTrail` 把工具名和来源翻译成步骤标签（`read_current_document` → “读取当前文档”，`get_page_image` → “查看原始页面”，`get_page_text` → “读取页面文字”，`get_video_frames` → “查看视频帧”，`get_transcript` → “读取转写稿”；来源 → 笔记正文/论文段落/转写稿/图片解析），显示显式页码或检索范围（当前阅读位置/阅读位置前后/整节课）、查询、找到的段数与位置、截断和失败原因。

@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useTaskNotifications } from '@/components/NotificationSystem'
 import { useTrashUndo } from '@/hooks/useTrashUndo'
@@ -28,26 +28,28 @@ function createPoint(pointId: string) {
     state = { ...state, ...patch }
     for (const listener of [...listeners]) listener()
   }
-  async function reload() {
+  async function reload(): Promise<boolean> {
     const ticket = ++request
     const previous = state.detail?.explanation
     update({ loadError: null })
     try {
       const detail = await apiService.getKnowledgePoint(pointId)
-      if (ticket !== request) return
+      if (ticket !== request) return false
       // Reset refreshes answer eligibility even if an explanation finished during the read.
       const latest = state.detail?.explanation
       update({
         detail: latest && latest !== previous ? { ...detail, explanation: latest, explanation_unavailable: false } : detail,
       })
+      return true
     } catch (failure) {
-      if (ticket !== request) return
+      if (ticket !== request) return false
       const loadError = toMessage(failure)
       if (failure instanceof ApiError && failure.statusCode === 404) {
         update({ detail: null, loadError })
       } else {
         update({ loadError })
       }
+      return false
     }
   }
   return {
@@ -83,15 +85,34 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
   const { t, i18n } = useTranslation()
   const { notifySuccess, notifyError } = useTaskNotifications()
   const notifyTrash = useTrashUndo(onChanged)
-  useSyncExternalStore(accountSession.subscribe, accountSession.getSnapshot)
+  const account = useSyncExternalStore(accountSession.subscribe, accountSession.getSnapshot)
   const point = getPoint(pointId)
   const { detail, loadError, busy, error } = useSyncExternalStore(point.subscribe, point.getSnapshot)
   const run = useExplanationRun(pointId)
   const explaining = run.status === 'running'
   const explanation = detail?.explanation ?? null
   const current = () => points.get(pointId) === point
+  const [fresh, setFresh] = useState(false)
+  const alive = useRef(true)
+  const activePoint = useRef(point)
+  activePoint.current = point
 
-  useEffect(() => { void point.reload() }, [point])
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
+
+  useEffect(() => { setFresh(false) }, [pointId, account])
+
+  const reload = useCallback(() => {
+    const target = point
+    return target.reload().then((loaded) => {
+      if (loaded && alive.current && activePoint.current === target) setFresh(true)
+      return loaded
+    })
+  }, [point])
+
+  useEffect(() => { void reload() }, [reload])
 
   function saveExplanation(result: PointExplanation) {
     const latest = point.getSnapshot().detail
@@ -102,7 +123,7 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
   function explain(replaces: string | null) {
     if (!current() || !detail || point.getSnapshot().busy) return
     if (detail.explanation_unavailable) {
-      void point.reload()
+      void reload()
       return
     }
     point.update({ error: null })
@@ -138,7 +159,7 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
     function applyMastery(updated: KnowledgePoint) {
       const latest = point.getSnapshot().detail
       if (latest) point.replace({ ...latest, ...updated })
-      if (action === 'reset') void point.reload()
+      if (action === 'reset') void reload()
       onChanged()
     }
 
@@ -175,7 +196,8 @@ export function usePointDetail(pointId: string, { taskId, onChanged }: PointOpti
   }
 
   return {
-    detail, loadError, reload: point.reload, busy,
+    detail, loadError, reload, busy,
+    fresh, explainStatus: run.status,
     error: error ?? run.error ?? null,
     explanation, explaining, explain, restoreExplanation, setMastery, remove,
   }

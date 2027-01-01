@@ -176,7 +176,7 @@ export interface TermActionOwner {
   term: string
   close: () => void
   explain: {
-    status: 'absent' | 'ready' | 'running' | 'unavailable'
+    status: 'absent' | 'ready' | 'running' | 'unavailable' | 'failed'
     open: boolean
     activate: () => void
   }

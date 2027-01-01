@@ -6,6 +6,7 @@ import { ApiError } from '@/services/api/client'
 import type { KnowledgeAnswer, KnowledgePointDetail, PointExplanation } from '@/services/api/knowledgeApi'
 import { setTestLanguage } from '@/test/localeI18n'
 import { renderSlotTree } from '@/test/slotHarness'
+import { PointDefinition } from './PointDefinition'
 import { PointEvidence } from './PointEvidence'
 import { PointStudy } from './PointStudy'
 import { usePointDetail } from './usePointDetail'
@@ -29,12 +30,12 @@ vi.mock('react-i18next', () => import('@/test/localeI18n'))
 
 const detail: KnowledgePointDetail = {
   id: 'p1', term: '梯度 Gradient', definition: 'Rate of change', kind: 'concept', version: '1',
-  mastery: 30, mastery_source: 'computed', needs_attention: true, review_step: 0, next_review_at: null,
-  source_task_id: 'n1', created_at: '', updated_at: '', answers: [], answers_truncated: false,
+  mastery: 30, mastery_level: 'low', mastery_source: 'computed', needs_attention: true, review_step: 0,
+  next_review_at: null, source_task_id: 'n1', created_at: '', updated_at: '', answers: [], answers_truncated: false,
   explanation: null, explanation_unavailable: false, changes: [],
 }
 const saved: PointExplanation = {
-  id: 'e1', text: '**Gradient explained**', created_at: '', stale: false, has_previous: false,
+  id: 'e1', text: '**Gradient explained**', summary: 'Gradient explained', created_at: '', stale: false, has_previous: false,
 }
 const options = { taskId: 'n1', onChanged: vi.fn() }
 const host = {
@@ -49,14 +50,10 @@ function deferred<T>() {
 
 function Study({ renderSlot, defaultOpen }: { renderSlot: SlotRender; defaultOpen?: boolean }) {
   const point = usePointDetail('p1', options)
-  return point.detail && (
+  const loaded = point.detail
+  return loaded && (
     <PointStudy
-      detail={point.detail}
-      explanation={point.explanation}
-      explaining={point.explaining}
-      error={point.error}
-      onExplain={point.explain}
-      onRestore={point.restoreExplanation}
+      point={{ ...point, detail: loaded }}
       renderSlot={renderSlot}
       host={host}
       defaultOpen={defaultOpen}
@@ -102,13 +99,35 @@ it('explains a failure in the UI language and retries on click', async () => {
   setTestLanguage('zh')
   api.explainKnowledgePoint.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValueOnce(saved)
   mountStudy()
-  fireEvent.click(await screen.findByRole('button', { name: '详细解释' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('网络请求失败')
+  const button = await screen.findByRole('button', { name: '详细解释' })
   expect(screen.getByText('此操作会调用模型并产生用量。')).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: '详细解释' }))
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent('网络请求失败')
+  expect(screen.queryByText('此操作会调用模型并产生用量。')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
   expect(await screen.findByText('Gradient explained')).toBeVisible()
   expect(api.explainKnowledgePoint).toHaveBeenLastCalledWith('p1', { replaces: null, task_id: 'n1', language: 'zh' })
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('shows a failed generation as Retry on the next mount and retries only on click', async () => {
+  api.explainKnowledgePoint.mockRejectedValueOnce(new Error('Generation failed')).mockResolvedValueOnce(saved)
+  const first = mountStudy()
+  fireEvent.click(await screen.findByRole('button', { name: 'Explain in detail' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Generation failed')
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(api.explainKnowledgePoint).toHaveBeenCalledTimes(1)
+  first.unmount()
+
+  mountStudy()
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('Generation failed')
+  expect(api.explainKnowledgePoint).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Gradient explained')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(api.explainKnowledgePoint).toHaveBeenCalledTimes(2)
 })
 
 it('toggles an existing explanation locally, regenerates and swaps back', async () => {
@@ -131,6 +150,41 @@ it('toggles an existing explanation locally, regenerates and swaps back', async 
   expect(await screen.findByText('Gradient explained')).toBeVisible()
   expect(api.restoreKnowledgeExplanation).toHaveBeenCalledWith('p1', 'e2')
   expect(options.onChanged).toHaveBeenCalledTimes(2)
+})
+
+it('follows defaultOpen until the user toggles the explanation', async () => {
+  api.getKnowledgePoint.mockResolvedValue({ ...detail, explanation: saved })
+  const view = mountStudy(false)
+  await screen.findByRole('button', { name: 'Explain in detail' })
+  expect(screen.queryByText('Gradient explained')).toBeNull()
+
+  view.rerender(({ renderSlot }) => <Study renderSlot={renderSlot} defaultOpen />)
+  expect(screen.getByText('Gradient explained')).toBeVisible()
+  view.rerender(({ renderSlot }) => <Study renderSlot={renderSlot} defaultOpen={false} />)
+  expect(screen.queryByText('Gradient explained')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Explain in detail' }))
+  expect(screen.getByText('Gradient explained')).toBeVisible()
+  view.rerender(({ renderSlot }) => <Study renderSlot={renderSlot} defaultOpen={false} />)
+  expect(screen.getByText('Gradient explained')).toBeVisible()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hide explanation' }))
+  expect(screen.queryByText('Gradient explained')).toBeNull()
+  view.rerender(({ renderSlot }) => <Study renderSlot={renderSlot} defaultOpen />)
+  expect(screen.queryByText('Gradient explained')).toBeNull()
+})
+
+it('shows the writing status while keeping an older explanation open', async () => {
+  const generation = deferred<PointExplanation>()
+  api.getKnowledgePoint.mockResolvedValue({ ...detail, explanation: saved })
+  api.explainKnowledgePoint.mockReturnValue(generation.promise)
+  mountStudy(true)
+  fireEvent.click(await screen.findByRole('button', { name: 'Regenerate' }))
+  expect(screen.getByRole('status')).toHaveTextContent('Writing a detailed explanation…')
+  expect(screen.getByText('Gradient explained')).toBeVisible()
+  await act(async () => generation.resolve({ ...saved, id: 'e2', text: 'New version' }))
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.getByText('New version')).toBeVisible()
 })
 
 it('reloads an unavailable explanation without charging for a new one', async () => {
@@ -170,6 +224,64 @@ it('clears a cached point when the server confirms it no longer exists', async (
   await act(() => result.current.reload())
   expect(result.current.loadError).toBe('Point not found')
   expect(result.current.detail).toBeNull()
+})
+
+it('reports cached detail as not fresh until this mount reads the server', async () => {
+  const first = renderHook(() => usePointDetail('p1', options))
+  await waitFor(() => expect(first.result.current.fresh).toBe(true))
+  expect(first.result.current.explainStatus).toBe('idle')
+  first.unmount()
+
+  const refresh = deferred<KnowledgePointDetail>()
+  api.getKnowledgePoint.mockReturnValue(refresh.promise)
+  const second = renderHook(() => usePointDetail('p1', options))
+  expect(second.result.current.detail).toEqual(detail)
+  expect(second.result.current.fresh).toBe(false)
+  await act(async () => refresh.resolve(detail))
+  await waitFor(() => expect(second.result.current.fresh).toBe(true))
+})
+
+it('keeps fresh false when the read fails and marks it fresh on a later retry', async () => {
+  api.getKnowledgePoint.mockRejectedValueOnce(new Error('Cannot load'))
+  const { result } = renderHook(() => usePointDetail('p1', options))
+  await waitFor(() => expect(result.current.loadError).toBe('Cannot load'))
+  expect(result.current.fresh).toBe(false)
+  api.getKnowledgePoint.mockResolvedValue(detail)
+  await act(() => result.current.reload())
+  expect(result.current.fresh).toBe(true)
+})
+
+it('resets fresh when the point or account changes', async () => {
+  const { result, rerender } = renderHook(({ pointId }: { pointId: string }) => usePointDetail(pointId, options), {
+    initialProps: { pointId: 'p1' },
+  })
+  await waitFor(() => expect(result.current.fresh).toBe(true))
+
+  const next = deferred<KnowledgePointDetail>()
+  api.getKnowledgePoint.mockReturnValue(next.promise)
+  rerender({ pointId: 'p2' })
+  expect(result.current.fresh).toBe(false)
+  await act(async () => next.resolve({ ...detail, id: 'p2' }))
+  await waitFor(() => expect(result.current.fresh).toBe(true))
+
+  const account = deferred<KnowledgePointDetail>()
+  api.getKnowledgePoint.mockReturnValue(account.promise)
+  act(() => setAccountSession('other'))
+  expect(result.current.fresh).toBe(false)
+  await act(async () => account.resolve({ ...detail, id: 'p2' }))
+  await waitFor(() => expect(result.current.fresh).toBe(true))
+})
+
+it('reports the explanation run status', async () => {
+  const pending = deferred<PointExplanation>()
+  api.explainKnowledgePoint.mockReturnValue(pending.promise)
+  const { result } = renderHook(() => usePointDetail('p1', options))
+  await waitFor(() => expect(result.current.detail).toEqual(detail))
+  expect(result.current.explainStatus).toBe('idle')
+  act(() => result.current.explain(null))
+  expect(result.current.explainStatus).toBe('running')
+  await act(async () => pending.resolve(saved))
+  expect(result.current.explainStatus).toBe('done')
 })
 
 it('drops cached detail, pending reads and generation results on account change', async () => {
@@ -266,9 +378,41 @@ it('discloses only the last three mistakes that count toward mastery', () => {
     id: String(n), stem: `Question ${n}`, correct: n === 5, counts_toward_mastery: n !== 6,
   } as KnowledgeAnswer))
   render(<PointEvidence detail={{ ...detail, mastery: 100, answers }} />)
-  expect(screen.getByText('Review due')).toBeVisible()
   expect(screen.getByText('Recent mistakes')).not.toBeVisible()
   fireEvent.click(screen.getByText('Mastery and mistakes'))
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
   expect(screen.getAllByText(/^Question/).map((item) => item.textContent)).toEqual(['Question 2', 'Question 3', 'Question 4'])
+})
+
+it('shows the explanation summary when the point has no definition', () => {
+  render(<PointDefinition item={{ definition: '' }} summary="**Gradient** is a slope." taskId="n1" />)
+  const strong = screen.getByText('Gradient')
+  expect(strong.tagName).toBe('STRONG')
+  expect(strong.closest('.line-clamp-2')).not.toBeNull()
+  expect(screen.queryByText('No definition yet.')).toBeNull()
+})
+
+it('leaves the definition area empty for an empty summary', () => {
+  const { container } = render(<PointDefinition item={{ definition: '' }} summary="" edit={vi.fn()} />)
+  expect(container).toBeEmptyDOMElement()
+})
+
+it('shows a definition over the summary and clamps it to two lines', () => {
+  render(<PointDefinition item={{ definition: 'Rate of change' }} summary="**Summary** text" />)
+  expect(screen.getByText('Rate of change').closest('.line-clamp-2')).not.toBeNull()
+  expect(screen.queryByText('Summary')).toBeNull()
+})
+
+it('shows the whole definition without the expand control when full', () => {
+  render(<PointDefinition item={{ definition: 'Rate of change' }} full />)
+  expect(screen.getByText('Rate of change').closest('.line-clamp-2')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Show full definition' })).toBeNull()
+})
+
+it('offers to write a definition when neither definition nor summary exists', () => {
+  const edit = vi.fn()
+  render(<PointDefinition item={{ definition: '' }} edit={edit} />)
+  expect(screen.getByText('No definition yet.')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Write a definition' }))
+  expect(edit).toHaveBeenCalledTimes(1)
 })

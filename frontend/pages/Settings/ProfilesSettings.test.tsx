@@ -270,6 +270,11 @@ describe('ProfilesSettings', () => {
     expect(screen.getByLabelText('Endpoint')).toHaveValue('main')
     expect(screen.getByLabelText('Model')).toHaveValue('gpt-5')
     expect(screen.getByLabelText('System prompt')).toHaveValue('')
+    expect(
+      screen.getByText(
+        'Mode and System prompt apply in Chat and Vibe Study. Thinking sets the default thinking effort.',
+      ),
+    ).toBeInTheDocument()
     expect(screen.queryByLabelText('Mode')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Thinking')).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'GPT Hidden' })).not.toBeInTheDocument()
@@ -657,9 +662,9 @@ describe('ProfilesSettings', () => {
               ...model,
               blocked: {
                 chat: {
-                  code: 'tools_unsupported',
+                  code: 'sessions_unsupported',
                   reason:
-                    "Claude Code is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step.",
+                    'Claude Code needs a newer Skiplec daemon to hold a conversation. Update Skiplec on the computer that runs the daemon and restart the daemon, or choose another model.',
                 },
               },
             })),
@@ -674,7 +679,7 @@ describe('ProfilesSettings', () => {
 
     const chat = await screen.findByRole('menuitemradio', { name: 'Chat' })
     expect(chat).toBeDisabled()
-    expect(chat).toHaveTextContent('Claude Code is not supported for this step yet')
+    expect(chat).toHaveTextContent('Claude Code needs a newer Skiplec daemon to hold a conversation')
   })
 
   it('reports a load failure and retries', async () => {

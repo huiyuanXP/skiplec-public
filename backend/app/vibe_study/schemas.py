@@ -250,8 +250,10 @@ class StudyTurn(BaseModel):
     task_id: str
     status: Status
     lost: bool
+    scope: CurrentDocumentScope
     model: str
     provider: str | None = None
+    thinking: str | None = None
     input: StudyInput
     error: str | None = None
     error_kind: str | None = None

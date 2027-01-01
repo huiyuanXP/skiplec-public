@@ -19,6 +19,7 @@ import {
   antigravityFailureNotice,
   createAntigravityProvider,
   createCustomAcpProvider,
+  isSkiplecToolRequest,
   sanitizeAntigravitySettings,
   type AcpRuntimeOptions,
 } from '../src/providers/acp.js'
@@ -149,6 +150,7 @@ interface CustomSetupOptions {
   usePathResolution?: boolean
   awaitProbe?: boolean
   clearLogs?: boolean
+  stateDir?: string
 }
 
 interface CustomSetup {
@@ -172,7 +174,7 @@ async function setupCustom(options: CustomSetupOptions = {}): Promise<CustomSetu
     writeHostFile(hostHome, relativePath, content)
   }
   process.env.HOME = hostHome
-  const stateDir = path.join(dir, 'state')
+  const stateDir = options.stateDir ?? path.join(dir, 'state')
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 })
   const { bwrapBin, logFile: bwrapLog } = writeFakeBwrap(dir)
   const logFile = path.join(dir, 'events.jsonl')
@@ -772,6 +774,7 @@ test('acp: probe reports checking, available, not_installed, not_signed_in and p
     images: false,
     structured_output: 'prompted',
     streaming: true,
+    sessions: true,
   })
   await waitFor(() => readEvents(checking.logFile).some((event) => event.event === 'start'))
   const probeStart = readEvents(checking.logFile).find((event) => event.event === 'start')
@@ -791,6 +794,7 @@ test('acp: probe reports checking, available, not_installed, not_signed_in and p
     images: true,
     structured_output: 'prompted',
     streaming: true,
+    sessions: true,
   })
   const expectedThinking = [
     { id: 'low', label: 'Low' },
@@ -839,6 +843,32 @@ test('acp: probe reports checking, available, not_installed, not_signed_in and p
   const probeExitedDescriptor = probeExited.provider.describe()
   assert.equal(probeExitedDescriptor.status.code, 'probe_failed')
   assert.match(probeExitedDescriptor.status.reason, /probe stderr boom/)
+})
+
+test('acp: describe publishes base modes until probe succeeds, then the session modes', async () => {
+  const baseModes = [
+    { id: 'default', label: 'Default' },
+    { id: 'plan', label: 'Plan' },
+    { id: 'auto', label: 'Auto' },
+  ]
+  const pending = await setupCustom({
+    scenario: 'probe_hang',
+    awaitProbe: false,
+    providerFields: { modes: baseModes },
+  })
+  assert.deepEqual(pending.provider.describe().modes, baseModes)
+  await pending.provider.shutdown()
+
+  const probed = await setupCustom({
+    scenario: 'success',
+    awaitProbe: false,
+    providerFields: { modes: baseModes },
+  })
+  await probed.provider.refresh()
+  assert.deepEqual(probed.provider.describe().modes, [
+    { id: 'default', label: 'Default' },
+    { id: 'plan', label: 'Plan' },
+  ])
 })
 
 test('acp: providers.json models override probed models', async () => {
@@ -1437,4 +1467,394 @@ test('acp: config resolves the Antigravity executable from SKIPLEC_AGY_BIN, PATH
 
   const missing = resolveConfig({ PATH: '' })
   assert.match(missing.agyBin, /\.local[/\\]bin[/\\]agy$/)
+})
+
+const readDocumentTool = {
+  name: 'read_document',
+  description: 'Read a document',
+  input_schema: { type: 'object', properties: {} },
+}
+const searchNotesTool = {
+  name: 'search_notes',
+  description: 'Search notes',
+  input_schema: { type: 'object', properties: {} },
+}
+const skiplecTools = [readDocumentTool, searchNotesTool]
+const callSkiplecTool = async () => ({ content: [{ type: 'text' as const, text: 'tool result' }] })
+
+test('acp: isSkiplecToolRequest matches only exact Skiplec tool identifiers', () => {
+  const toolNames = ['read_document']
+  for (const title of [
+    'mcp__skiplec__read_document',
+    'skiplec__read_document',
+    'skiplec_read_document',
+    'skiplec.read_document',
+    'skiplec/read_document',
+    'skiplec:read_document',
+    'skiplec read_document',
+    'skiplec: read_document',
+    'read_document (skiplec MCP Server)',
+    '  mcp__skiplec__read_document  ',
+  ]) {
+    assert.equal(isSkiplecToolRequest(title, toolNames), true, title)
+  }
+  for (const title of [
+    '',
+    'skiplec',
+    'read_document',
+    'rm -rf / skiplec__read_document',
+    'evil skiplec__read_document',
+    'skiplec__read_document extra',
+    'mcp__skiplec__other_tool',
+    'MCP__skiplec__read_document',
+    'Skiplec__read_document',
+    'skiplec__Read_document',
+    'Read files',
+  ]) {
+    assert.equal(isSkiplecToolRequest(title, toolNames), false, title)
+  }
+})
+
+test('acp: tools and session configure the Skiplec MCP server, prompt and snapshot', async () => {
+  const setup = await setupCustom({ scenario: 'success' })
+  const result = await setup.provider.run(
+    runInput({
+      systemPrompt: 'system guidance',
+      tools: skiplecTools,
+      callTool: callSkiplecTool,
+      session: { id: 'sess-1' },
+    }),
+  )
+  assert.equal(result.text, 'Hello, world!')
+  assert.equal(result.harness_session_id, 'session-1')
+
+  const events = readEvents(setup.logFile)
+  const sessionNew = events.find((event) => event.event === 'session_new')
+  assert.equal(sessionNew?.params.cwd, '/workspace')
+  const servers = sessionNew?.params.mcpServers as Array<Record<string, unknown>>
+  assert.equal(servers.length, 1)
+  assert.equal(servers[0].name, 'skiplec')
+  assert.equal(servers[0].command, '/opt/skiplec-proxy/node')
+  const serverArgs = servers[0].args as string[]
+  assert.deepEqual(serverArgs.slice(0, 4), [
+    '/opt/skiplec-proxy/tools.mjs',
+    '--socket',
+    '/run/skiplec/proxy/tools.sock',
+    '--token',
+  ])
+  assert.equal(typeof serverArgs[4], 'string')
+  assert.ok(serverArgs[4].length > 0)
+  assert.deepEqual(servers[0].env, [])
+
+  const prompt = events.find((event) => event.event === 'prompt')
+  const promptText = prompt?.prompt[0].text as string
+  assert.ok(
+    promptText.startsWith(
+      'Only the Skiplec tools (MCP server "skiplec") are available in this session: read_document, search_notes. ' +
+        'Your own file, shell and web access is unavailable. Use the Skiplec tools to read the course material when you need it, then answer.\n\n' +
+        'system guidance\n\nhello acp',
+    ),
+    promptText,
+  )
+  assert.equal(promptText.includes('This session has no tools:'), false)
+
+  const snapshot = path.join(setup.stateDir, 'sessions', 'sess-1')
+  assert.ok(fs.existsSync(snapshot))
+  const manifest = JSON.parse(fs.readFileSync(path.join(snapshot, 'session.json'), 'utf8'))
+  assert.equal(manifest.provider, 'fake-agent')
+  assert.equal(manifest.harness_session_id, 'session-1')
+  assert.equal(fs.readFileSync(path.join(snapshot, 'home', 'acp-session-state.txt'), 'utf8'), 'session-1')
+})
+
+test('acp: session without loadSession capability returns no harness_session_id', async () => {
+  const setup = await setupCustom({ scenario: 'no_load_session' })
+  const result = await setup.provider.run(runInput({ session: { id: 'sess-noload' } }))
+  assert.equal(result.text, 'Hello, world!')
+  assert.equal(result.harness_session_id, undefined)
+  assert.equal(fs.existsSync(path.join(setup.stateDir, 'sessions', 'sess-noload')), false)
+
+  const saved = await setupCustom({ scenario: 'success' })
+  const first = await saved.provider.run(runInput({ session: { id: 'sess-1' } }))
+  assert.equal(first.harness_session_id, 'session-1')
+  const unsupported = await setupCustom({ scenario: 'no_load_session', stateDir: saved.stateDir })
+  await assert.rejects(
+    () => unsupported.provider.run(runInput({ session: { id: 'sess-2', resume: 'sess-1' } })),
+    (error: unknown) => {
+      assert.ok(error instanceof DaemonError)
+      assert.equal(error.code, 'session_not_found')
+      assert.equal(error.httpStatus, 404)
+      assert.equal(error.message, 'The saved Fake Agent session could not be loaded')
+      return true
+    },
+  )
+  assert.equal(fs.existsSync(path.join(saved.stateDir, 'sessions', 'sess-2')), false)
+})
+
+test('acp: a resumed session loads history without replay leaking into the answer or onText', async () => {
+  const setup = await setupCustom({ scenario: 'success' })
+  const first = await setup.provider.run(
+    runInput({
+      prompt: 'first turn',
+      systemPrompt: 'stay focused',
+      tools: skiplecTools,
+      callTool: callSkiplecTool,
+      session: { id: 'sess-1' },
+    }),
+  )
+  assert.equal(first.harness_session_id, 'session-1')
+
+  const deltas: string[] = []
+  const second = await setup.provider.run(
+    runInput({
+      prompt: 'second turn',
+      systemPrompt: 'stay focused',
+      tools: skiplecTools,
+      callTool: callSkiplecTool,
+      session: { id: 'sess-2', resume: 'sess-1' },
+      onText: (delta) => deltas.push(delta),
+    }),
+  )
+  assert.equal(second.text, 'Hello, world!')
+  assert.equal(second.harness_session_id, 'session-1')
+  assert.deepEqual(deltas, ['Hello, ', 'world!'])
+  assert.equal(second.provider_meta?.denied_actions, undefined)
+
+  const events = readEvents(setup.logFile)
+  const load = events.find((event) => event.event === 'session_load')
+  assert.equal(load?.params.sessionId, 'session-1')
+  assert.equal(load?.params.cwd, '/workspace')
+  const loadServers = load?.params.mcpServers as Array<Record<string, unknown>>
+  assert.equal(loadServers.length, 1)
+  assert.equal(loadServers[0].name, 'skiplec')
+  assert.equal(events.filter((event) => event.event === 'session_new').length, 1)
+  const starts = events.filter((event) => event.event === 'start')
+  assert.equal(starts.length, 2)
+  assert.equal(starts[0].sessionMarker, null)
+  assert.equal(starts[1].sessionMarker, 'session-1')
+  const prompts = events.filter((event) => event.event === 'prompt')
+  assert.equal(prompts.length, 2)
+  for (const prompt of prompts) {
+    assert.ok((prompt.prompt[0].text as string).includes('\n\nstay focused\n\n'))
+  }
+})
+
+test('acp: load failures map to session_not_found while auth errors stay provider_auth_error', async () => {
+  const cases: Array<{ scenario: string; code: string; message: string | RegExp }> = [
+    {
+      scenario: 'load_error',
+      code: 'session_not_found',
+      message: 'The saved Fake Agent session could not be loaded',
+    },
+    {
+      scenario: 'load_auth_error',
+      code: 'provider_auth_error',
+      message: /Sign in to Fake Agent again on this computer, then retry\.$/,
+    },
+  ]
+  for (const entry of cases) {
+    const setup = await setupCustom({ scenario: entry.scenario })
+    const first = await setup.provider.run(runInput({ session: { id: 'sess-1' } }))
+    assert.equal(first.harness_session_id, 'session-1', entry.scenario)
+    await assert.rejects(
+      () => setup.provider.run(runInput({ session: { id: 'sess-2', resume: 'sess-1' } })),
+      (error: unknown) => {
+        assert.ok(error instanceof DaemonError, entry.scenario)
+        assert.equal(error.code, entry.code, entry.scenario)
+        if (typeof entry.message === 'string') assert.equal(error.message, entry.message, entry.scenario)
+        else assert.match(error.message, entry.message, entry.scenario)
+        return true
+      },
+    )
+    assert.equal(fs.existsSync(path.join(setup.stateDir, 'sessions', 'sess-2')), false, entry.scenario)
+  }
+})
+
+test('acp: set_mode applies a valid mode before model selection and rejects unknown modes', async () => {
+  const setup = await setupCustom({ scenario: 'success' })
+  const result = await setup.provider.run(runInput({ mode: 'plan', model: 'model-b' }))
+  assert.equal(result.text, 'Hello, world!')
+  const events = readEvents(setup.logFile)
+  const setModeIndex = events.findIndex((event) => event.event === 'set_mode')
+  const setModelIndex = events.findIndex((event) => event.event === 'set_config_option')
+  assert.ok(setModeIndex >= 0)
+  assert.ok(setModelIndex > setModeIndex)
+  assert.deepEqual(events[setModeIndex].params, { sessionId: 'session-1', modeId: 'plan' })
+  assert.equal(events[setModelIndex].params.configId, 'model')
+  assert.equal(events.find((event) => event.event === 'prompt')?.currentMode, 'plan')
+
+  const invalid = await setupCustom({ scenario: 'success' })
+  await assert.rejects(
+    () => invalid.provider.run(runInput({ mode: 'bogus' })),
+    (error: unknown) => {
+      assert.ok(error instanceof DaemonError)
+      assert.equal(error.code, 'invalid_request')
+      assert.match(error.message, /bogus/)
+      assert.match(error.message, /default, plan/)
+      return true
+    },
+  )
+  const invalidEvents = readEvents(invalid.logFile)
+  assert.equal(invalidEvents.some((event) => event.event === 'set_mode'), false)
+  assert.equal(invalidEvents.some((event) => event.event === 'prompt_received'), false)
+})
+
+test('acp: Skiplec tool permissions are allowed while other and spoofed titles are denied', async () => {
+  const lookup = await setupCustom({ scenario: 'skiplec_tool_allowed' })
+  const lookupResult = await lookup.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(lookupResult.text, 'used skiplec tool')
+  assert.equal(lookupResult.provider_meta?.denied_actions, undefined)
+  assert.equal(
+    readEvents(lookup.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId,
+    'allow_once-0',
+  )
+
+  const always = await setupCustom({ scenario: 'skiplec_tool_allow_always' })
+  const alwaysResult = await always.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(alwaysResult.text, 'allowed always')
+  assert.equal(alwaysResult.provider_meta?.denied_actions, undefined)
+  assert.equal(
+    readEvents(always.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId,
+    'allow_always-0',
+  )
+
+  const kind = await setupCustom({ scenario: 'skiplec_tool_kind_allowed' })
+  const kindResult = await kind.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(kindResult.text, 'kind matched')
+  assert.equal(kindResult.provider_meta?.denied_actions, undefined)
+  assert.equal(
+    readEvents(kind.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId,
+    'allow_once-0',
+  )
+
+  const spoof = await setupCustom({ scenario: 'tool_permission_spoof' })
+  const spoofResult = await spoof.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(spoofResult.text, 'spoof denied')
+  assert.deepEqual(spoofResult.provider_meta?.denied_actions, ['rm -rf / skiplec__read_document'])
+  assert.match(
+    String(readEvents(spoof.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId),
+    /^reject_once-/,
+  )
+
+  const unknown = await setupCustom({ scenario: 'tool_permission_unknown' })
+  const unknownResult = await unknown.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(unknownResult.text, 'unknown denied')
+  assert.deepEqual(unknownResult.provider_meta?.denied_actions, ['skiplec__delete_everything'])
+  assert.match(
+    String(readEvents(unknown.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId),
+    /^reject_once-/,
+  )
+
+  const other = await setupCustom({ scenario: 'permission_denied_with_text' })
+  const otherResult = await other.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(otherResult.text, 'Finished with text')
+  assert.deepEqual(otherResult.provider_meta?.denied_actions, ['Run shell command'])
+  assert.match(
+    String(readEvents(other.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId),
+    /^reject_once-/,
+  )
+})
+
+test('acp: Antigravity call_mcp_tool permissions match rawInput ServerName and ToolName before the title', async () => {
+  const allowed = await setupCustom({ scenario: 'skiplec_mcp_tool_allowed' })
+  const allowedResult = await allowed.provider.run(runInput({ tools: skiplecTools, callTool: callSkiplecTool }))
+  assert.equal(allowedResult.text, 'used structured skiplec tool')
+  assert.equal(allowedResult.provider_meta?.denied_actions, undefined)
+  assert.equal(
+    readEvents(allowed.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId,
+    'allow_once-0',
+  )
+
+  const otherServer = await setupCustom({ scenario: 'skiplec_mcp_other_server' })
+  const otherServerResult = await otherServer.provider.run(
+    runInput({ tools: skiplecTools, callTool: callSkiplecTool }),
+  )
+  assert.equal(otherServerResult.text, 'other server denied')
+  assert.deepEqual(otherServerResult.provider_meta?.denied_actions, ['skiplec__read_document'])
+  assert.match(
+    String(
+      readEvents(otherServer.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId,
+    ),
+    /^reject_once-/,
+  )
+
+  const unknownTool = await setupCustom({ scenario: 'skiplec_mcp_unknown_tool' })
+  const unknownToolResult = await unknownTool.provider.run(
+    runInput({ tools: skiplecTools, callTool: callSkiplecTool }),
+  )
+  assert.equal(unknownToolResult.text, 'unknown tool denied')
+  assert.deepEqual(unknownToolResult.provider_meta?.denied_actions, ['skiplec__read_document'])
+  assert.match(
+    String(
+      readEvents(unknownTool.logFile).find((event) => event.event === 'server_response')?.result?.outcome?.optionId,
+    ),
+    /^reject_once-/,
+  )
+})
+
+test('acp: a session with an answer passes denied actions while one-shot tasks still fail', async () => {
+  const antigravity = await setupAntigravity({ scenario: 'permission_denied_with_text' })
+  const sessionResult = await antigravity.provider.run(
+    runInput({ session: { id: 'sess-antigravity' } }),
+  )
+  assert.equal(sessionResult.text, 'Finished with text')
+  assert.deepEqual(sessionResult.provider_meta?.denied_actions, ['Run shell command'])
+  assert.equal(sessionResult.harness_session_id, 'session-1')
+  assert.ok(fs.existsSync(path.join(antigravity.stateDir, 'sessions', 'sess-antigravity', 'session.json')))
+
+  const oneshot = await setupAntigravity({ scenario: 'permission_denied_with_text' })
+  await assert.rejects(
+    () => oneshot.provider.run(runInput()),
+    (error: unknown) => {
+      assert.ok(error instanceof DaemonError)
+      assert.equal(error.code, 'provider_permission_denied')
+      assert.match(error.message, /Run shell command/)
+      return true
+    },
+  )
+
+  const noAnswer = await setupCustom({ scenario: 'permission_denied_no_text' })
+  await assert.rejects(
+    () => noAnswer.provider.run(runInput({ session: { id: 'sess-denied' } })),
+    (error: unknown) => {
+      assert.ok(error instanceof DaemonError)
+      assert.equal(error.code, 'provider_permission_denied')
+      assert.equal(
+        error.message,
+        'Fake Agent tried actions that Skiplec does not allow (Run shell command) and wrote no answer. Retry, or choose another model.',
+      )
+      return true
+    },
+  )
+  assert.equal(fs.existsSync(path.join(noAnswer.stateDir, 'sessions', 'sess-denied')), false)
+})
+
+test('acp: a failed session save omits harness_session_id but keeps the result', async () => {
+  const setup = await setupCustom({ scenario: 'success' })
+  const result = await setup.provider.run(runInput({ session: { id: 'bad session!' } }))
+  assert.equal(result.text, 'Hello, world!')
+  assert.equal(result.harness_session_id, undefined)
+  assert.equal(fs.existsSync(path.join(setup.stateDir, 'sessions', 'bad session!')), false)
+})
+
+test('acp: failed and cancelled turns do not save session snapshots', async () => {
+  const failed = await setupCustom({ scenario: 'empty' })
+  await assert.rejects(
+    () => failed.provider.run(runInput({ session: { id: 'sess-failed' } })),
+    (error: unknown) => error instanceof DaemonError && error.code === 'provider_error',
+  )
+  assert.equal(fs.existsSync(path.join(failed.stateDir, 'sessions', 'sess-failed')), false)
+
+  const cancelled = await setupCustom({ scenario: 'hang' })
+  const controller = new AbortController()
+  const run = cancelled.provider.run(
+    runInput({ signal: controller.signal, session: { id: 'sess-cancel' } }),
+  )
+  run.catch(() => undefined)
+  await waitFor(() => readEvents(cancelled.logFile).some((event) => event.event === 'prompt_received'))
+  controller.abort('timeout')
+  await assert.rejects(
+    () => run,
+    (error: unknown) => error instanceof DaemonError && error.code === 'timeout',
+  )
+  assert.equal(fs.existsSync(path.join(cancelled.stateDir, 'sessions', 'sess-cancel')), false)
 })

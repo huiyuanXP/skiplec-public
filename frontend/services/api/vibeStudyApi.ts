@@ -140,8 +140,10 @@ export interface StudyTurn {
   task_id: string
   status: TurnStatus
   lost: boolean
+  scope: ChatResourceScope
   model: string
   provider: ProviderName | null
+  thinking: string | null
   input: StudyInput
   error: string | null
   error_kind: string | null

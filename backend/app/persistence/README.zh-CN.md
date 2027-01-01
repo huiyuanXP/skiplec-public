@@ -18,7 +18,7 @@ RDS Data API 适配器、领域存储和 SQL 迁移。`PERSISTENCE_BACKEND` 选�
 | `token_ledger.py` | `record_usage`（`usage_events`、ledger 行与余额同一事务，按 `call_id` 幂等）、`reserve_usage`、`release_reservation`、`credit_tokens`、`list_transactions`、`list_expired_reservations`、`aggregate_usage`；ledger 键写入 `token_transactions.grant_key` 并在账户行锁内查重，`provider_reference` 同样查重；`usage_events` 的文本参数经 `CAST(... AS text)` 写入；四类 token 列可空，`aggregate_usage` 在任一 token 非 NULL 时汇总已报告值，全 NULL 的分组保持 NULL，金额 0 的调用只写 `usage_events` |
 | `access_tokens.py` | SQLAlchemy 与 Data API 共用的 MCP 令牌仓储。`insert` 与 `get_by_hash` 使用 SHA-256 摘要，`list_personal` 和 `revoke` 仅处理本账户的个人令牌。Session 令牌的 `workspaces` 存为 JSON 数组，`end_session_token` 按 ID 删除，`purge_session_tokens` 删除到期行。`touch` 至多每分钟更新一次最近使用时间。存储失败抛 `AccessTokenStoreError` |
 | `artifacts.py` | `DataApiArtifactStore`：`artifacts`、`artifact_heads` 与 `op_records` 的 Data API 索引实现，与 [kernel](../kernel/README.zh-CN.md) 的 `SqlArtifactStore` 同一接口；按 workspace 用 `pg_advisory_xact_lock` 串行化版本分配、head 更新与同一事务的 OpRecord 写入，检查点读取与回溯、保留清理的批量查询/删除与血缘标记查询也在这里实现（`delete_artifacts` 先删对应 `artifact_heads` 行再删 `artifacts` 行）；JSON 字段用 `CAST(:x AS jsonb)`，TEXT 列参数用 `CAST(... AS TEXT)` |
-| `plugin_documents.py` | SQLAlchemy 与 Data API 共用[插件文档](../kernel/README.zh-CN.md#插件文档)索引和链接查询，在产物写入、废纸篓清理或知识点合并与撤销合并的事务内更新链接 |
+| `plugin_documents.py` | SQLAlchemy 与 Data API 共用[插件文档](../kernel/README.zh-CN.md#插件文档)索引、链接与汇总查询，在产物写入、废纸篓清理或知识点合并与撤销合并的事务内更新链接；`save_titles` 在文档写入事务里把插件的各语言名称记入 `plugin_titles`，`summaries` 返回每个插件的可见文档份数、最近更新时间与名称 |
 | `plugin_state.py` | 保存每个账户的插件开关，管理[事件投递](../plugin_host/README.zh-CN.md#事件投递)的认领、重试和过期清理 |
 | `agent_profiles.py` | Data API 的 Profile、Provider 设置与用途默认仓储：`agent_profiles` 的读写（`list_profiles`、`get_profile`、`insert_profile`、`update_profile`、`delete_profile`，删除在同一事务里先把引用它的 `purpose_defaults.profile_id` 置空再删除）、`agent_provider_settings` 的读取与 upsert（`list_provider_settings`、`save_provider_settings`；外部 Provider Profile 的 `provider_id` 为外部 Provider id、`endpoint_id` 为空）、`purpose_defaults` 的读取与 upsert/不覆盖写入（`list_purpose_defaults`、`save_purpose_default`、`seed_purpose_default`）；记录类型 `AgentProfileRecord`、`ProviderSettingsRecord`、`PurposeDefaultRecord`，Data API 失败抛 `AgentProfilesStoreError` |
 | `note_folders.py`、`note_shares.py` | 文件夹与分享状态 |
@@ -78,6 +78,8 @@ Profile、Agent Provider 设置与用途默认三张表：
 [0070_plugin_state](sql/0070_plugin_state.sql) 对应 [Alembic `49fc571c2dbe`](../../alembic/versions/49fc571c2dbe_plugin_state.py)，接在 `d7f3b9e5a2c4` 上。两者创建 `plugin_settings`（主键 `clerk_user_id, plugin_id`）和 `plugin_events`（按插件、用户和事件 ID 排序，另有待投递时间索引）。
 
 [0071_note_suggestion_choice](sql/0071_note_suggestion_choice.sql) 对应 [Alembic `e4b8c6a1d3f5`](../../alembic/versions/e4b8c6a1d3f5_note_suggestion_choice.py)，接在 `49fc571c2dbe` 上。两者为 `knowledge_note_scans` 增加 `enabled`（`BOOLEAN NOT NULL DEFAULT TRUE`）；已有行变为 true，没有行的笔记保持打开。该列记录一篇笔记是否自动标注知识点，见 [learning](../learning/README.zh-CN.md#建议知识点)。
+
+[0072_plugin_titles](sql/0072_plugin_titles.sql) 对应 [Alembic `b2d4f6a8c0e1`](../../alembic/versions/b2d4f6a8c0e1_plugin_titles.py)，接在 `e4b8c6a1d3f5` 上。两者创建 `plugin_titles`（主键 `plugin_id`，`titles` JSONB 与 `updated_at`），全实例共用，记录每个保存过文档的插件的各语言名称，见 [kernel](../kernel/README.zh-CN.md#插件文档)。
 
 版本号 `0019` 与 `0034` 未使用：`apply_migrations` 按文件名排序执行，跳过的号码不影响执行顺序与 checksum 记录。
 

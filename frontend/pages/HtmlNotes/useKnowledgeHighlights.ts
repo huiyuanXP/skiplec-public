@@ -30,7 +30,7 @@ type KnowledgeHighlightRange = Omit<ActiveKnowledgeTerm, 'via'> & { start: numbe
 function matchedRanges({ matches, suggestions }: KnowledgeMatchResult, rendered: RenderedText) {
   const ranges: KnowledgeHighlightRange[] = []
   for (const { point, occurrences } of matches) {
-    if (!point.needs_attention || point.mastery >= 100) continue
+    if (!point.needs_attention) continue
     for (const { start, end } of occurrences) {
       const range = rangeForOffsets(rendered, start, end)
       if (range) ranges.push({ pointId: point.id, term: point.term, range, start })
@@ -71,6 +71,13 @@ function matchedRanges({ matches, suggestions }: KnowledgeMatchResult, rendered:
   return ranges
 }
 
+/** The occurrence of the same point nearest to `hit`'s text offset, which survives DOM replacement. */
+function nearestOccurrence(ranges: KnowledgeHighlightRange[], hit: KnowledgeHighlightRange) {
+  return ranges
+    .filter((candidate) => candidate.pointId === hit.pointId)
+    .sort((a, b) => Math.abs(a.start - hit.start) - Math.abs(b.start - hit.start))[0]
+}
+
 type HighlightView = Window & {
   CSS?: { highlights?: Map<string, unknown> }
   Highlight?: new (...ranges: Range[]) => unknown
@@ -98,6 +105,20 @@ export function highlightAt<T extends { range: Range }>(ranges: T[], x: number, 
   return null
 }
 
+function scrollHorizontally(scroller: HTMLElement, range: Range, rect: DOMRect) {
+  const start = range.startContainer
+  let container = start.nodeType === Node.ELEMENT_NODE ? (start as Element) : start.parentElement
+  while (container) {
+    if (container.scrollWidth > container.clientWidth) {
+      const box = container.getBoundingClientRect()
+      if (rect.left < box.left) container.scrollLeft += rect.left - box.left
+      else if (rect.right > box.right) container.scrollLeft += rect.right - box.right
+    }
+    if (container === scroller) break
+    container = container.parentElement
+  }
+}
+
 function nextTerm(scroller: HTMLElement, ranges: KnowledgeHighlightRange[], current?: Range) {
   const viewport = scroller.getBoundingClientRect()
   const selection = scroller.ownerDocument.getSelection()
@@ -116,6 +137,7 @@ function nextTerm(scroller: HTMLElement, ranges: KnowledgeHighlightRange[], curr
   }
   target ??= ranges[0]
   const rect = target.range.getBoundingClientRect()
+  scrollHorizontally(scroller, target.range, rect)
   if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
     scroller.scrollTop += rect.top - viewport.top + (rect.height - viewport.height) / 2
   }
@@ -155,13 +177,16 @@ export function useKnowledgeHighlights(
     clearTimeout(closeTimer.current)
     closeTimer.current = undefined
   }, [])
-  const close = useCallback(() => {
-    cancelOpen()
+  const dismiss = useCallback(() => {
     cancelClose()
     activeHit.current = null
     pinned.current = false
     setActive(null)
-  }, [cancelOpen, cancelClose])
+  }, [cancelClose])
+  const close = useCallback(() => {
+    cancelOpen()
+    dismiss()
+  }, [cancelOpen, dismiss])
   const pin = useCallback(() => {
     cancelOpen()
     cancelClose()
@@ -215,8 +240,14 @@ export function useKnowledgeHighlights(
     let latestScan = 0
 
     const updateRanges = (ranges: KnowledgeHighlightRange[]) => {
-      cancelOpen()
-      rangesRef.current = ranges.sort((a, b) => a.start - b.start)
+      ranges.sort((a, b) => a.start - b.start)
+      const waiting = pending.current
+      if (waiting) {
+        const nearest = nearestOccurrence(ranges, waiting.hit)
+        if (nearest) waiting.hit = nearest
+        else cancelOpen()
+      }
+      rangesRef.current = ranges
       setHasHighlights(ranges.length > 0)
       layers.set(scroller, ranges)
       paint()
@@ -225,10 +256,8 @@ export function useKnowledgeHighlights(
       // DOM replacement collapses live ranges, so use the original text offset to identify a repeated term.
       const old = activeHit.current
       if (!old) return
-      const nearest = ranges
-        .filter((hit) => hit.pointId === old.pointId)
-        .sort((a, b) => Math.abs(a.start - old.start) - Math.abs(b.start - old.start))[0]
-      if (!nearest) return close()
+      const nearest = nearestOccurrence(ranges, old)
+      if (!nearest) return dismiss()
       activeHit.current = nearest
       setActive((active) => active && { ...nearest, via: active.via })
     }
@@ -292,7 +321,18 @@ export function useKnowledgeHighlights(
       layers.delete(scroller)
       paint()
     }
-  }, [scrollerRef, rootRef, taskId, editable, cancelOpen, close])
+  }, [scrollerRef, rootRef, taskId, editable, cancelOpen, dismiss])
+
+  useEffect(() => {
+    const doc = scrollerRef.current?.ownerDocument
+    if (!doc) return
+    // Returning to the page picks up points whose mastery or review due time changed elsewhere.
+    const onVisible = () => {
+      if (doc.visibilityState === 'visible') refresh()
+    }
+    doc.addEventListener('visibilitychange', onVisible)
+    return () => doc.removeEventListener('visibilitychange', onVisible)
+  }, [scrollerRef, refresh])
 
   useEffect(() => {
     const scroller = scrollerRef.current
@@ -319,8 +359,12 @@ export function useKnowledgeHighlights(
       cancelOpen()
       if (activeHit.current === hit) return
       const timer = setTimeout(() => {
+        const waiting = pending.current?.hit
         pending.current = null
-        if (!selecting()) open(hit, 'hover')
+        if (!waiting || selecting()) return
+        // A re-match can move the term; open only while the pointer still rests on it.
+        if (highlightAt([waiting], pointer.clientX, pointer.clientY) !== waiting) return
+        open(waiting, 'hover')
       }, HOVER_DELAY_MS)
       pending.current = { hit, timer }
     }

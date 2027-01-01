@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { KnowledgeAnswer, KnowledgePointDetail, LoggedAnswer } from '@/services/api/knowledgeApi'
-import { PointEvidence } from './PointEvidence'
+import { LastMistake, PointEvidence, ReviewDue } from './PointEvidence'
 
 vi.mock('react-i18next', () => import('@/test/localeI18n'))
 
@@ -24,6 +24,7 @@ const detail: KnowledgePointDetail = {
   kind: 'concept',
   version: '1',
   mastery: 100,
+  mastery_level: 'mastered',
   mastery_source: 'computed',
   needs_attention: false,
   review_step: 0,
@@ -141,3 +142,48 @@ it('closes the dialog and returns to the summary', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+it('shows the last wrong answer that counts toward mastery', () => {
+  const answers = [
+    mistake('a1'),
+    mistake('a2', { correct: true, error_cause: null }),
+    mistake('a3', { counts_toward_mastery: false, voided_at: '2026-12-02T00:00:00Z' }),
+    mistake('a4', { error_cause: 'application_error' }),
+  ]
+  render(<LastMistake detail={{ ...detail, answers }} />)
+  const section = screen.getByRole('region', { name: 'Last mistake' })
+  expect(section).toHaveTextContent('Question a4')
+  expect(section).toHaveTextContent('Your answer: Answer a4')
+  expect(section).toHaveTextContent('Correct answer: Expected a4')
+  expect(within(section).getByText('Application error')).toBeVisible()
+  expect(section).not.toHaveTextContent('Question a1')
+})
+
+it('renders no last mistake when no wrong answer counts toward mastery', () => {
+  const answers = [
+    mistake('a1', { correct: true, error_cause: null }),
+    mistake('a2', { counts_toward_mastery: false, voided_at: '2026-12-02T00:00:00Z' }),
+  ]
+  const { container } = render(<LastMistake detail={{ ...detail, answers }} />)
+  expect(container).toBeEmptyDOMElement()
+})
+
+it('offers Review now only for a mastered point whose review is due', () => {
+  const onReview = vi.fn()
+  const { rerender } = render(
+    <ReviewDue detail={{ mastery_level: 'mastered', needs_attention: true }} onReview={onReview} />,
+  )
+  expect(screen.getByText('Time to review')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Review now' }))
+  expect(onReview).toHaveBeenCalledTimes(1)
+
+  rerender(<ReviewDue detail={{ mastery_level: 'mastered', needs_attention: false }} onReview={onReview} />)
+  expect(screen.queryByText('Time to review')).toBeNull()
+
+  rerender(<ReviewDue detail={{ mastery_level: 'partial', needs_attention: true }} onReview={onReview} />)
+  expect(screen.queryByRole('button', { name: 'Review now' })).toBeNull()
+
+  rerender(<ReviewDue detail={{ mastery_level: 'mastered', needs_attention: true }} onReview={onReview} disabled />)
+  expect(screen.getByRole('button', { name: 'Review now' })).toBeDisabled()
+})
+

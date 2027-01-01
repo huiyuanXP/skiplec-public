@@ -26,6 +26,16 @@ function isManual(request: ScanRequest | undefined) {
   return request === 'enable' || request === 'retry'
 }
 
+function notifyOpenNotes(account: string | null, decision?: SuggestionDecisionResult) {
+  const prefix = `${account ?? ''}\n`
+  for (const [key, scan] of scans) if (key.startsWith(prefix)) scan.refresh(decision)
+}
+
+/** Re-matches the open notes of the current account and refreshes their mind maps without a suggestion scan. */
+export function refreshKnowledge() {
+  notifyOpenNotes(accountSession.getSnapshot())
+}
+
 function watchNote(taskId: string) {
   const listeners = new Set<{ sync: () => void; refresh: Refresh }>()
   const controller = new AbortController()
@@ -188,7 +198,7 @@ export function useNoteSuggestions(
   // Undo can outlive its note. Point and suggestion decisions affect every note in this account.
   const refreshAll = useCallback<Refresh>((decision) => {
     if (account !== accountSession.getSnapshot()) return
-    for (const scan of scans.values()) scan.refresh(decision)
+    notifyOpenNotes(account, decision)
   }, [account])
 
   return { ...state, refresh: refreshAll, enable, retry }

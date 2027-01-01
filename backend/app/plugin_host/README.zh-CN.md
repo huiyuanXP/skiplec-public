@@ -50,7 +50,7 @@
 
 ## 账户与令牌
 
-`plugin.list`（`plugins:read`）显示安装状态、工具与用途、当前用户的 `enabled` 和投递错误。开关按用户和插件写入 `plugin_settings`，未设置时取 `defaultEnabled`。`plugin.set_enabled` 和 `plugin.retry_events` 需要 `plugins:write`，插件身份无权管理开关或重试。停用隐藏 MCP 工具、模型目录中的用途、Recipe 和 Goal，拒绝调用，停止该用户的活动回合与任务。再次停用可重试清理。已保存的[文档](../kernel/README.zh-CN.md#插件文档)仍归用户所有。
+`plugin.list`（`plugins:read`）显示安装状态、工具与用途、当前用户的 `enabled`、每个插件的 `document_count` 和投递错误，以及 `uninstalled`：本账户仍有可见文档、但已不在登记表里的插件，带记录下的 `titles`、`document_count` 和最近 `updated_at`，按时间从新到旧。开关按用户和插件写入 `plugin_settings`，未设置时取 `defaultEnabled`。`plugin.set_enabled` 和 `plugin.retry_events` 需要 `plugins:write`，插件身份无权管理开关或重试。`plugin.set_enabled` 对 `failed` 插件返回 409 `conflict`，修好插件包并重启服务后才能切换；`plugin.retry_events` 对它仍然可用。停用隐藏 MCP 工具、模型目录中的用途、Recipe 和 Goal，拒绝调用，停止该用户的活动回合与任务。再次停用可重试清理。已保存的[文档](../kernel/README.zh-CN.md#插件文档)仍归用户所有。
 
 宿主在每次有调用方的工具调用期间，把短期令牌放入 MCP `_meta["skiplec/token"]`。`client(ctx)` 通过进程内 transport 使用它。令牌绑定当前插件、用户和调用方的工作区，scope 取清单与调用方的交集。写入档位沿用调用方，公开只读工具强制降至 `read`，无法写入或调用 `model.invoke`。内核逐次检查[权限与归属](../kernel/README.zh-CN.md#operation)。调用结束撤销令牌，过期、停用或任务停止也会使授权失效。
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.learning.mastery import CONSOLIDATION_WINDOW
+from app.learning.mastery import CONSOLIDATION_WINDOW, MASTERED_AT
 from app.learning.models import Grade, KnowledgeKind
 
 INTERVAL_DAYS: dict[KnowledgeKind, tuple[int, ...]] = {
@@ -55,6 +55,6 @@ def after_answer(
 
 def needs_attention(mastery: int, state: ReviewState, now: datetime) -> bool:
     """True while the point is unmastered or its review is due."""
-    if mastery < 100:
+    if mastery < MASTERED_AT:
         return True
     return state.next_review_at is not None and state.next_review_at <= now

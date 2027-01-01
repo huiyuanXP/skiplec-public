@@ -125,6 +125,38 @@ def tools(api, token, **kwargs):
     return {item["name"]: item for item in rpc(api, token, "tools/list", **kwargs)["tools"]}
 
 
+def set_plugin(user, enabled):
+    payload = {"plugin_id": "example", "enabled": enabled}
+    return ops.execute_operation("plugin.set_enabled", payload, ops.OperationCaller.session(user))
+
+
+def account_operations(user):
+    """Kernel Operations and those of the plugins this account has enabled."""
+    listed = ops.execute_operation("plugin.list", {}, ops.OperationCaller.session(user)).plugins
+    enabled = {"", *(plugin.id for plugin in listed if plugin.enabled)}
+    return [op for op in ops.describe_operations() if op["plugin"] in enabled]
+
+
+@pytest.mark.parametrize("version", [LEGACY, MODERN])
+def test_default_off_plugin_tools_follow_each_account(api, user, version):
+    names = {"example.ask", "example.list_questions", "example.suggest_questions"}
+    token, query = personal(user), {"note_id": TASK}
+    other = personal(current_user_for_id(create_user(f"{user.username}-other")))
+
+    def refused(account):
+        assert names.isdisjoint(tools(api, account, version=version))
+        for name in names:
+            assert call(api, account, name, query, version=version, error=403)["code"] == "plugin_disabled"
+
+    refused(token)
+    set_plugin(user, True)
+    assert names <= set(tools(api, token, version=version))
+    call(api, token, "example.list_questions", query, version=version)
+    refused(other)
+    set_plugin(user, False)
+    refused(token)
+
+
 @pytest.mark.parametrize("version", [LEGACY, MODERN])
 def test_protocol_and_registry(api, user, workspace, version, monkeypatch):
     token = personal(user)
@@ -135,7 +167,7 @@ def test_protocol_and_registry(api, user, workspace, version, monkeypatch):
         init = rpc(api, token, "server/discover", version=version)
     assert "source.list" in init["instructions"]
     registry = tools(api, token, version=version)
-    catalog = [op for op in ops.describe_operations() if not op["plugin_only"]]
+    catalog = [op for op in account_operations(user) if not op["plugin_only"]]
     assert set(registry) == {op["name"] for op in catalog}
     for op in catalog:
         tool = registry[op["name"]]
@@ -221,7 +253,7 @@ def test_auth_challenges_and_store_failure(api, user, monkeypatch, caplog):
 
 def test_scope_tier_and_ownership(api, user, workspace):
     token = personal(user, "read")
-    expected = {op["name"] for op in ops.describe_operations() if op["side_effect"] == "read"}
+    expected = {op["name"] for op in account_operations(user) if op["side_effect"] == "read"}
     assert set(tools(api, token)) == expected
     call(api, token, "artifact.list", {"workspace": "users/other/tasks/another"}, error=404)
     call(api, token, "note.apply_edit", EDIT, error=403)

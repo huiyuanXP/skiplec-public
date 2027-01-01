@@ -1,5 +1,6 @@
 import { setTestLanguage } from '@/test/localeI18n'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { BrowserRouter } from 'react-router-dom'
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
@@ -56,6 +57,65 @@ const catalog = {
       code: '',
       reason: '',
       models: [{ id: 'model-a', label: 'model-a', thinking_options: [], blocked: {} }],
+    },
+    {
+      source: 'openrouter',
+      provider_id: 'pi',
+      endpoint_id: 'openrouter',
+      label: 'OpenRouter',
+      kind: 'endpoint',
+      driver: 'openai_chat',
+      is_default: false,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [{ id: 'default-model', label: 'Default Model', thinking_options: [], blocked: {} }],
+    },
+    {
+      source: 'agent:claude',
+      provider_id: 'claude',
+      endpoint_id: '',
+      label: 'Claude Code',
+      kind: 'agent',
+      driver: '',
+      is_default: false,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [
+        {
+          id: 'claude-model',
+          label: 'Claude Opus',
+          thinking_options: [
+            { id: 'low', label: 'Low' },
+            { id: 'high', label: 'High' },
+          ],
+          blocked: {},
+        },
+      ],
+    },
+    {
+      source: 'agent:plain',
+      provider_id: 'plain',
+      endpoint_id: '',
+      label: 'Plain Agent',
+      kind: 'agent',
+      driver: '',
+      is_default: false,
+      usable: true,
+      code: '',
+      reason: '',
+      models: [
+        {
+          id: 'plain-model',
+          label: 'Plain Model',
+          thinking_options: [
+            { id: 'low', label: 'Low' },
+            { id: 'high', label: 'High' },
+          ],
+          blocked: {},
+        },
+      ],
     },
   ] as ModelCatalogSource[],
   status: 'ready' as const,
@@ -115,6 +175,8 @@ let runtime: VibeRuntime
 interface PanelProps {
   noteId?: string
   model?: string
+  provider?: string
+  thinking?: string
   deepLearn?: DeepLearnRequest | null
   onTrashed?: (id: string) => void
   onNoteBranches?: (taskId: string, nodes: VibeBranchNode[]) => void
@@ -129,7 +191,12 @@ const panel = (props: PanelProps = {}) => {
       <VibeStudyPanel
         scope={noteScope(noteId)}
         noteTitle={noteId}
-        selection={{ ...selection, model: props.model ?? selection.model }}
+        selection={{
+          ...selection,
+          model: props.model ?? selection.model,
+          provider: props.provider ?? selection.provider,
+          thinking: props.thinking ?? selection.thinking,
+        }}
         unavailableReason={null}
         deepLearn={props.deepLearn ?? null}
         studySelection={null}
@@ -1644,5 +1711,271 @@ describe('a regenerated explanation with an unsaved original', () => {
     expect(submitted()).toHaveLength(2)
     expect(turnsOf('explain')).toHaveLength(1)
     expect(server.turns.get(first.id)?.save_error).toBe('disk full')
+  })
+})
+
+describe('retrying a failed turn with its saved source', () => {
+  const claude = { model: 'claude-model', provider: 'agent:claude', thinking: 'high' }
+  const defaultSource = { model: 'default-model', provider: 'openrouter', thinking: '' }
+
+  function restart() {
+    runtime.dispose()
+    runtime = createVibeRuntime()
+  }
+
+  function openLive(initial: { model: string; provider: string; thinking: string }, props: PanelProps = {}) {
+    const noteId = props.noteId ?? 'task-a'
+    function Harness() {
+      const [choice, setChoice] = useState(initial)
+      return (
+        <NotificationProvider>
+          <VibeStudyPanel
+            scope={noteScope(noteId)}
+            noteTitle={noteId}
+            selection={{
+              ...choice,
+              select: (model, provider, thinking = '') => setChoice({ model, provider, thinking }),
+            }}
+            unavailableReason={null}
+            deepLearn={props.deepLearn ?? null}
+            studySelection={null}
+          />
+          <NotificationContainer />
+        </NotificationProvider>
+      )
+    }
+    return render(
+      <BrowserRouter>
+        <Harness />
+      </BrowserRouter>,
+      { wrapper },
+    )
+  }
+
+  const submittedFrom = (provider: string) => submitted().filter((body) => body.provider === provider)
+  const visiblePanel = () => document.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!
+
+  it('retries a failed branch with its saved source, model and thinking after a refresh', async () => {
+    const view = open(claude)
+    deepDive()
+    await ask('Why?')
+    const first = await latest('branch')
+    expect(first).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    settle(first.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    view.unmount()
+    restart()
+
+    open(defaultSource)
+    deepDive()
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    expect(screen.getByText('Retry uses Claude Opus from Claude Code.')).toBeVisible()
+    click('Try again')
+
+    const retry = await latest('branch')
+    expect(retry).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+  })
+
+  it('retries a failed follow-up with its saved source, model and thinking after a refresh', async () => {
+    server.setTree('note', 'task-a', { version: 3, nodes: [node('root01', null, 'Cache', 'Stored.')] })
+    const view = open(claude)
+    deepDive()
+    const follow = await screen.findByRole('textbox', { name: 'Follow up' })
+    await waitFor(() => expect(follow).toBeEnabled())
+    fireEvent.change(follow, { target: { value: 'And on a miss?' } })
+    fireEvent.keyDown(follow, { key: 'Enter' })
+    const first = await latest('follow')
+    expect(first).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    settle(first.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    view.unmount()
+    restart()
+
+    open(defaultSource)
+    deepDive()
+    const card = await screen.findByRole('article', { name: 'Cache' })
+    expect(await within(card).findByRole('alert')).toHaveTextContent('provider down')
+    expect(within(card).getByText('Retry uses Claude Opus from Claude Code.')).toBeVisible()
+    click('Try again')
+
+    const retry = await latest('follow')
+    expect(retry).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+  })
+
+  it('retries a failed explanation with its saved source, model and thinking after a refresh', async () => {
+    const view = open(claude)
+    await explain()
+    const first = await latest('explain')
+    expect(first).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    settle(first.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    view.unmount()
+    restart()
+
+    open(defaultSource)
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    expect(screen.getByText('Retry uses Claude Opus from Claude Code.')).toBeVisible()
+    await explain()
+
+    const retry = await latest('explain')
+    expect(retry).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+  })
+
+  it('retries a failed retelling with its saved source, model and thinking after a refresh', async () => {
+    server.setExplanation('task-a', stored('The idea.'))
+    const view = open(claude)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retell' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Your retelling' }), {
+      target: { value: 'My words' },
+    })
+    click('Check my retelling')
+    const first = await latest('retell')
+    expect(first).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    settle(first.id, { status: 'failed', error: 'no verdict' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('no verdict')
+    view.unmount()
+    restart()
+
+    open(defaultSource)
+    expect(await screen.findByRole('alert')).toHaveTextContent('no verdict')
+    expect(await screen.findByRole('textbox', { name: 'Your retelling' })).toHaveValue('My words')
+    expect(screen.getByText('Retry uses Claude Opus from Claude Code.')).toBeVisible()
+    click('Check my retelling')
+
+    const retry = await latest('retell')
+    expect(retry).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+  })
+
+  it('uses the source picked in the panel after a refresh and keeps it through syncs', async () => {
+    const view = open(claude)
+    deepDive()
+    await ask('Why?')
+    const first = await latest('branch')
+    settle(first.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    view.unmount()
+    restart()
+
+    openLive(defaultSource)
+    deepDive()
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    const user = userEvent.setup()
+    await user.click(within(visiblePanel()).getByRole('button', { name: /Default Model/ }))
+    await user.click(screen.getByRole('option', { name: 'Plain Model' }))
+    await user.click(within(visiblePanel()).getByRole('button', { name: 'Thinking: Default' }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'High' }))
+    expect(within(visiblePanel()).getByRole('button', { name: /Plain Model/ })).toBeVisible()
+
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const reads = server.calls('GET', /\/vibe-study\/turns$/).length
+    returnToTab()
+    await waitFor(() => expect(server.calls('GET', /\/vibe-study\/turns$/)).toHaveLength(reads + 1))
+    await flush()
+
+    click('Try again')
+    const retry = await latest('branch')
+    expect(retry).toMatchObject({ provider: 'agent:plain', model: 'plain-model', thinking: 'high' })
+
+    settle(retry.id, { status: 'failed', error: 'still down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('still down')
+    const again = server.calls('GET', /\/vibe-study\/turns$/).length
+    returnToTab()
+    await waitFor(() => expect(server.calls('GET', /\/vibe-study\/turns$/)).toHaveLength(again + 1))
+    await flush()
+
+    click('Try again')
+    const second = await latest('branch')
+    expect(second).toMatchObject({ provider: 'agent:plain', model: 'plain-model', thinking: 'high' })
+    expect(submitted().map((body) => [body.provider, body.model, body.thinking])).toEqual([
+      ['agent:claude', 'claude-model', 'high'],
+      ['agent:plain', 'plain-model', 'high'],
+      ['agent:plain', 'plain-model', 'high'],
+    ])
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+  })
+
+  it('keeps showing why the saved source is unavailable and retries it again without using the default Endpoint', async () => {
+    const view = open(claude)
+    deepDive()
+    await ask('Why?')
+    const first = await latest('branch')
+    settle(first.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    view.unmount()
+    restart()
+
+    open(defaultSource)
+    deepDive()
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    let attempts = 0
+    server.override('POST', /\/notes\/task-a\/turns$/, () => {
+      if (attempts++ > 0) return undefined
+      return Response.json(
+        { error: { code: 'not_signed_in', message: 'Claude Code is not signed in. Run `claude login`.' } },
+        { status: 503 },
+      )
+    })
+    click('Try again')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Claude Code is not signed in')
+    expect(screen.getByRole('article', { name: 'Why?' })).toBeVisible()
+    expect(submitted().slice(-1)[0]).toMatchObject({
+      provider: 'agent:claude',
+      model: 'claude-model',
+      thinking: 'high',
+    })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+
+    click('Try again')
+    const retry = await latest('branch')
+    expect(retry).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
+  })
+
+  it('shows the retry source only when it differs from the current selection', async () => {
+    const first = open(claude)
+    deepDive()
+    await ask('Why?')
+    const turn = await latest('branch')
+    settle(turn.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    first.unmount()
+    restart()
+
+    const same = open(claude)
+    deepDive()
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    expect(screen.queryByText('Retry uses Claude Opus from Claude Code.')).toBeNull()
+    same.unmount()
+    restart()
+
+    open(defaultSource)
+    deepDive()
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    expect(screen.getByText('Retry uses Claude Opus from Claude Code.')).toBeVisible()
+  })
+
+  it('retries a failed explanation with its saved source when no model is currently selected', async () => {
+    const first = open(claude)
+    await explain()
+    const turn = await latest('explain')
+    settle(turn.id, { status: 'failed', error: 'provider down' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    first.unmount()
+    restart()
+
+    open({ model: '', provider: '', thinking: '' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    const button = screen.getByRole('button', { name: 'Explain this note' })
+    expect(button).toBeEnabled()
+    fireEvent.click(button)
+
+    const retry = await latest('explain')
+    expect(retry).toMatchObject({ provider: 'agent:claude', model: 'claude-model', thinking: 'high' })
+    expect(submittedFrom('openrouter')).toHaveLength(0)
   })
 })

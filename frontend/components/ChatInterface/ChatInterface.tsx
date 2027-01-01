@@ -63,6 +63,7 @@ import {
   writeEditDraft,
   type ChatSurface,
   type UnsentQuestion,
+  type UnsentSource,
 } from './chatDraft'
 import { downloadMarkdownFile } from './downloadMarkdown'
 import { warmAgent } from '../../services/agentTurns'
@@ -228,6 +229,17 @@ export function ChatInterface({
   const catalog = useModelCatalog()
   const { model: selectedModelId, provider, thinking: selectedThinking, select: selectModel } = selection
   const defaultModelLoading = useMissingDefaults() === 'loading' && !selectedModelId
+  const currentSource = selectedModelId
+    ? { model: selectedModelId, provider: provider || '', thinking: selectedThinking }
+    : undefined
+  const currentSourceRef = useRef<UnsentSource | undefined>(undefined)
+  currentSourceRef.current = currentSource
+  const restoreUnsentSource = useCallback(
+    (source: UnsentSource) => {
+      selectModel(source.model, source.provider, source.thinking)
+    },
+    [selectModel],
+  )
 
   const [loadingBlockedSend, setLoadingBlockedSend] = useState(false)
   const [sourceScope, setSourceScope] = useState<ChatSourceScope>({ note_ids: [], course_ids: [] })
@@ -381,6 +393,11 @@ export function ChatInterface({
       const { request } = submission
       const userMessage = request.userMessage
       const key = unsentSlotFor(submission)
+      const requestSource: UnsentSource = {
+        model: request.model,
+        provider: request.provider ?? '',
+        thinking: request.thinking ?? '',
+      }
       const fallback: UnsentQuestion | null = userMessage
         ? {
             turnId: request.turnId,
@@ -391,6 +408,7 @@ export function ChatInterface({
               ? { text: userMessage.quotedText, html: textToHtml(userMessage.quotedText) }
               : null,
             attachments: userMessage.attachments ?? [],
+            source: requestSource,
             savedAt: Date.now(),
           }
         : null
@@ -486,6 +504,8 @@ export function ChatInterface({
     chat: activeChatRef.current,
     loading: history.loading,
     draftMoveFailed: activeChatRef.current.draftMoveFailed,
+    source: currentSource,
+    onRestoreSource: restoreUnsentSource,
   })
   composerRef.current = composer
   activeChatStateRef.current = activeChatRef.current
@@ -592,6 +612,7 @@ export function ChatInterface({
         quote: draft.quote,
         attachments: draft.attachments,
         editOf: draft.messageId,
+        ...(currentSourceRef.current ? { source: currentSourceRef.current } : {}),
         savedAt: Date.now(),
       })
       if (saved) {
@@ -623,8 +644,16 @@ export function ChatInterface({
     (modelId: string, nextProvider: string, thinking: string) => {
       selectModel(modelId, nextProvider, thinking)
       saveModel(modelId, nextProvider, thinking)
+      if (!unsent || !modelId) return
+      unsent.request.model = modelId
+      unsent.request.provider = nextProvider || undefined
+      if (thinking) unsent.request.thinking = thinking
+      else delete unsent.request.thinking
+      const key = unsentSlotFor(unsent)
+      const stored = readUnsent(key).find((entry) => entry.turnId === unsent.request.turnId)
+      if (stored) saveUnsent(key, { ...stored, source: { model: modelId, provider: nextProvider, thinking } })
     },
-    [saveModel, selectModel],
+    [saveModel, selectModel, unsent],
   )
 
   const handleModelSelect = useCallback(
@@ -840,6 +869,11 @@ export function ChatInterface({
             : null))
         : entryQuote
       const editOf = replay ? saved?.editOf : edit?.id
+      const source: UnsentSource = saved?.source ?? {
+        model: submission.request.model,
+        provider: submission.request.provider ?? '',
+        thinking: submission.request.thinking ?? '',
+      }
       const written = saveUnsent(key, {
         turnId,
         questionId: saved?.questionId ?? outgoing.id,
@@ -848,6 +882,7 @@ export function ChatInterface({
         quote: savedQuote,
         attachments: outgoing.attachments ?? [],
         ...(editOf ? { editOf } : {}),
+        source,
         savedAt: saved?.savedAt ?? Date.now(),
       })
       if (written) rememberContentSlot(submission.noteId, key)

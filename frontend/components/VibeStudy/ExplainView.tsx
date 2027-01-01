@@ -21,6 +21,7 @@ import { referenceOf } from './reference'
 import { AgentStepTrail } from '../ChatInterface/AgentStepTrail'
 import { DiagramView } from './DiagramView'
 import { RetellBox, UnsavedRetellHint } from './RetellBox'
+import { RetrySourceHint } from './RetrySourceHint'
 import { plainSourceMarkers } from './sourceMarkers'
 import { useNoteExplanation, type NoteExplanationState } from './useNoteExplanation'
 import { noteRetellId, retellSession } from './vibeSessions'
@@ -140,6 +141,7 @@ function Lesson({
     draft,
     steps,
     error,
+    retryContext,
     readFailure,
     saveError,
     saving,
@@ -164,7 +166,7 @@ function Lesson({
     if (restored && subject?.created_at !== restored.created_at) documents.holdSubject(retellId, restored)
   }, [documents, retellId, restored, subject])
   const notifyTrash = useTrashUndo(reload)
-  const canGenerate = context !== null && !generating
+  const canGenerate = (context !== null || retryContext !== null) && !generating
 
   useEffect(() => {
     setViewingPrevious(false)
@@ -216,7 +218,12 @@ function Lesson({
           </button>
         </div>
       )}
-      {error && <p>{explainError(error, t)}</p>}
+      {error && (
+        <div className="space-y-1">
+          <p>{explainError(error, t)}</p>
+          <RetrySourceHint context={retryContext} current={context} />
+        </div>
+      )}
     </div>
   )
 

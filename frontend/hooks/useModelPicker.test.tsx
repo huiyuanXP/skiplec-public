@@ -88,10 +88,10 @@ function renderPicker(overrides: Partial<UseModelPickerOptions> = {}) {
   })
 }
 
-const TOOLS_REASON =
-  "Claude Code is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step."
-const TOOLS_REASON_ZH =
-  'Claude Code 暂不支持此步骤：它只执行一次性任务，此步骤需要 Skiplec 的工具循环。请选择 API 模型。'
+const SESSION_UNSUPPORTED_REASON =
+  'Claude Code needs a newer Skiplec daemon to hold a conversation. Update Skiplec on the computer that runs the daemon and restart the daemon, or choose another model.'
+const SESSION_UNSUPPORTED_REASON_ZH =
+  'Claude Code 需要更新版本的 Skiplec daemon 才能对话。请在运行 daemon 的电脑上更新 Skiplec 并重启 daemon，或改选其他模型。'
 
 beforeEach(async () => {
   vi.clearAllMocks()
@@ -165,14 +165,18 @@ describe('useModelPicker', () => {
         label: 'Claude Code',
         kind: 'agent',
         driver: '',
-        models: [model('sonnet', 'Sonnet', { chat: { code: 'tools_unsupported', reason: TOOLS_REASON } })],
+        models: [
+          model('sonnet', 'Sonnet', {
+            chat: { code: 'sessions_unsupported', reason: SESSION_UNSUPPORTED_REASON },
+          }),
+        ],
       }),
     ]
     const { result } = renderPicker({ purpose: 'chat' })
 
     expect(result.current.groups).toHaveLength(1)
-    expect(result.current.groups[0].reason).toBe(TOOLS_REASON_ZH)
-    expect(result.current.groups[0].models[0].reason).toBe(TOOLS_REASON_ZH)
+    expect(result.current.groups[0].reason).toBe(SESSION_UNSUPPORTED_REASON_ZH)
+    expect(result.current.groups[0].models[0].reason).toBe(SESSION_UNSUPPORTED_REASON_ZH)
   })
 
   it('explains a selection whose source is unknown', () => {
@@ -442,7 +446,11 @@ describe('automaticChoice', () => {
     const catalog = [
       source({
         source: 'blocked',
-        models: [model('blocked-model', 'blocked-model', { chat: { code: 'tools_unsupported', reason: 'x' } })],
+        models: [
+          model('blocked-model', 'blocked-model', {
+            chat: { code: 'sessions_unsupported', reason: SESSION_UNSUPPORTED_REASON },
+          }),
+        ],
       }),
       source({
         source: 'agent:claude',

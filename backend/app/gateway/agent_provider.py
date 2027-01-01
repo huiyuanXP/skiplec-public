@@ -1,9 +1,12 @@
-"""External Agent Provider protocol in the gateway: one-shot runs through the host daemon.
+"""External Agent Provider protocol in the gateway: one-shot runs and tool sessions through the host daemon.
 
 The gateway converts chat messages into the daemon's single prompt, forwards
-images, structured-output schemas and thinking effort, and returns OpenAI-shaped
-payloads or stream events. Every failure propagates from the same Agent Provider;
-no fallback to another source happens here.
+images, structured-output schemas, thinking effort, modes, tools and saved
+sessions, and returns OpenAI-shaped payloads or stream events. A multi-turn
+session runs ``stream_turn``: tool calls are executed by the caller and their
+results posted back to the daemon. Every failure propagates from the same Agent
+Provider, except a missing resumed session, which runs once more with the full
+history; no fallback to another model source happens here.
 """
 
 from __future__ import annotations
@@ -15,8 +18,9 @@ import json
 import re
 import threading
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any
 
 from app.gateway.errors import AgentProviderError
@@ -33,6 +37,18 @@ _TASK_POLL_INTERVAL_SECONDS = 2.0
 _CONCURRENCY_RETRY_INITIAL_SECONDS = 1.0
 _CONCURRENCY_RETRY_MAX_SECONDS = 5.0
 _RECOVERY_POLL_INTERVAL_SECONDS = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class AgentTurn:
+    """One conversation turn for an external Agent Provider."""
+
+    tools: list[dict[str, Any]]
+    call_tool: Callable[[str, str, dict[str, Any]], dict[str, Any]]
+    session_id: str | None = None
+    resume: str | None = None
+    mode: str | None = None
+    max_turns: int | None = None
 
 
 def _agent_provider(endpoint: Any) -> Any:
@@ -141,6 +157,54 @@ def _build_agent_prompt(messages: list[dict[str, Any]]) -> tuple[str, str]:
         elif content:
             turns.append(content)
     return "\n\n".join(system_parts).strip(), "\n\n".join(turns).strip()
+
+
+def _turn_prompt(
+    messages: list[dict[str, Any]], provider_id: str, *, resume: bool
+) -> tuple[str, str, list[dict[str, str]]]:
+    """Build the system prompt, prompt and images for one Agent session turn."""
+    images: list[dict[str, str]] = []
+    system_parts: list[str] = []
+    for message in messages:
+        if message.get("role") != "system":
+            continue
+        text = _content_text(message.get("content"), images, provider_id)
+        if text:
+            system_parts.append(text)
+    system_prompt = "\n\n".join(system_parts).strip()
+    last_user = max(
+        (index for index, message in enumerate(messages) if message.get("role") == "user"),
+        default=None,
+    )
+    if resume:
+        prompt = (
+            _content_text(messages[last_user].get("content"), images, provider_id)
+            if last_user is not None
+            else ""
+        )
+        return system_prompt, prompt.strip(), images
+    history = [
+        message
+        for index, message in enumerate(messages)
+        if message.get("role") != "system" and index != last_user
+    ]
+    history_texts: list[str] = []
+    for message in history:
+        role = str(message.get("role") or "user")
+        label = {"user": "User", "assistant": "Assistant"}.get(role, role.capitalize())
+        text = _content_text(message.get("content"), images, provider_id)
+        history_texts.append(f"{label}:\n{text}")
+    current_text = (
+        _content_text(messages[last_user].get("content"), images, provider_id)
+        if last_user is not None
+        else ""
+    )
+    if history_texts:
+        earlier = "\n\n".join(history_texts)
+        prompt = f"Earlier conversation, oldest first:\n\n{earlier}\n\nCurrent message:\n{current_text}"
+    else:
+        prompt = current_text
+    return system_prompt, prompt.strip(), images
 
 
 def _run_options(extra: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
@@ -276,6 +340,13 @@ def _completion_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _result_text(result: dict[str, Any]) -> str:
+    structured = result.get("structured_output")
+    if structured is not None:
+        return json.dumps(structured, ensure_ascii=False)
+    return str(result.get("text") or "")
+
+
 def _translate_stream(
     first: dict[str, Any],
     events: Iterator[dict[str, Any]],
@@ -305,12 +376,7 @@ def _translate_stream(
         if callable(close):
             close()
     if result is not None:
-        structured = result.get("structured_output")
-        final_text = (
-            json.dumps(structured, ensure_ascii=False)
-            if structured is not None
-            else str(result.get("text") or "")
-        )
+        final_text = _result_text(result)
         if preview:
             if not sent:
                 if final_text:
@@ -323,6 +389,250 @@ def _translate_stream(
         if usage:
             yield {"type": "usage", "usage": usage}
     yield {"type": "done"}
+
+
+def _next_stream_start(
+    *,
+    provider_id: str,
+    open_stream: Callable[[float], Generator[dict[str, Any], None, None]],
+    combined: threading.Event,
+    effective_deadline: float,
+    delay: float,
+) -> tuple[dict[str, Any] | None, Generator[dict[str, Any], None, None] | None, float]:
+    """Start one daemon stream and prefetch its first event, waiting on concurrency limits.
+
+    Returns ``(None, None, delay)`` when the stream ends without yielding.
+    """
+    while True:
+        if combined.is_set():
+            raise _cancelled(provider_id)
+        remaining_timeout = _remaining_timeout(provider_id, effective_deadline)
+        events = open_stream(remaining_timeout)
+        try:
+            first = next(events)
+        except StopIteration:
+            events.close()
+            return None, None, delay
+        except AgentProviderError as exc:
+            events.close()
+            if exc.code != "concurrency_limit":
+                raise
+            delay = _concurrency_retry_delay(exc, combined, effective_deadline, delay, provider_id)
+            continue
+        return first, events, delay
+
+
+def _tool_outcome(outcome: Any) -> tuple[Any, bool]:
+    if isinstance(outcome, dict):
+        content = outcome.get("content")
+        is_error = bool(outcome.get("is_error"))
+    else:
+        content = outcome
+        is_error = False
+    if content is None:
+        return [], is_error
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}], is_error
+    return content, is_error
+
+
+def _translate_turn_stream(
+    first: dict[str, Any],
+    events: Iterator[dict[str, Any]],
+    *,
+    client: DaemonClient,
+    provider_id: str,
+    turn: AgentTurn,
+) -> Generator[dict[str, Any], None, None]:
+    result: dict[str, Any] | None = None
+    since_tool: list[str] = []
+    threads: list[threading.Thread] = []
+    failures: list[AgentProviderError] = []
+    stopping = threading.Event()
+
+    def deliver(run_id: str, call_id: str, name: str, arguments: dict[str, Any]) -> None:
+        try:
+            outcome = turn.call_tool(call_id, name, arguments)
+            content, is_error = _tool_outcome(outcome)
+        except Exception as exc:  # noqa: BLE001 - the Agent receives the failure as the tool result
+            logger.warning("Agent Provider tool call %s (%s) failed", call_id, name, exc_info=True)
+            content = [{"type": "text", "text": str(exc)}]
+            is_error = True
+        if stopping.is_set():
+            return
+        try:
+            client.tool_result(run_id, call_id, content, is_error=is_error, provider=provider_id)
+        except AgentProviderError as exc:
+            failures.append(exc)
+            with suppress(AgentProviderError):
+                client.cancel(run_id, provider=provider_id)
+        except Exception as exc:  # noqa: BLE001 - a worker thread failure must reach the caller
+            logger.warning("Agent Provider tool result delivery failed", exc_info=True)
+            failures.append(
+                AgentProviderError(
+                    "provider_unavailable",
+                    f"Agent Provider '{provider_id}' could not deliver a tool result: {exc}",
+                    provider=provider_id,
+                )
+            )
+            with suppress(AgentProviderError):
+                client.cancel(run_id, provider=provider_id)
+
+    try:
+        current: dict[str, Any] | None = first
+        while current is not None:
+            event_type = current.get("type")
+            if event_type == "text":
+                text = current.get("text")
+                if isinstance(text, str) and text:
+                    since_tool.append(text)
+                    yield {"type": "text", "text": text}
+            elif event_type == "tool_call":
+                call_id = str(current.get("call_id") or "")
+                name = str(current.get("name") or "")
+                raw_arguments = current.get("arguments")
+                arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
+                run_id = str(current.get("run_id") or "")
+                since_tool = []
+                yield {"type": "tool_call", "id": call_id, "name": name, "arguments": arguments}
+                # The tool starts once the consumer asks for the next event, so the
+                # tool_call event is always delivered before its side effect.
+                thread = threading.Thread(
+                    target=deliver,
+                    args=(run_id, call_id, name, arguments),
+                    name="agent-provider-tool",
+                    daemon=True,
+                )
+                threads.append(thread)
+                thread.start()
+            elif event_type == "result":
+                result = current
+                break
+            try:
+                current = next(events)
+            except StopIteration:
+                current = None
+    except AgentProviderError as exc:
+        if failures:
+            raise failures[0] from exc
+        raise
+    finally:
+        stopping.set()
+        close = getattr(events, "close", None)
+        if callable(close):
+            close()
+    if failures:
+        raise failures[0]
+    for thread in threads:
+        thread.join(timeout=5.0)
+    if result is not None:
+        final_text = _result_text(result)
+        streamed = "".join(since_tool)
+        if not streamed:
+            if final_text:
+                yield {"type": "text", "text": final_text}
+        elif streamed.strip() != final_text.strip():
+            yield {"type": "final", "text": final_text}
+        session = result.get("session")
+        if isinstance(session, dict):
+            session_id = session.get("id")
+            harness_session_id = session.get("harness_session_id")
+            if isinstance(session_id, str) and isinstance(harness_session_id, str):
+                yield {
+                    "type": "session",
+                    "session": {"id": session_id, "harness_session_id": harness_session_id},
+                }
+        usage = _usage_from_daemon(result.get("usage"))
+        if usage:
+            yield {"type": "usage", "usage": usage}
+    yield {"type": "done"}
+
+
+def stream_turn(
+    endpoint: Any,
+    messages: list[dict[str, Any]],
+    turn: AgentTurn,
+    *,
+    extra: dict[str, Any] | None = None,
+    timeout: float | None = None,
+    deadline: float | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Generator[dict[str, Any], None, None]:
+    """Run one conversation turn, executing its tool calls and posting their results."""
+    provider = _agent_provider(endpoint)
+    provider_id = provider.provider_id
+    output_schema, effort = _run_options(extra)
+    effective_deadline = _effective_deadline(timeout, deadline)
+    combined, stop, monitor = _combined_cancel_event(None, cancel_event)
+    delay = _CONCURRENCY_RETRY_INITIAL_SECONDS
+    resume = turn.resume if (turn.resume and turn.session_id) else None
+    retried = False
+    system_prompt, prompt, images = _turn_prompt(messages, provider_id, resume=resume is not None)
+
+    def retry_with_history(exc: AgentProviderError) -> bool:
+        nonlocal retried, resume, system_prompt, prompt, images
+        if exc.code != "session_not_found" or resume is None or retried:
+            return False
+        logger.info(
+            "Agent Provider '%s' session %s was not found; retrying once with full history",
+            provider_id,
+            resume,
+        )
+        retried = True
+        resume = None
+        system_prompt, prompt, images = _turn_prompt(messages, provider_id, resume=False)
+        return True
+
+    try:
+        with DaemonClient() as client:
+            while True:
+                def open_stream(remaining_timeout: float) -> Generator[dict[str, Any], None, None]:
+                    session: dict[str, Any] | None = None
+                    if turn.session_id:
+                        session = {"id": turn.session_id}
+                        if resume is not None:
+                            session["resume"] = resume
+                    return client.stream(
+                        provider=provider_id,
+                        model=endpoint.model,
+                        prompt=prompt,
+                        system_prompt=system_prompt or None,
+                        output_schema=output_schema,
+                        effort=effort,
+                        timeout_sec=remaining_timeout,
+                        max_turns=turn.max_turns,
+                        images=images or None,
+                        mode=turn.mode or None,
+                        tools=turn.tools or None,
+                        session=session,
+                        cancel_event=combined,
+                    )
+
+                try:
+                    first, events, delay = _next_stream_start(
+                        provider_id=provider_id,
+                        open_stream=open_stream,
+                        combined=combined,
+                        effective_deadline=effective_deadline,
+                        delay=delay,
+                    )
+                except AgentProviderError as exc:
+                    if retry_with_history(exc):
+                        continue
+                    raise
+                if first is None or events is None:
+                    return
+                try:
+                    yield from _translate_turn_stream(
+                        first, events, client=client, provider_id=provider_id, turn=turn
+                    )
+                except AgentProviderError as exc:
+                    if retry_with_history(exc):
+                        continue
+                    raise
+                return
+    finally:
+        _stop_monitor(stop, monitor)
 
 
 def _run_attempt(
@@ -512,11 +822,8 @@ def stream(
                     {**recovered, "type": "result"}, iter(()), preview=preview
                 )
                 return
-            while True:
-                if combined.is_set():
-                    raise _cancelled(provider.provider_id)
-                remaining_timeout = _remaining_timeout(provider.provider_id, effective_deadline)
-                events = client.stream(
+            def open_stream(remaining_timeout: float) -> Generator[dict[str, Any], None, None]:
+                return client.stream(
                     provider=provider.provider_id,
                     model=endpoint.model,
                     prompt=prompt,
@@ -527,25 +834,25 @@ def stream(
                     images=images or None,
                     cancel_event=combined,
                 )
-                try:
-                    first = next(events)
-                except StopIteration:
-                    events.close()
-                    return
-                except AgentProviderError as exc:
-                    events.close()
-                    if exc.code != "concurrency_limit":
-                        _remember_lost_run(attempt, exc)
-                        raise
-                    delay = _concurrency_retry_delay(
-                        exc, combined, effective_deadline, delay, provider.provider_id
-                    )
-                    continue
-                try:
-                    yield from _translate_stream(first, events, preview=preview)
-                except AgentProviderError as exc:
-                    _remember_lost_run(attempt, exc)
-                    raise
+
+            try:
+                first, events, delay = _next_stream_start(
+                    provider_id=provider.provider_id,
+                    open_stream=open_stream,
+                    combined=combined,
+                    effective_deadline=effective_deadline,
+                    delay=delay,
+                )
+            except AgentProviderError as exc:
+                _remember_lost_run(attempt, exc)
+                raise
+            if first is None or events is None:
                 return
+            try:
+                yield from _translate_stream(first, events, preview=preview)
+            except AgentProviderError as exc:
+                _remember_lost_run(attempt, exc)
+                raise
+            return
     finally:
         _stop_monitor(stop, monitor)

@@ -538,3 +538,162 @@ def test_stream_connection_error_mid_stream_reports_run_id_and_is_not_resent(tmp
     assert exc.value.resend_is_safe is False
     assert exc.value.run_id == posted_run_ids[0]
     assert "mid-run" in str(exc.value)
+
+
+def test_stream_sends_mode_tools_session_and_yields_tool_call(tmp_path):
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.read().decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/x-ndjson"},
+            content=_ndjson(
+                {"type": "tool_call", "call_id": "call_1", "name": "search", "arguments": {"q": "docs"}},
+                {"type": "result", "text": "done", "usage": {"input_tokens": 1}},
+            ),
+        )
+
+    tools = [{"name": "search", "description": "Find notes", "input_schema": {"type": "object"}}]
+    events = list(
+        _client(tmp_path, handler).stream(
+            provider="codex",
+            model="gpt-5.6-luna",
+            prompt="hi",
+            mode="plan",
+            tools=tools,
+            session={"id": "conv-1", "resume": "conv-0"},
+        )
+    )
+
+    assert events[0] == {
+        "type": "tool_call",
+        "run_id": seen[0]["run_id"],
+        "call_id": "call_1",
+        "name": "search",
+        "arguments": {"q": "docs"},
+    }
+    assert events[1]["type"] == "result"
+    assert seen[0]["stream"] is True
+    assert seen[0]["mode"] == "plan"
+    assert seen[0]["tools"] == tools
+    assert seen[0]["session"] == {"id": "conv-1", "resume": "conv-0"}
+
+
+def test_stream_omits_empty_mode_tools_and_session(tmp_path):
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.read().decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/x-ndjson"},
+            content=_ndjson({"type": "result", "text": "ok", "usage": {}}),
+        )
+
+    list(
+        _client(tmp_path, handler).stream(
+            provider="codex", model="gpt-5.6-luna", prompt="hi", mode="", tools=[], session=None
+        )
+    )
+
+    assert "mode" not in seen[0]
+    assert "tools" not in seen[0]
+    assert "session" not in seen[0]
+
+
+def test_tool_result_posts_payload_and_reports_a_finished_run(tmp_path):
+    seen: list[dict] = []
+    responses = iter(
+        [
+            httpx.Response(200, json={"ok": True}),
+            httpx.Response(404, json={"error": {"code": "run_not_found", "message": "no pending call"}}),
+            httpx.Response(503, json={"error": {"code": "provider_unavailable", "message": "daemon down"}}),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            {
+                "method": request.method,
+                "path": request.url.path,
+                "body": json.loads(request.read().decode("utf-8")),
+            }
+        )
+        return next(responses)
+
+    content = [{"type": "text", "text": "42"}]
+    client = _client(tmp_path, handler)
+
+    assert client.tool_result("run-1", "call-1", content, is_error=False, provider="codex") is True
+    assert seen[0] == {
+        "method": "POST",
+        "path": "/v1/runs/run-1/tool-results",
+        "body": {"call_id": "call-1", "content": content, "is_error": False},
+    }
+    assert client.tool_result("run-1", "call-1", content, is_error=True, provider="codex") is False
+    assert seen[1]["body"]["is_error"] is True
+    with pytest.raises(AgentProviderError) as exc:
+        client.tool_result("run-1", "call-1", content, is_error=False, provider="codex")
+    assert exc.value.code == "provider_unavailable"
+
+
+@pytest.mark.parametrize("mode", ["http", "stream"])
+def test_session_not_found_keeps_its_code(tmp_path, mode):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode == "http":
+            return httpx.Response(
+                404, json={"error": {"code": "session_not_found", "message": "The saved session expired"}}
+            )
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/x-ndjson"},
+            content=_ndjson(
+                {"type": "error", "error": {"code": "session_not_found", "message": "The saved session expired"}}
+            ),
+        )
+
+    events = _client(tmp_path, handler).stream(
+        provider="codex",
+        model="gpt-5.6-luna",
+        prompt="hi",
+        session={"id": "conv-1", "resume": "conv-0"},
+    )
+    with pytest.raises(AgentProviderError) as exc:
+        next(events)
+    assert exc.value.code == "session_not_found"
+    assert "session" in str(exc.value).lower()
+
+
+def test_stream_cancel_while_waiting_for_a_tool_result_sends_delete(tmp_path):
+    deleted = threading.Event()
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            yield _ndjson(
+                {"type": "tool_call", "call_id": "call_1", "name": "search", "arguments": {"q": "docs"}}
+            )
+            assert deleted.wait(2.0), "DELETE /v1/runs/:id was not sent"
+            yield _ndjson({"type": "error", "error": {"code": "cancelled", "message": "Run cancelled"}})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            return httpx.Response(
+                200, headers={"content-type": "application/x-ndjson"}, stream=Body()
+            )
+        if request.method == "DELETE" and request.url.path.startswith("/v1/runs/"):
+            deleted.set()
+            return httpx.Response(200, json={"run_id": "backend-run", "cancelled": True, "status": "cancelled"})
+        raise AssertionError(f"unexpected request {request.method} {request.url.path}")
+
+    cancel_event = threading.Event()
+    events = _client(tmp_path, handler).stream(
+        provider="codex", model="gpt-5.6-luna", prompt="hi", cancel_event=cancel_event
+    )
+    first = next(events)
+    assert first["type"] == "tool_call"
+    cancel_event.set()
+    with pytest.raises(AgentProviderError) as exc:
+        next(events)
+    assert exc.value.code == "cancelled"
+    assert deleted.is_set()

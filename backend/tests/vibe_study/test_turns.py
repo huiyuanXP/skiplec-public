@@ -11,6 +11,7 @@ import pytest
 
 from app.agent_sessions import kinds, runtime, store
 from app.kernel.artifacts import FileArtifactError
+from app.llm import profile_service
 from app.notes import trash
 from app.vibe_study.artifacts import VibeArtifacts
 from app.vibe_study.schemas import StudyTurnRequest
@@ -50,6 +51,7 @@ EXPLAIN_REPLY = explanation_reply(
 
 @pytest.fixture
 def turns(configured_platform_provider, monkeypatch, tmp_path):
+    monkeypatch.setattr(profile_service, "session_profile", lambda *args: None, raising=False)
     with turn_runner.serve_turns(configured_platform_provider, monkeypatch, tmp_path) as runner:
         yield runner
 
@@ -135,6 +137,7 @@ def test_an_explanation_runs_without_a_subscriber_and_records_its_usage(learner,
     assert explanation["stale"] is False
     assert settled_event(client, "turn0001")["status"] == "completed"
     assert open_turns(client) == []
+    assert store.get("turn0001", learner.clerk_user_id).provider == "pi"
     stored = VibeArtifacts(learner.username).read_explanation(TASK)
     assert stored["note_sha256"] == NOTE_DIGEST
     assert stored["generation_id"] == "turn0001"
@@ -823,22 +826,6 @@ def test_a_negative_balance_fails_the_turn_before_any_model_call(learner, turns)
     turn = wait_for_turn(client, "turn0001", status="failed")
     assert turn["error_kind"] == "insufficient_tokens"
     assert "余额不足" in turn["error"]
-    assert_no_model_call(learner, turns)
-
-
-def test_an_external_agent_is_rejected_with_the_existing_message_before_any_model_call(learner, turns):
-    create_note(learner)
-    client = learner.client()
-
-    response = start_explain(client, provider="agent:claude", model="claude-opus-5-5")
-
-    assert response.status_code == 422
-    body = response.json()
-    assert body["detail"] == (
-        "Agent Provider 'claude' is available in the self-hosted edition only. "
-        "Choose a model on the platform Endpoint."
-    )
-    assert body["error"]["code"] == "provider_unknown"
     assert_no_model_call(learner, turns)
 
 

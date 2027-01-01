@@ -35,7 +35,8 @@ export const CORE_SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   { id: 'reading', labelKey: 'Reading & toolbars', order: 2 },
   { id: 'ai', labelKey: 'AI behavior', order: 3 },
   { id: 'agents', labelKey: 'External agents', order: 4 },
-  { id: 'shares', labelKey: 'Shares', order: 5 },
+  { id: 'plugins', labelKey: 'Plugins', order: 5 },
+  { id: 'shares', labelKey: 'Shares', order: 6 },
 ]
 
 export const CORE_SETTINGS_ITEMS: SettingsItemMeta[] = [
@@ -55,6 +56,7 @@ export const CORE_SETTINGS_ITEMS: SettingsItemMeta[] = [
   { id: 'suggested-prompts', groupId: 'ai', order: 10 },
   { id: 'access-tokens', groupId: 'agents', order: 0 },
   { id: 'agent-proposals', groupId: 'agents', order: 10 },
+  { id: 'plugins', groupId: 'plugins', order: 0 },
   { id: 'shares', groupId: 'shares', order: 0 },
 ]
 

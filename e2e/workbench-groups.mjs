@@ -4,6 +4,7 @@
 // New scenarios use the table average until measured.
 export const scenarioSeconds = {
   knowledge: 11,
+  'knowledge-occurrences': 15,
   chat: 12,
   'chat-scope': 3,
   'chat-document': 5,

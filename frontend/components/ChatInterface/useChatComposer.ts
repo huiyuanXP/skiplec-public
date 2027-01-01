@@ -25,6 +25,7 @@ import {
   writeQuote,
   type EditDraft,
   type UnsentQuestion,
+  type UnsentSource,
 } from './chatDraft'
 import { filterExistingAttachments } from './useUnsentInbox'
 
@@ -56,6 +57,10 @@ export interface ChatComposerOptions {
   /** True while the chat history is loading; typing during it is carried into an opened session. */
   loading: boolean
   draftMoveFailed?: boolean
+  /** The model selection a draft saved from this composer will be submitted with. */
+  source?: UnsentSource
+  /** Restores the model selection a question was submitted with when the question comes back to the input. */
+  onRestoreSource?: (source: UnsentSource) => void
 }
 
 export interface ChatComposer {
@@ -158,6 +163,10 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   loadingRef.current = loading
   const draftMoveFailedRef = useRef(draftMoveFailed)
   draftMoveFailedRef.current = draftMoveFailed
+  const sourceRef = useRef(options.source)
+  sourceRef.current = options.source
+  const onRestoreSourceRef = useRef(options.onRestoreSource)
+  onRestoreSourceRef.current = options.onRestoreSource
 
   const textRef = useRef('')
   const quoteRef = useRef<QuotedContext | null>(null)
@@ -261,6 +270,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
         quote: fields.quote,
         attachments: fields.attachments,
         ...(fields.editOf ? { editOf: fields.editOf } : {}),
+        ...(sourceRef.current ? { source: sourceRef.current } : {}),
         savedAt: Date.now(),
       })
       if (!saved) return null
@@ -666,7 +676,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
           plainRef.current = { text: textRef.current, quote: quoteRef.current, attachments: pendingRef.current }
           writePlainAttachments(targetSlot, pendingRef.current, noteIdRef.current)
         }
-        return applyEditTarget(
+        const loaded = applyEditTarget(
           question.conversationId,
           question.editOf ?? question.questionId,
           question.text,
@@ -675,6 +685,8 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
           null,
           noteIdRef.current,
         )
+        if (question.source) onRestoreSourceRef.current?.(question.source)
+        return loaded
       }
 
       let savedEditTurn: string | null = null
@@ -734,6 +746,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       setQuoteState(question.quote)
       replaceAttachments(mapped)
       setAttachmentErrorState(null)
+      if (question.source) onRestoreSourceRef.current?.(question.source)
       draftTouchedRef.current = true
       const editCleared = writeEditDraft(targetSlot, null)
       const textSaved = writePlainText(targetSlot, question.text, noteIdRef.current)
@@ -856,6 +869,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
           text: existingText,
           quote: existingQuote,
           attachments: existingAttachments,
+          ...(sourceRef.current ? { source: sourceRef.current } : {}),
           savedAt: Date.now(),
         })
         if (!savedEntry) {

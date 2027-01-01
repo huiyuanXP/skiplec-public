@@ -14,7 +14,9 @@ import {
 } from './credential-sync.js'
 import { redactText, type Logger } from './log.js'
 import { startNetworkProxy, type RunNetworkProxy } from './network-proxy.js'
-import { DaemonError, type ProviderName } from './protocol.js'
+import { DaemonError, type ProviderName, type RunSession, type RunTool, type ToolResult } from './protocol.js'
+import { SessionStore } from './session-store.js'
+import { startToolServer, type ToolServer } from './tool-server.js'
 
 /** Host language/time variables passed through; PATH and every other host variable stay outside the sandbox. */
 export const SANDBOX_ENV_ALLOWLIST = ['LANG', 'LC_ALL', 'LC_CTYPE', 'TZ'] as const
@@ -449,6 +451,7 @@ export function macosSandboxProfile(input: {
   inputDir: string
   providerDir: string
   proxyPort: number
+  toolPort?: number
   tmpDir: string
   roPaths: string[]
 }): string {
@@ -466,6 +469,17 @@ export function macosSandboxProfile(input: {
     .join(' ')
   const machServices = MACOS_MACH_SERVICES.map((name) => `  (global-name ${literal(name)})`).join('\n')
   const proxyPort = Number.isInteger(input.proxyPort) && input.proxyPort > 0 ? input.proxyPort : 0
+  const networkLines = [
+    `(allow network-outbound (remote ip "127.0.0.1:${proxyPort}"))`,
+    `(allow network-outbound (remote ip "localhost:${proxyPort}"))`,
+  ]
+  if (Number.isInteger(input.toolPort) && (input.toolPort as number) > 0) {
+    const toolPort = input.toolPort as number
+    networkLines.push(
+      `(allow network-outbound (remote ip "127.0.0.1:${toolPort}"))`,
+      `(allow network-outbound (remote ip "localhost:${toolPort}"))`,
+    )
+  }
   return [
     '(version 1)',
     '(deny default)',
@@ -482,8 +496,7 @@ export function macosSandboxProfile(input: {
     '  (literal "/etc/resolv.conf") (literal "/etc/hosts") (literal "/etc/ssl") (subpath "/etc/ssl")',
     '  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))',
     `(allow file-write* ${rwSubpaths})`,
-    `(allow network-outbound (remote ip "127.0.0.1:${proxyPort}"))`,
-    `(allow network-outbound (remote ip "localhost:${proxyPort}"))`,
+    ...networkLines,
   ].join('\n')
 }
 
@@ -518,6 +531,10 @@ export interface SandboxOptions {
   /** Append the sandbox proxy runtime directory to the Linux PATH so `#!/usr/bin/env node` scripts run. */
   nodeOnPath?: boolean
   inputFiles?: Record<string, string>
+  /** Tools of this run, served to the harness as the MCP stdio server described by ProviderSandbox.toolServer. */
+  tools?: { list: readonly RunTool[]; call(name: string, args: Record<string, unknown>): Promise<ToolResult> }
+  /** Conversation turn of this run; requires stateDir. */
+  session?: RunSession
   baseEnv?: NodeJS.ProcessEnv
   platform?: NodeJS.Platform
   log?: Logger
@@ -635,6 +652,12 @@ export interface ProviderSandbox {
   readonly inputDir: string
   readonly configDir: string
   readonly env: Record<string, string>
+  /** Command, as seen from inside the sandbox, that serves the tools of this run over MCP stdio. */
+  readonly toolServer?: { command: string; args: string[] }
+  /** Harness session id restored from session.resume. */
+  readonly resumedSessionId?: string
+  /** Snapshot the harness session after its process has exited; returns false and logs when saving fails. */
+  saveSession(harnessSessionId: string): Promise<boolean>
   wrap(command: string, args: string[]): SandboxedCommand
   watchWriteLimit(onExceeded: (error: DaemonError) => void): () => void
   flushCredential(): Promise<CredentialCopyOutcome | 'no_credential'>
@@ -646,15 +669,21 @@ const noopLogger: Logger = () => undefined
 /**
  * Create the one-time run directory, per-run outbound proxy, and Provider sandbox. The sandbox has an
  * isolated network namespace (Linux), contains only the harness runtime (read-only), task input
- * (read-only), a writable workspace, empty HOME, temporary directory, and a writable copy of the single
+ * (read-only), a writable workspace, HOME, temporary directory, and a writable copy of the single
  * harness credential file. Network access leaves the sandbox only through the host proxy for the
- * Provider's allowlisted API and authentication domains. An unavailable sandbox fails explicitly.
+ * Provider's allowlisted API and authentication domains. When the run carries tools, the sandbox
+ * exposes one host MCP stdio server for them. When the run carries a session, its previous snapshot is
+ * restored into HOME and the provider directory before login files are staged, and saveSession snapshots
+ * the directories afterward. An unavailable sandbox fails explicitly.
  */
 export async function createProviderSandbox(options: SandboxOptions): Promise<ProviderSandbox> {
   const platform = options.platform ?? process.platform
   const log = options.log ?? noopLogger
   if (!fs.existsSync(options.executable)) {
     throw new DaemonError('provider_unavailable', `Provider executable is missing at ${options.executable}`)
+  }
+  if (options.session && !options.stateDir) {
+    throw new DaemonError('internal', 'Sandbox session requires stateDir')
   }
   const sandboxBinary = resolveSandboxBinary({
     platform,
@@ -665,6 +694,7 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
 
   const executable = fs.realpathSync(options.executable)
   let proxy: RunNetworkProxy | undefined
+  let toolServerHandle: ToolServer | undefined
   const rootDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'skiplec-run-')))
   fs.chmodSync(rootDir, 0o700)
   const hostHome = path.join(rootDir, 'home')
@@ -675,8 +705,15 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
   for (const dir of [hostHome, hostWorkspace, hostInput, hostProvider, hostTmp]) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   }
+  const sessionRoot = options.session && options.stateDir ? path.join(options.stateDir, 'sessions') : undefined
+  const sessionStore = sessionRoot ? new SessionStore({ root: sessionRoot }) : undefined
+  const sessionDirs = { home: hostHome, provider: hostProvider }
 
   try {
+    let resumedSessionId: string | undefined
+    if (options.session?.resume && sessionStore) {
+      resumedSessionId = await sessionStore.restore(options.session.resume, options.provider, sessionDirs)
+    }
     fs.writeFileSync(path.join(hostInput, 'README.txt'), 'Task input files are read-only in this workspace.\n', {
       mode: 0o400,
     })
@@ -774,6 +811,15 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
       log,
       ...(unixSocketPath ? { unixSocketPath } : {}),
     })
+    const wantsTools = Boolean(options.tools && options.tools.list.length > 0)
+    if (wantsTools && options.tools) {
+      toolServerHandle = await startToolServer({
+        tools: options.tools.list,
+        call: options.tools.call,
+        ...(platform === 'linux' ? { unixSocketPath: path.join(rootDir, 'proxy', 'tools.sock') } : {}),
+        log,
+      })
+    }
 
     const env = buildProviderEnv(options.baseEnv ?? process.env, {
       homeDir: sandboxDirs.home,
@@ -790,6 +836,7 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
 
     let bwrapArgs: string[] = []
     let macProfile = ''
+    let toolServerCommand: { command: string; args: string[] } | undefined
     if (platform === 'linux') {
       const args: string[] = ['--unshare-all', '--unshare-net', '--die-with-parent', '--new-session']
       args.push(...linuxRuntimeMounts())
@@ -805,6 +852,23 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
       addDirMounts(args, ['/opt', LINUX_SANDBOX_RUNTIME, LINUX_PROXY_RUNTIME])
       addMountArgs(args, 'ro-bind', nodeBinary, path.join(LINUX_PROXY_RUNTIME, 'node'))
       addMountArgs(args, 'ro-bind', forwarderSource, path.join(LINUX_PROXY_RUNTIME, 'forwarder.mjs'))
+      if (wantsTools && toolServerHandle && options.tools) {
+        const toolsScript = fileURLToPath(new URL('./sandbox-tools.js', import.meta.url))
+        if (!fs.existsSync(toolsScript)) {
+          throw new DaemonError('internal', `Sandbox tools script is missing at ${toolsScript}`)
+        }
+        addMountArgs(args, 'ro-bind', toolsScript, path.join(LINUX_PROXY_RUNTIME, 'tools.mjs'))
+        toolServerCommand = {
+          command: path.join(LINUX_PROXY_RUNTIME, 'node'),
+          args: [
+            path.join(LINUX_PROXY_RUNTIME, 'tools.mjs'),
+            '--socket',
+            '/run/skiplec/proxy/tools.sock',
+            '--token',
+            toolServerHandle.token,
+          ],
+        }
+      }
 
       addDirMounts(args, ['/run', SANDBOX_PROVIDER_ROOT, '/run/skiplec/proxy'])
       if (!unixSocketPath) throw new DaemonError('internal', 'Linux sandbox proxy socket path is missing')
@@ -820,10 +884,38 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
       bwrapArgs = args
     } else {
       const extraRuntimePaths = (options.runtimePaths ?? []).filter((entry) => Boolean(entry) && fs.existsSync(entry))
+      let toolPort: number | undefined
+      const toolRoPaths: string[] = []
+      if (wantsTools && toolServerHandle && options.tools) {
+        const nodeBinary = fs.realpathSync(process.execPath)
+        const toolsScript = fileURLToPath(new URL('./sandbox-tools.js', import.meta.url))
+        if (!fs.existsSync(toolsScript)) {
+          throw new DaemonError('internal', `Sandbox tools script is missing at ${toolsScript}`)
+        }
+        if (toolServerHandle.port === undefined) {
+          throw new DaemonError('internal', 'Sandbox tool server port is missing')
+        }
+        toolPort = toolServerHandle.port
+        toolServerCommand = {
+          command: nodeBinary,
+          args: [toolsScript, '--port', String(toolPort), '--token', toolServerHandle.token],
+        }
+        toolRoPaths.push(
+          nodeBinary,
+          path.dirname(toolsScript),
+          path.resolve(path.dirname(toolsScript), '..', 'package.json'),
+        )
+        if (nodeBinary.startsWith('/opt/homebrew/')) {
+          toolRoPaths.push('/opt/homebrew/Cellar', '/opt/homebrew/opt')
+        } else if (nodeBinary.startsWith('/usr/local/Cellar/')) {
+          toolRoPaths.push('/usr/local/Cellar', '/usr/local/opt')
+        }
+      }
       const roPaths = [
         ...macRuntimePaths(),
         ...runtimeMounts.map((mount) => mount.source),
         ...extraRuntimePaths,
+        ...toolRoPaths,
       ]
       macProfile = macosSandboxProfile({
         runRoot: rootDir,
@@ -832,6 +924,7 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
         inputDir: hostInput,
         providerDir: hostProvider,
         proxyPort: proxy.tcpPort ?? 0,
+        ...(toolPort !== undefined ? { toolPort } : {}),
         tmpDir: hostTmp,
         roPaths,
       })
@@ -879,6 +972,22 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
     const writeLimitMaxEntries = options.writeLimitMaxEntries ?? WRITE_LIMIT_SCAN_MAX_ENTRIES
     const writeLimitStoppers = new Set<() => void>()
     let cleaning: Promise<void> | undefined
+    const saveSession = async (harnessSessionId: string): Promise<boolean> => {
+      if (!options.session || !sessionStore) return false
+      try {
+        await sessionStore.save(options.session.id, options.provider, harnessSessionId, sessionDirs, {
+          home: (options.homeFiles ?? []).map((entry) => entry.target),
+          provider: [options.credentialName],
+        })
+        return true
+      } catch (error) {
+        log('session_save_failed', {
+          provider: options.provider,
+          error: redactText(error instanceof Error ? error.message : String(error), 200),
+        })
+        return false
+      }
+    }
     return {
       rootDir,
       homeDir: sandboxDirs.home,
@@ -886,6 +995,9 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
       inputDir: sandboxDirs.input,
       configDir: sandboxDirs.provider,
       env,
+      ...(toolServerCommand ? { toolServer: toolServerCommand } : {}),
+      ...(resumedSessionId !== undefined ? { resumedSessionId } : {}),
+      saveSession,
       wrap(command: string, args: string[]): SandboxedCommand {
         if (platform === 'linux') {
           if (!proxy) throw new DaemonError('internal', 'Linux sandbox proxy is missing')
@@ -1024,6 +1136,16 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
               })
             }
             try {
+              await toolServerHandle?.close()
+            } catch (error) {
+              log('sandbox_cleanup_error', {
+                provider: options.provider,
+                phase: 'tool_server_close',
+                path: rootDir,
+                error: redactText(error instanceof Error ? error.message : String(error), 200),
+              })
+            }
+            try {
               fs.rmSync(rootDir, { recursive: true, force: true })
             } catch (error) {
               log('sandbox_cleanup_error', {
@@ -1039,6 +1161,13 @@ export async function createProviderSandbox(options: SandboxOptions): Promise<Pr
       },
     }
   } catch (error) {
+    if (toolServerHandle) {
+      try {
+        await toolServerHandle.close()
+      } catch {
+        // Best-effort tool server shutdown when sandbox setup fails.
+      }
+    }
     if (proxy) {
       try {
         await proxy.close()

@@ -30,6 +30,8 @@ export interface ProviderCapabilities {
   images: boolean
   structured_output: 'native' | 'prompted'
   streaming: boolean
+  /** Multi-turn sessions and Skiplec tools. */
+  sessions: boolean
 }
 
 export interface ProviderDescriptorBase {
@@ -77,6 +79,7 @@ export const NATIVE_PROVIDER_CAPABILITIES: ProviderCapabilities = {
   images: true,
   structured_output: 'native',
   streaming: true,
+  sessions: true,
 }
 
 /** Providers without an adapter yet report no optional capabilities. */
@@ -84,6 +87,7 @@ export const PENDING_PROVIDER_CAPABILITIES: ProviderCapabilities = {
   images: false,
   structured_output: 'prompted',
   streaming: false,
+  sessions: false,
 }
 
 const BUILTIN_IDS = new Set<string>(['pi', 'claude', 'codex', 'antigravity'])
@@ -134,11 +138,7 @@ export function builtinProviderDescriptors(): ProviderDescriptorBase[] {
         model('gpt-6.1-terra', 'GPT-6.1 Terra'),
         model('gpt-6-luna', 'GPT-6 Luna'),
       ],
-      modes: [
-        option('read-only', 'Read only'),
-        option('workspace-write', 'Workspace write'),
-        option('danger-full-access', 'Full access'),
-      ],
+      modes: [],
       thinking_options: thinkingLevels(),
     },
     {

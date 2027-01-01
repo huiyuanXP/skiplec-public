@@ -23,6 +23,9 @@ export const controlQuietButton = `inline-flex h-8 shrink-0 items-center justify
 /** Standalone icon-only button: same surface as `controlButton`, square. */
 export const controlIconButton = `inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-card text-foreground/80 ring-1 ring-inset ring-foreground/15 transition-colors hover:bg-foreground/[0.06] hover:text-foreground hover:ring-foreground/25 disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 ${focusRing}`
 
+/** Pill switch: black when on, quiet track when off; the knob stays a card surface. */
+export const controlSwitch = `relative m-0 inline-block h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-foreground/20 transition-colors before:absolute before:left-0.5 before:top-0.5 before:size-4 before:rounded-full before:bg-card before:shadow-[0_1px_2px_rgb(0_0_0/0.2)] before:transition-[transform,background-color] before:content-[''] checked:bg-foreground checked:before:translate-x-4 checked:before:bg-background disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`
+
 /** Primary action: filled with the foreground color. */
 export const controlPrimaryButton = `inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-3 text-sm font-medium text-background transition-[filter] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 ${focusRing}`
 

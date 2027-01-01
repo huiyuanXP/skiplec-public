@@ -1,6 +1,7 @@
 """Account settings and delivery status for installed plugins."""
 
 from collections.abc import Mapping
+from datetime import datetime
 
 from pydantic import BaseModel, StrictBool
 
@@ -9,7 +10,7 @@ from app.kernel import plugin_events, plugin_registry
 from app.kernel.plugin_registry import PluginInfo, PluginStatus
 from app.llm.purpose_registry import list_purposes
 from app.notes.trash_store import _transaction
-from app.persistence import plugin_state
+from app.persistence import plugin_documents, plugin_state
 from app.plugin_host import agents, tasks
 
 
@@ -29,12 +30,21 @@ class PluginView(BaseModel):
     permissions: list[str]
     operations: list[str]
     purposes: list[PluginPurpose]
+    document_count: int
     failed_events: int
     last_event_error: str | None
 
 
+class UninstalledPlugin(BaseModel):
+    id: str
+    titles: Mapping[str, str]
+    document_count: int
+    updated_at: datetime
+
+
 class PluginList(BaseModel):
     plugins: list[PluginView]
+    uninstalled: list[UninstalledPlugin]
 
 
 class ListPlugins(ops.OperationInput):
@@ -53,17 +63,17 @@ class RetriedEvents(BaseModel):
     retried: int
 
 
-def _views(user_id: str, plugins: list[PluginInfo]) -> list[PluginView]:
-    if not plugins:
-        return []
+def _views(user_id: str, plugins: list[PluginInfo]) -> tuple[list[PluginView], list[UninstalledPlugin]]:
     with _transaction() as tx:
         settings = plugin_state.saved_settings(tx, user_id)
         failures = plugin_state.failed_events(tx, user_id)
+        summaries = plugin_documents.summaries(tx, user_id)
     operations = list(ops._registry.values())
     purposes = list_purposes()
     views = []
     for info in plugins:
         failure = failures.get(info.id)
+        summary = summaries.get(info.id)
         views.append(
             PluginView(
                 id=info.id,
@@ -78,16 +88,34 @@ def _views(user_id: str, plugins: list[PluginInfo]) -> list[PluginView]:
                 purposes=[
                     PluginPurpose(id=p.purpose_id, usage_label=p.usage_label) for p in purposes if p.plugin == info.id
                 ],
+                document_count=summary["count"] if summary else 0,
                 failed_events=failure[0] if failure else 0,
                 last_event_error=failure[1] if failure else None,
             )
         )
-    return views
+    installed = {info.id for info in plugins}
+    uninstalled = [
+        UninstalledPlugin(
+            id=plugin_id,
+            titles=summary["titles"],
+            document_count=summary["count"],
+            updated_at=summary["updated_at"],
+        )
+        for plugin_id, summary in sorted(
+            ((plugin_id, summary) for plugin_id, summary in summaries.items() if plugin_id not in installed),
+            key=lambda item: (item[1]["updated_at"], item[0]),
+            reverse=True,
+        )
+    ]
+    return views, uninstalled
 
 
 @ops.operation(
     "plugin.list",
-    description="List installed plugins, their contributions and this account's settings and delivery errors.",
+    description=(
+        "List installed plugins, their contributions and this account's settings and delivery errors, "
+        "the document count of each plugin, and uninstalled plugins that still hold this account's documents."
+    ),
     input=ListPlugins,
     output=PluginList,
     scope="plugins:read",
@@ -98,7 +126,8 @@ def _views(user_id: str, plugins: list[PluginInfo]) -> list[PluginView]:
     resolve=ops.own_account,
 )
 def list_plugins(request: ListPlugins, call: ops.OperationCall) -> PluginList:
-    return PluginList(plugins=_views(call.caller.user.clerk_user_id, plugin_registry.list_plugins()))
+    views, uninstalled = _views(call.caller.user.clerk_user_id, plugin_registry.list_plugins())
+    return PluginList(plugins=views, uninstalled=uninstalled)
 
 
 def _managed_plugin(request: PluginRequest, caller: ops.OperationCaller) -> PluginInfo:
@@ -133,7 +162,10 @@ def _save(user_id: str, info: PluginInfo, enabled: bool) -> None:
 
 @ops.operation(
     "plugin.set_enabled",
-    description="Enable or disable a plugin for this account. Disabling stops its turns and jobs.",
+    description=(
+        "Enable or disable a plugin for this account. Disabling stops its turns and jobs. "
+        "A failed plugin must be fixed and the server restarted before its state can change."
+    ),
     input=SetEnabled,
     output=PluginView,
     scope="plugins:write",
@@ -144,13 +176,20 @@ def _save(user_id: str, info: PluginInfo, enabled: bool) -> None:
     resolve=_managed_plugin,
 )
 def set_enabled(request: SetEnabled, call: ops.OperationCall) -> PluginView:
+    info = call.target
+    if info.status == "failed":
+        raise ops.OperationError(
+            "conflict", 409,
+            "Fix the plugin package and restart the server before changing this plugin's enabled state.",
+        )
     user_id = call.caller.user.clerk_user_id
-    _save(user_id, call.target, request.enabled)
+    _save(user_id, info, request.enabled)
     if not request.enabled:
         # Repeating a disable retries cleanup after an interruption.
         agents.stop_plugin_turns(user_id, request.plugin_id)
         tasks.stop_plugin_tasks(user_id, request.plugin_id)
-    return _views(user_id, [_managed_plugin(request, call.caller)])[0]
+    views, _ = _views(user_id, [info])
+    return views[0]
 
 
 @ops.operation(

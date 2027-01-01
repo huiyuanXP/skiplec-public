@@ -1,0 +1,20 @@
+{
+  "name": "@skiplec/plugin-example",
+  "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": { "skiplec": "^0.1" },
+  "skiplec": {
+    "manifestVersion": 1,
+    "client": { "entry": "client.tsx" },
+    "server": { "module": "skiplec_plugin_example" },
+    "defaultEnabled": false,
+    "permissions": [
+      "sources:read",
+      "plugin_documents:read",
+      "plugin_documents:write",
+      "models:invoke",
+      "agents:run",
+      "agents:read"
+    ]
+  }
+}

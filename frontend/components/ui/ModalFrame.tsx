@@ -13,6 +13,10 @@ interface ModalFrameProps {
   busy?: boolean
   /** While busy, Escape and X can cancel the request and leave the dialog open. */
   onCancel?: () => void
+  /** Leading control in the title row, such as a back button for a reading view. */
+  leading?: ReactNode
+  /** Trailing controls in the title row, before the close button. */
+  actions?: ReactNode
   className?: string
   children: ReactNode
   footer?: ReactNode
@@ -42,6 +46,8 @@ export function ModalFrame({
   onClose,
   busy = false,
   onCancel,
+  leading,
+  actions,
   className,
   children,
   footer,
@@ -138,9 +144,20 @@ export function ModalFrame({
             <X aria-hidden="true" />
           </button>
         </Tooltip>
-        <h3 id={titleId} className="pr-10 font-serif text-lg font-medium text-foreground [overflow-wrap:anywhere]">
-          {title}
-        </h3>
+        {/* Title-row controls line up with the close button, which sits closer to the edge than the content. */}
+        <div className={cn('flex min-w-0 items-center gap-2', (leading || actions) && 'sm:-mt-2')}>
+          {leading}
+          <h3
+            id={titleId}
+            className={cn(
+              'min-w-0 flex-1 font-serif text-lg font-medium text-foreground [overflow-wrap:anywhere]',
+              !actions && 'pr-10',
+            )}
+          >
+            {title}
+          </h3>
+          {actions && <div className="flex shrink-0 items-center gap-2 pr-10 sm:pr-8">{actions}</div>}
+        </div>
         {/* The scroll area clips focus rings, so it reaches slightly past the content on every side. */}
         <div className="-mx-1 mt-3 min-h-0 flex-1 overflow-y-auto p-1 [overflow-wrap:anywhere]">{children}</div>
         {footer && <div className="mt-6 flex justify-end gap-3">{footer}</div>}

@@ -87,7 +87,7 @@ function Workspace({
   onNoteBranches,
 }: VibeStudyPanelProps & { scope: ChatResourceScope }) {
   const { t } = useTranslation()
-  const { documents } = useVibeRuntime()
+  const { agents, documents } = useVibeRuntime()
   const { positions, unstarted, selfTests } = documents
   const [position] = useState(() => positions.get(scope.task_id))
   /** The concept the reader is put back on, until they ask for one themselves. */
@@ -148,7 +148,10 @@ function Workspace({
       selectedModel={selection.model}
       selectedProvider={selection.provider}
       selectedThinking={selection.thinking}
-      onModelSelect={(model, provider) => selection.select(model, provider, selection.thinking)}
+      onModelSelect={(model, provider) => {
+        selection.select(model, provider, selection.thinking)
+        agents.chooseSource({ model, provider, thinking: selection.thinking })
+      }}
       variant="composer"
     />
   )
@@ -157,7 +160,10 @@ function Workspace({
       model={selection.model}
       provider={selection.provider}
       value={selection.thinking}
-      onChange={(thinking) => selection.select(selection.model, selection.provider, thinking)}
+      onChange={(thinking) => {
+        selection.select(selection.model, selection.provider, thinking)
+        agents.chooseSource({ model: selection.model, provider: selection.provider, thinking })
+      }}
       disabled={!selection.model}
     />
   )

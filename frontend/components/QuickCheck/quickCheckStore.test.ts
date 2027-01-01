@@ -2,10 +2,10 @@ import { getSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { createReadingProgressStore } from '../../pages/HtmlNotes/readingProgressStore'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NoteProgress, QuizQuestion, QuizSet } from '@/services/api'
+import { ApiError, type NoteProgress, type QuizQuestion, type QuizSet } from '@/services/api'
 import { createQuickCheckStore, EMPTY_QUESTION, type ChapterPosition } from './quickCheckStore'
 
-const { api } = vi.hoisted(() => ({
+const { api, refreshKnowledge } = vi.hoisted(() => ({
   api: {
     getQuiz: vi.fn(),
     createQuizSet: vi.fn(),
@@ -13,11 +13,13 @@ const { api } = vi.hoisted(() => ({
     revealQuizQuestion: vi.fn(),
     getNoteProgress: vi.fn(),
   },
+  refreshKnowledge: vi.fn(),
 }))
 vi.mock('@/services/api', async () => {
   const client = await vi.importActual<typeof import('@/services/api/client')>('@/services/api/client')
   return { API_BASE_URL: '/api', ApiError: client.ApiError, apiService: api }
 })
+vi.mock('../../hooks/useNoteSuggestions', () => ({ refreshKnowledge }))
 
 function question(id: string, patch: Partial<QuizQuestion> = {}): QuizQuestion {
   return {
@@ -414,4 +416,53 @@ it('keeps a quiz collapsed when its questions arrive', async () => {
   await generating
   expect(store.getState().cards['One#1']).toMatchObject({ open: false, working: null, set: { id: 'set-1' } })
   store.stop()
+})
+
+describe('refreshing knowledge highlights after an answer', () => {
+  const oneQuestion = () => quizSet([question('q1')])
+
+  it('refreshes open notes after an answer is recorded', async () => {
+    const store = await loadStore([{ key: 'One#1', index: 0 }], oneQuestion())
+    api.answerQuizQuestion.mockResolvedValue({
+      question: question('q1', { status: 'answered' }),
+      mastery: null,
+      restated: false,
+    })
+    store.setText('One#1', 'q1', 'answer')
+
+    await store.answer('One#1', 'q1')
+
+    expect(refreshKnowledge).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves highlights alone when a question is revealed', async () => {
+    const store = await loadStore([{ key: 'One#1', index: 0 }], oneQuestion())
+    api.revealQuizQuestion.mockResolvedValue({ question: question('q1', { status: 'revealed' }) })
+
+    await store.reveal('One#1', 'q1')
+
+    expect(refreshKnowledge).not.toHaveBeenCalled()
+  })
+
+  it('leaves highlights alone when the answer request fails', async () => {
+    const store = await loadStore([{ key: 'One#1', index: 0 }], oneQuestion())
+    api.answerQuizQuestion.mockRejectedValue(new ApiError('offline', 500, 'Server Error'))
+    store.setText('One#1', 'q1', 'answer')
+
+    await store.answer('One#1', 'q1')
+
+    expect(refreshKnowledge).not.toHaveBeenCalled()
+  })
+
+  it('refreshes open notes after rereading a question answered elsewhere', async () => {
+    const store = await loadStore([{ key: 'One#1', index: 0 }], oneQuestion())
+    api.answerQuizQuestion.mockRejectedValue(new ApiError('settled', 409, 'Conflict'))
+    stored(quizSet([question('q1', { status: 'answered' })]))
+    store.setText('One#1', 'q1', 'answer')
+
+    await store.answer('One#1', 'q1')
+
+    expect(refreshKnowledge).toHaveBeenCalledTimes(1)
+    expect(store.getState().cards['One#1'].questions.q1.failure?.reason).toBe('settled')
+  })
 })

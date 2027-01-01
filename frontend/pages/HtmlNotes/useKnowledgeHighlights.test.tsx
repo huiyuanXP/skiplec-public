@@ -211,6 +211,60 @@ describe('knowledge term previews', () => {
     await advance(500)
     expect(result.current.active).toBeNull()
   })
+
+  it.each([
+    ['same occurrence', [beta, alpha], 10, 0],
+    ['nearest occurrence', [alpha, beta], 120, 11],
+  ])('keeps a waiting hover across a re-match onto the %s', async (_, matches, clientY, startOffset) => {
+    const { move, result } = await setup()
+    move(clientY)
+    await advance(100)
+    matchKnowledgeText.mockResolvedValue({ point_count: 2, matches })
+    act(result.current.refresh)
+    await advance(215)
+    expect(result.current.active).toBeNull()
+    await advance(1)
+    expect(result.current.active).toMatchObject({ pointId: 'a', term: 'alpha', via: 'hover' })
+    expect(result.current.active?.range.startOffset).toBe(startOffset)
+  })
+
+  it('leaves the waiting hover unopened when a re-match moves the term away from the pointer', async () => {
+    const { move, result } = await setup()
+    move(10)
+    await advance(100)
+    matchKnowledgeText.mockResolvedValue({
+      point_count: 1,
+      matches: [{ ...alpha, occurrences: [{ start: 11, end: 16 }] }],
+    })
+    act(result.current.refresh)
+    await advance(500)
+    expect(result.current.active).toBeNull()
+  })
+
+  it('cancels a waiting hover when the re-match drops the term', async () => {
+    const { move, result } = await setup()
+    move(10)
+    await advance(100)
+    matchKnowledgeText.mockResolvedValue({ point_count: 1, matches: [beta] })
+    act(result.current.refresh)
+    await advance(500)
+    expect(result.current.active).toBeNull()
+  })
+
+  it('opens the waiting term when a re-match drops only the open card term', async () => {
+    const { move, result } = await setup()
+    move(10)
+    await advance(320)
+    expect(result.current.active?.term).toBe('alpha')
+    move(70)
+    await advance(100)
+    matchKnowledgeText.mockResolvedValue({ point_count: 1, matches: [beta] })
+    act(result.current.refresh)
+    await advance(215)
+    expect(result.current.active).toBeNull()
+    await advance(1)
+    expect(result.current.active).toMatchObject({ pointId: 'b', term: 'beta', via: 'hover' })
+  })
 })
 
 describe('keyboard navigation of highlighted terms', () => {
@@ -241,6 +295,35 @@ describe('keyboard navigation of highlighted terms', () => {
     document.getSelection()?.setBaseAndExtent(node, start, node, end)
     shortcut()
     expect(result.current.active?.range.startOffset).toBe(expected)
+  })
+
+  it('scrolls a wide container horizontally to bring the next term into view', async () => {
+    Range.prototype.getBoundingClientRect = function () {
+      const left = this.startOffset * 10
+      return { left, right: left + 100, width: 100, top: 0, bottom: 20, height: 20 } as DOMRect
+    }
+    const { container } = render(
+      <div>
+        <div data-testid="wide">
+          <p className="tiptap">{text}</p>
+        </div>
+      </div>,
+    )
+    const scroller = container
+    scroller.getBoundingClientRect = () => box(0, 100)
+    const wide = container.querySelector('[data-testid="wide"]') as HTMLElement
+    wide.getBoundingClientRect = () => box(0, 100)
+    Object.defineProperty(wide, 'scrollWidth', { value: 500 })
+    Object.defineProperty(wide, 'clientWidth', { value: 100 })
+    const ref = { current: scroller }
+    const { result } = renderHook(() => useKnowledgeHighlights(ref, { taskId: 'note', editable: false }))
+    await advance(400)
+    shortcut()
+    expect(result.current.active?.range.startOffset).toBe(0)
+    expect(wide.scrollLeft).toBe(0)
+    act(result.current.openNext)
+    expect(result.current.active?.range.startOffset).toBe(6)
+    expect(wide.scrollLeft).toBe(60)
   })
 
   it('leaves modified shortcuts and modal input alone', async () => {

@@ -37,6 +37,7 @@ class ProviderCapabilitiesResponse(BaseModel):
     images: bool
     structured_output: str
     streaming: bool
+    sessions: bool
 
 
 class AgentProviderResponse(BaseModel):
@@ -84,6 +85,7 @@ def _capabilities_response(capabilities: ProviderCapabilities) -> ProviderCapabi
         images=capabilities.images,
         structured_output=capabilities.structured_output,
         streaming=capabilities.streaming,
+        sessions=capabilities.sessions,
     )
 
 

@@ -14,11 +14,11 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 
+from app.learning.mastery import WEAK_BELOW
 from app.learning.models import AnswerRecord, ErrorCause, KnowledgeKind, KnowledgePoint, MasterySource
 from app.learning.store import ANSWER_PAGE_LIMIT
 
-# Mastery below WEAK_BELOW is written in detail; from RECALL_AT_LEAST on a trigger line is enough.
-WEAK_BELOW = 60
+# Mastery below the shared WEAK_BELOW is written in detail; from RECALL_AT_LEAST on a trigger line is enough.
 RECALL_AT_LEAST = 90
 # A review due within this window counts as "at risk": the point is about to decay.
 AT_RISK_WINDOW = timedelta(days=3)

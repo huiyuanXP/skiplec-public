@@ -3312,7 +3312,7 @@
     },
     {
       "name": "plugin.list",
-      "description": "List installed plugins, their contributions and this account's settings and delivery errors.",
+      "description": "List installed plugins, their contributions and this account's settings and delivery errors, the document count of each plugin, and uninstalled plugins that still hold this account's documents.",
       "scope": "plugins:read",
       "side_effect": "read",
       "idempotent": true,
@@ -3352,7 +3352,7 @@
     },
     {
       "name": "plugin.set_enabled",
-      "description": "Enable or disable a plugin for this account. Disabling stops its turns and jobs.",
+      "description": "Enable or disable a plugin for this account. Disabling stops its turns and jobs. A failed plugin must be fixed and the server restarted before its state can change.",
       "scope": "plugins:write",
       "side_effect": "write",
       "idempotent": true,
@@ -3516,7 +3516,7 @@
     },
     {
       "name": "plugin_document.list",
-      "description": "List visible plugin documents, optionally filtered by collection, key or link.",
+      "description": "List visible plugin documents, optionally filtered by plugin_id, collection, key, link or a case-insensitive title substring in query. A plugin lists only its own documents.",
       "scope": "plugin_documents:read",
       "side_effect": "read",
       "idempotent": true,
@@ -3538,6 +3538,20 @@
             "minimum": 0,
             "title": "Offset",
             "type": "integer"
+          },
+          "plugin_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Plugin Id"
           },
           "collection": {
             "anyOf": [
@@ -3579,6 +3593,20 @@
             ],
             "default": null,
             "title": "Link"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Query"
           }
         },
         "title": "ListPluginDocuments",
@@ -8352,6 +8380,9 @@
           "text": {
             "type": "string"
           },
+          "summary": {
+            "type": "string"
+          },
           "created_at": {
             "type": "string"
           },
@@ -8365,6 +8396,7 @@
         "required": [
           "id",
           "text",
+          "summary",
           "created_at",
           "stale",
           "has_previous"
@@ -9226,6 +9258,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "plugin_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "collection": {
             "anyOf": [
               {
@@ -9256,6 +9301,19 @@
             "anyOf": [
               {
                 "pattern": "^(note|point|course):[^:\\s\\x00]{1,256}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -9516,6 +9574,16 @@
         ],
         "title": "LoggedAnswerResponse",
         "type": "object"
+      },
+      "MasteryLevel": {
+        "description": "How much explanation a mastered score gets and whether the note body highlights it.",
+        "enum": [
+          "low",
+          "partial",
+          "mastered"
+        ],
+        "title": "MasteryLevel",
+        "type": "string"
       },
       "MatchResponse": {
         "properties": {
@@ -10667,10 +10735,17 @@
               "$ref": "#/$defs/PluginView"
             },
             "type": "array"
+          },
+          "uninstalled": {
+            "items": {
+              "$ref": "#/$defs/UninstalledPlugin"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "plugins"
+          "plugins",
+          "uninstalled"
         ],
         "title": "PluginList",
         "type": "object"
@@ -10766,6 +10841,9 @@
             },
             "type": "array"
           },
+          "document_count": {
+            "type": "integer"
+          },
           "failed_events": {
             "type": "integer"
           },
@@ -10791,6 +10869,7 @@
           "permissions",
           "operations",
           "purposes",
+          "document_count",
           "failed_events",
           "last_event_error"
         ],
@@ -10916,6 +10995,9 @@
           "mastery": {
             "type": "integer"
           },
+          "mastery_level": {
+            "$ref": "#/$defs/MasteryLevel"
+          },
           "mastery_source": {
             "type": "string"
           },
@@ -10984,6 +11066,7 @@
           "source_task_id",
           "course_id",
           "mastery",
+          "mastery_level",
           "mastery_source",
           "needs_attention",
           "review_step",
@@ -11056,6 +11139,9 @@
           "mastery": {
             "type": "integer"
           },
+          "mastery_level": {
+            "$ref": "#/$defs/MasteryLevel"
+          },
           "mastery_source": {
             "type": "string"
           },
@@ -11106,6 +11192,7 @@
           "source_task_id",
           "course_id",
           "mastery",
+          "mastery_level",
           "mastery_source",
           "needs_attention",
           "review_step",
@@ -13406,6 +13493,34 @@
         "title": "UndoChange",
         "type": "object"
       },
+      "UninstalledPlugin": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "titles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "document_count": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "titles",
+          "document_count",
+          "updated_at"
+        ],
+        "title": "UninstalledPlugin",
+        "type": "object"
+      },
       "UpdatePaperFolderRequest": {
         "additionalProperties": false,
         "properties": {
@@ -13948,6 +14063,9 @@
           "mastery": {
             "type": "integer"
           },
+          "mastery_level": {
+            "$ref": "#/$defs/MasteryLevel"
+          },
           "mastery_source": {
             "type": "string"
           },
@@ -13988,6 +14106,7 @@
           "source_task_id",
           "course_id",
           "mastery",
+          "mastery_level",
           "mastery_source",
           "needs_attention",
           "review_step",

@@ -11,6 +11,7 @@ class Capability(StrEnum):
     CHAT = "chat"
     VISION = "vision"
     TOOLS = "tools"
+    SESSION = "session"
     STT = "stt"
     DOCUMENT_PARSE = "document_parse"
 

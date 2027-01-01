@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setAccountSession } from '../../lib/accountSession'
 import { setAuthToken } from '../../services/api/client'
-import type { StudyInput, StudyTurn } from '../../services/api/vibeStudyApi'
+import type { StudyInput, StudyTurn, VibeRetellRecording } from '../../services/api/vibeStudyApi'
 import { createVibeAgents, type AgentPrompt } from './vibeAgents'
-import { explainSession, treeSession } from './vibeSessions'
+import { explainSession, noteRetellId, retellSession, treeSession } from './vibeSessions'
 import { createVibeTestServer, type VibeTestServer } from './vibeTestServer'
+
+const { refreshKnowledge } = vi.hoisted(() => ({ refreshKnowledge: vi.fn() }))
+vi.mock('../../hooks/useNoteSuggestions', () => ({ refreshKnowledge }))
 
 const branchInput = (reply_id: string): Extract<StudyInput, { kind: 'branch' }> => ({
   kind: 'branch',
@@ -25,8 +28,10 @@ const turnDto = (overrides: Partial<StudyTurn> = {}): StudyTurn => ({
   task_id: 'task-a',
   status: 'running',
   lost: false,
+  scope: { kind: 'html_note', task_id: 'task-a', file_name: 'note.md' },
   model: 'model-a',
   provider: null,
+  thinking: null,
   input: branchInput('server-reply'),
   error: null,
   error_kind: null,
@@ -60,6 +65,7 @@ function makeAgents(stored = vi.fn().mockResolvedValue(undefined)) {
 beforeEach(() => {
   server = createVibeTestServer()
   agentsList = []
+  refreshKnowledge.mockReset()
   vi.stubGlobal('fetch', server.fetch)
 })
 
@@ -267,5 +273,56 @@ describe('Vibe Study agents', () => {
     window.dispatchEvent(new Event('online'))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(stopOf('turn-1')).toHaveLength(count)
+  })
+})
+
+describe('retelling results and knowledge highlights', () => {
+  const retellEntry = {
+    id: 'entry-1',
+    created_at: '2026-01-01T00:00:00Z',
+    mode: 'retell' as const,
+    retelling: 'My words',
+    stem: '',
+    reference: 'The TLB is a translation cache.',
+    verdict: { correct: true, error_cause: null, feedback: 'Well put.' },
+  }
+  const retellOutput = (recording: VibeRetellRecording) => ({ entry: retellEntry, recording })
+
+  function retellPrompt(): AgentPrompt {
+    return {
+      id: 'retell',
+      lock: 'retell',
+      kind: 'retell',
+      context: context(),
+      input: {
+        mode: 'retell',
+        target: { kind: 'explanation', created_at: '2026-01-01T00:00:00Z' },
+        retelling: 'My words',
+        language: 'en',
+      },
+    }
+  }
+
+  async function settleRetell(recording: VibeRetellRecording) {
+    const { agents } = makeAgents()
+    const retellId = noteRetellId('task-a')
+    const session = retellSession(retellId)
+    agents.prompt(session, retellPrompt())
+    const [turn] = agents.open(session).getSnapshot()
+    await vi.waitFor(() => expect(server.turns.has(turn.turnId)).toBe(true))
+    server.settle(turn.turnId, { output: retellOutput(recording) })
+    await vi.waitFor(() => expect(agents.open(session).getSnapshot()).toEqual([]))
+  }
+
+  it('refreshes open notes when the retelling is recorded on knowledge points', async () => {
+    await settleRetell({ kind: 'recorded', count: 1 })
+
+    expect(refreshKnowledge).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['already', 'none', 'failed'] as const)('leaves open notes alone when the retelling is %s', async (kind) => {
+    await settleRetell({ kind, count: 0 })
+
+    expect(refreshKnowledge).not.toHaveBeenCalled()
   })
 })

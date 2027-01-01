@@ -85,6 +85,65 @@ const piProfile = {
   system_prompt: '',
 }
 
+const pluginDefinitions = [
+  {
+    id: 'vibe-study',
+    title: 'Vibe Study',
+    description: 'Walks through notes step by step beside them, with follow-up questions, retelling and self-tests.',
+    defaultEnabled: true,
+    permissions: [],
+  },
+  {
+    id: 'cheatsheet',
+    title: 'Cheat sheet',
+    description: "Condenses a course's notes into a one-page printable cheat sheet.",
+    defaultEnabled: true,
+    permissions: [],
+  },
+  {
+    id: 'example',
+    title: 'Example plugin',
+    description: 'A reference for plugin developers: writes questions for the open note and lets an Agent answer them.',
+    defaultEnabled: false,
+    permissions: [
+      'agents:read',
+      'agents:run',
+      'models:invoke',
+      'plugin_documents:read',
+      'plugin_documents:write',
+      'sources:read',
+    ],
+  },
+]
+
+/** One installed plugin as `plugin.list` and `plugin.set_enabled` report it. */
+export function pluginView(id, enabled) {
+  const definition = pluginDefinitions.find((entry) => entry.id === id)
+  assert.ok(definition, 'Unknown plugin id: ' + id)
+  return {
+    id,
+    version: '1.0.0',
+    text: { en: { title: definition.title, description: definition.description } },
+    status: 'ready',
+    error: null,
+    enabled,
+    default_enabled: definition.defaultEnabled,
+    permissions: definition.permissions,
+    operations: [],
+    purposes: [],
+    document_count: 0,
+    failed_events: 0,
+    last_event_error: null,
+  }
+}
+
+function defaultPluginList() {
+  return {
+    plugins: pluginDefinitions.map((definition) => pluginView(definition.id, definition.defaultEnabled)),
+    uninstalled: [],
+  }
+}
+
 export function createNote(name) {
   const title = 'Smoke ' + name
   return {
@@ -236,6 +295,7 @@ export function workbenchResponse(note, { method, path, request }) {
       }
     }
   }
+  if (method === 'POST' && path === '/api/operations/plugin.list') return { json: defaultPluginList() }
   if (method !== 'GET') return
   switch (path) {
     case '/api/auth/me':

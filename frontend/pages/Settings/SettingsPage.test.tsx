@@ -113,6 +113,7 @@ vi.mock('../../services/api', () => ({
     saveChatInstruction: (...args: unknown[]) => mockSaveChatInstruction(...args),
     resetChatInstruction: (...args: unknown[]) => mockResetChatInstruction(...args),
     listShares: (...args: unknown[]) => mockListShares(...args),
+    listPlugins: async () => ({ plugins: [], uninstalled: [] }),
     listProposals: (...args: unknown[]) => mockListProposals(...args),
     listAccessTokens: async () => ({ creatable: true, tokens: [] }),
     startAccountExport: (...args: unknown[]) => mockStartAccountExport(...args),
@@ -1123,6 +1124,7 @@ describe('SettingsPage', () => {
       'reading',
       'ai',
       'agents',
+      'plugins',
       'shares',
     ])
     expect(CORE_SETTINGS_ITEMS.filter((item) => item.groupId === 'agents').map((item) => item.id)).toEqual([
@@ -1168,6 +1170,7 @@ describe('SettingsPage', () => {
       'Extensions',
       'AI behavior',
       'External agents',
+      'Plugins',
       'Shares',
     ])
     expect(await screen.findByRole('heading', { name: 'Extension panel' })).toBeInTheDocument()
@@ -1229,6 +1232,7 @@ describe('SettingsPage', () => {
     ['reading', 'Reading & toolbars', 'Paper translation'],
     ['ai', 'AI behavior', 'Chat instruction'],
     ['agents', 'External agents', 'Access tokens'],
+    ['plugins', 'Plugins', 'Plugins'],
     ['shares', 'Shares', 'Shared by me'],
   ])('renders the %s group directly from its URL', async (section, label, heading) => {
     await renderSettings(`/setting?section=${section}`)

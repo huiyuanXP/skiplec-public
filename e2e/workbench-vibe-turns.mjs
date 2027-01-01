@@ -65,8 +65,10 @@ function studyTurn(handle) {
     task_id: handle.taskId,
     status: handle.status,
     lost: handle.lost,
+    scope: handle.scope,
     model: handle.model,
     provider: handle.provider,
+    thinking: handle.thinking,
     input: handle.input,
     error: result.error ?? null,
     error_kind: result.error_kind ?? null,
@@ -88,9 +90,27 @@ function branchOutput(result) {
  * tab of the scenario. Scenarios release a turn step by step with `push`, `reply`, `finish` and
  * `failSave`; `reply` stores the answer on the server exactly as the real API does.
  */
-export function vibeTurns(api, { notes = [], points = [], models = DEFAULT_MODELS } = {}) {
+export function vibeTurns(api, { notes = [], points = [], models = DEFAULT_MODELS, agents = [] } = {}) {
   const modelList = models.map((model) => (typeof model === 'string' ? { id: model, name: model } : model))
   const modelIds = modelList.map((model) => model.id)
+  const agentSources = agents.map((agent) => ({
+    source: agent.source,
+    provider_id: agent.provider_id ?? agent.source.replace(/^agent:/, ''),
+    endpoint_id: '',
+    label: agent.label,
+    kind: 'agent',
+    driver: '',
+    is_default: false,
+    usable: true,
+    code: '',
+    reason: '',
+    models: (agent.models ?? []).map((model) => ({
+      id: model.id,
+      label: model.label ?? model.id,
+      thinking_options: model.thinking_options ?? [],
+      blocked: {},
+    })),
+  }))
   const turns = new Map()
   const order = []
   const submissions = []
@@ -287,6 +307,7 @@ export function vibeTurns(api, { notes = [], points = [], models = DEFAULT_MODEL
       taskId,
       session: sessionOf(taskId, body.input),
       input: body.input,
+      scope: body.scope,
       model: body.model,
       provider: body.provider ?? null,
       thinking: body.thinking ?? null,
@@ -528,9 +549,8 @@ export function vibeTurns(api, { notes = [], points = [], models = DEFAULT_MODEL
     if (method === 'GET' && path === '/api/config/endpoints/smoke/models') return { json: { models: modelList } }
     if (method === 'GET' && path === '/api/settings/model-catalog') {
       const { json } = workbenchResponse(notes[0] ?? {}, { ...input, path: '/api/config/endpoints' })
-      return {
-        json: modelCatalogFor(json.endpoints.map((endpoint) => ({ ...endpoint, model_ids: modelIds }))),
-      }
+      const catalog = modelCatalogFor(json.endpoints.map((endpoint) => ({ ...endpoint, model_ids: modelIds })))
+      return { json: { ...catalog, sources: [...catalog.sources, ...agentSources] } }
     }
     if (method === 'POST' && path === '/api/knowledge/match') {
       const text = request.postDataJSON().text ?? ''

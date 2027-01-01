@@ -11,7 +11,7 @@ plugins/study-cards/
 └── server/skiplec_plugin_study_cards.py
 ```
 
-The directory name is the plugin ID. Start with a lowercase letter and use lowercase letters and digits in words separated by hyphens. The limit is 64 characters. The Python module name must be globally unique and start with `skiplec_plugin_`. A frontend entry point is optional. The existing `vibe-study/client.tsx` and `cheatsheet/client.tsx` entries are Cordis plugins.
+The directory name is the plugin ID. Start with a lowercase letter and use lowercase letters and digits in words separated by hyphens. The limit is 64 characters. The Python module name must be globally unique and start with `skiplec_plugin_`. A plugin declares its browser entry with `skiplec.client.entry` and its server tools with `skiplec.server.module`, and gives at least one of them. A browser entry is `plugins/<id>/client.tsx`, loaded as a Cordis plugin; `vibe-study` and `cheatsheet` declare only the browser entry, and `example` declares both.
 
 ## Declare entry points and permissions
 
@@ -82,6 +82,12 @@ contribute(server, Contributions(
 - The host registers public tools with `read_only_hint=True` as `read`. Their read-only tokens block writes and model calls. Other public tools default to `write`. Set `destructive_hint=True` for `destructive`. Set `idempotent_hint=True` if repeating the call has the same effect.
 - To start a review turn, add `agents:run` and `agents:read` to `permissions`. Call [`agent.start`](../backend/app/plugin_host/README.md#models-and-sessions) from a write tool with `purpose` set to `study_cards_review`. A single model call requires `models:invoke`.
 - `contribute` publishes `skiplec://contributions`. Only the host calls event handlers, document validators, Recipe steps, `on_finish` and Task implementation tools. Each Task exposes a background job under its declared name.
+
+## Add a browser panel
+
+Declare the browser entry in `package.json` with `"client": { "entry": "client.tsx" }`, beside `server.module` when the package also ships server tools. The entry exports `name`, `inject: ['slots']` and `apply`, registers a workbench panel with `registerWorkbenchPanel`, loads the panel component with `lazyComponent`, and registers the plugin's interface strings with `registerMessages`.
+
+The panel calls the plugin's server tools and documents through `ctx.skiplec` ([browser client](../sdk/README.md#browser-plugins)). Model calls, document writes and Agent turns stay in the server tools, so the gateway records their usage under the plugin. The complete reference is `plugins/example`: `client.tsx` registers the panel, `ExamplePanel.tsx` renders questions and answers, and `messages.ts` holds its interface strings.
 
 ## Try it locally
 

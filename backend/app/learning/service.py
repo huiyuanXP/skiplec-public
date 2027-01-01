@@ -17,7 +17,7 @@ from app.kernel.artifacts import current_write_context
 from app.learning.answer_log import AnswerLog, LoggedAnswer
 from app.learning.card_import import ParsedCards, parse_cards
 from app.learning.grading import Verdict, question_fingerprint
-from app.learning.mastery import Evidence, compute_mastery, consolidated_times
+from app.learning.mastery import MASTERED_AT, Evidence, compute_mastery, consolidated_times
 from app.learning.models import (
     AnswerRecord,
     ErrorCause,
@@ -991,7 +991,7 @@ class KnowledgeService:
     def mark_mastered(self, clerk_user_id: str, point_id: str) -> tuple[PointView, MasteryUndo]:
         def decide(point: KnowledgePoint) -> PointState:
             schedule = advance(ReviewState(), point.kind, Grade.EASY, self._clock())
-            return PointState(100, MasterySource.MANUAL, point.reset_at, schedule.step, schedule.next_review_at)
+            return PointState(MASTERED_AT, MasterySource.MANUAL, point.reset_at, schedule.step, schedule.next_review_at)
 
         return self._change_mastery(clerk_user_id, point_id, decide)
 

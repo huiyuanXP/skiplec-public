@@ -1,5 +1,5 @@
 import type { Logger } from '../log.js'
-import type { ProviderName, RunImage, TokenUsage } from '../protocol.js'
+import type { ProviderName, RunImage, RunSession, RunTool, TokenUsage, ToolResult } from '../protocol.js'
 import type { ProviderDescriptor } from './catalog.js'
 
 export interface ProviderRunInput {
@@ -12,6 +12,10 @@ export interface ProviderRunInput {
   maxTurns?: number
   images?: RunImage[]
   onText?(delta: string): void
+  mode?: string
+  tools?: RunTool[]
+  callTool?(name: string, args: Record<string, unknown>): Promise<ToolResult>
+  session?: RunSession
   signal: AbortSignal
   registerChild(pid: number): void
   unregisterChild(pid: number): void
@@ -23,6 +27,7 @@ export interface ProviderResult {
   structured_output?: unknown
   usage: TokenUsage
   provider_meta?: Record<string, unknown>
+  harness_session_id?: string
 }
 
 export interface AgentProvider {

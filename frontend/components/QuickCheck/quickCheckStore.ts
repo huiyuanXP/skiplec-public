@@ -1,6 +1,7 @@
 import type { ReadingProgressStore, SavedChapters } from '../../pages/HtmlNotes/readingProgressStore'
 import { apiService, ApiError } from '@/services/api'
 import type { NoteProgress, QuizAnswerResult, QuizQuestion, QuizSet } from '@/services/api'
+import { refreshKnowledge } from '../../hooks/useNoteSuggestions'
 import { agentProviderFailure } from '../../lib/providerErrors'
 
 export type ReloadNote = (signal: AbortSignal) => Promise<boolean>
@@ -380,6 +381,7 @@ export function createQuickCheckStore(taskId: string, reloadNote?: ReloadNote) {
           if (signal.aborted) return
           putQuestion(at.key, result.question)
           patchQuestion(at.key, questionId, { pending: null, mastery: result.mastery, restated: result.restated })
+          refreshKnowledge()
         } else {
           const result = await apiService.revealQuizQuestion(questionId, { signal })
           if (signal.aborted) return
@@ -394,6 +396,7 @@ export function createQuickCheckStore(taskId: string, reloadNote?: ReloadNote) {
           // Answered or revealed elsewhere: show what the server holds.
           await reread(at).catch(() => undefined)
           if (signal.aborted) return
+          refreshKnowledge()
           void refreshProgress()
         }
         patchQuestion(at.key, questionId, { pending: null, failure: { ...failure, action } })

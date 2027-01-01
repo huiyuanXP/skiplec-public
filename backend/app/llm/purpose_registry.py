@@ -9,7 +9,7 @@ from typing import Literal
 
 _PURPOSE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
-PurposeNeeds = Literal["chat", "vision", "tools"]
+PurposeNeeds = Literal["chat", "vision", "tools", "session"]
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,7 @@ def list_purposes() -> list[PurposeDefinition]:
     return list(_purposes.values())
 
 
-register_purpose(PurposeDefinition("chat", needs="tools"))
+register_purpose(PurposeDefinition("chat", needs="session"))
 register_purpose(PurposeDefinition("note_generation", platform_note_models=True))
 register_purpose(PurposeDefinition("translation"))
 register_purpose(
@@ -80,4 +80,4 @@ register_purpose(
 register_purpose(PurposeDefinition("slide_parsing", needs="vision", defaultable=False))
 register_purpose(PurposeDefinition("lecture_parsing", needs="vision", defaultable=False))
 register_purpose(PurposeDefinition("cheatsheet", platform_note_models=True))
-register_purpose(PurposeDefinition("vibe_study", needs="tools"))
+register_purpose(PurposeDefinition("vibe_study", needs="session"))

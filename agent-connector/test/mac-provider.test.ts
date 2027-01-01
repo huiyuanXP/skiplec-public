@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
 
-import { MACOS_SANDBOX_PATH } from '../src/policy.js'
+import { MACOS_SANDBOX_PATH, macosSandboxProfile } from '../src/policy.js'
 import { ClaudeProvider } from '../src/providers/claude.js'
 import type { ProviderConfig, ProviderRunInput } from '../src/providers/types.js'
 
@@ -205,6 +205,7 @@ test('macOS Claude describes as available without a credential file because sign
     images: true,
     structured_output: 'native',
     streaming: true,
+    sessions: true,
   })
 })
 
@@ -248,6 +249,37 @@ test('macOS Claude reads the login Keychain host-side and mounts a writable run 
   const securityCalls = readLines(securityLog)
   assert.deepEqual(securityCalls[0], { args: ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], stdin: '' })
   assert.equal(securityCalls.length, 1)
+})
+
+test('macOS sandbox profile only allows the tool server port when toolPort is set', () => {
+  const base = {
+    runRoot: '/tmp/run',
+    homeDir: '/tmp/run/home',
+    workspaceDir: '/tmp/run/workspace',
+    inputDir: '/tmp/run/input',
+    providerDir: '/tmp/run/provider',
+    proxyPort: 45678,
+    tmpDir: '/tmp/run/tmp',
+    roPaths: ['/usr/bin'],
+  }
+  const withoutTools = macosSandboxProfile(base)
+  assert.deepEqual(withoutTools.match(/\(allow network-outbound[^\n]*\)/g), [
+    '(allow network-outbound (remote ip "127.0.0.1:45678"))',
+    '(allow network-outbound (remote ip "localhost:45678"))',
+  ])
+  assert.ok(!withoutTools.includes('45679'))
+  const withTools = macosSandboxProfile({ ...base, toolPort: 45679 })
+  assert.deepEqual(withTools.match(/\(allow network-outbound[^\n]*\)/g), [
+    '(allow network-outbound (remote ip "127.0.0.1:45678"))',
+    '(allow network-outbound (remote ip "localhost:45678"))',
+    '(allow network-outbound (remote ip "127.0.0.1:45679"))',
+    '(allow network-outbound (remote ip "localhost:45679"))',
+  ])
+  assert.equal(
+    withTools,
+    `${withoutTools}\n(allow network-outbound (remote ip "127.0.0.1:45679"))\n(allow network-outbound (remote ip "localhost:45679"))`,
+  )
+  assert.ok(!withTools.includes('(allow network*)'))
 })
 
 test('macOS Claude writes a refreshed Keychain token back from the run copy', async () => {

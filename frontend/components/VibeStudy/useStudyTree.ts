@@ -21,7 +21,7 @@ type Request = { id: string } & (
 )
 
 export type PendingBranch = Request &
-  Pick<AgentTurn<'branch' | 'follow'>, 'draft' | 'steps' | 'error' | 'unsaved' | 'output'>
+  Pick<AgentTurn<'branch' | 'follow'>, 'draft' | 'steps' | 'error' | 'unsaved' | 'output' | 'context'>
 
 export const MAX_FOLLOW_UPS = 20
 
@@ -33,10 +33,10 @@ function splitRequests(turns: TreeTurns, nodes: readonly VibeBranchNode[], loade
   const replies = new Set(nodes.flatMap((node) => (node.follow_ups ?? []).map((reply) => reply.id)))
   const pending: PendingBranch[] = []
   const orphaned: PendingBranch[] = []
-  for (const { input, id, kind, draft, steps, error, unsaved, output } of turns) {
+  for (const { input, id, kind, draft, steps, error, unsaved, output, context } of turns) {
     // A read can already contain the reply while the stream is still settling.
     if (cards.has(id) || replies.has(id)) continue
-    const request = { ...input, id, kind, draft, steps, error, unsaved, output } as PendingBranch
+    const request = { ...input, id, kind, draft, steps, error, unsaved, output, context } as PendingBranch
     const cardId = request.kind === 'follow' ? request.cardId : request.parentId
     ;(loaded && cardId !== null && !cards.has(cardId) ? orphaned : pending).push(request)
   }
@@ -231,7 +231,8 @@ export function useStudyTree(target: StudyTarget, context: VibeRunContext | null
     canBranchFrom,
     branchFrom,
     follow,
-    retry: (request: PendingBranch) => (request.unsaved ? agents.save(session, request.id) : run(request)),
+    retry: (request: PendingBranch) =>
+      request.unsaved ? agents.save(session, request.id) : run(request, request.context),
     dismiss: (request: PendingBranch) => agents.cancel(session, request.id),
     reload,
   }

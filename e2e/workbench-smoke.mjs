@@ -11,6 +11,7 @@ import { startBuiltServers, startViteServer } from './vite-server.mjs'
 import { createNote, workbenchResponse } from './workbench-fixture.mjs'
 import { workbenchGroup } from './workbench-groups.mjs'
 import knowledge from './workbench-knowledge.mjs'
+import knowledgeOccurrences from './workbench-knowledge-occurrences.mjs'
 import chat from './workbench-chat.mjs'
 import chatScope from './workbench-chat-scope.mjs'
 import chatDocument from './workbench-chat-document.mjs'
@@ -62,6 +63,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const artifacts = path.join(root, 'coverage', 'workbench-smoke')
 const scenarios = {
   knowledge,
+  'knowledge-occurrences': knowledgeOccurrences,
   chat,
   'chat-scope': chatScope,
   'chat-document': chatDocument,

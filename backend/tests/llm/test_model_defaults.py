@@ -353,7 +353,10 @@ def test_shortcut_save_never_reuses_or_rewrites_a_profile_with_system_prompt(
     assert profiles[entry["profile_id"]].thinking == ""
 
 
-def _claude_catalog(*, available=True, model="claude-opus-5-6", hidden=False):
+def _claude_catalog(*, available=True, model="claude-opus-5-6", hidden=False, sessions: bool | None = True):
+    capabilities = {"images": True, "structured_output": "native", "streaming": True}
+    if sessions is not None:
+        capabilities["sessions"] = sessions
     return [
         {
             "id": "claude",
@@ -373,15 +376,46 @@ def _claude_catalog(*, available=True, model="claude-opus-5-6", hidden=False):
                 "code": "" if available else "not_signed_in",
                 "reason": "" if available else "Sign in to Claude Code in Settings → Agent Providers.",
             },
-            "capabilities": {"images": True, "structured_output": "native", "streaming": True},
+            "capabilities": capabilities,
         }
     ]
 
 
-def test_external_provider_profile_is_rejected_for_chat_defaults_with_reason(
+def test_external_provider_without_sessions_is_rejected_for_chat_defaults_with_reason(
+    unified_authenticated_client, monkeypatch
+):
+    catalog = _claude_catalog()
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: catalog)
+    _insert_profile(
+        "p_claude",
+        name="Claude",
+        provider_id="claude",
+        endpoint_id="",
+        model="claude-opus-5-6",
+    )
+    assert _save(unified_authenticated_client, "chat", {"profile_id": "p_claude"})["source"] == "saved"
+
+    catalog = _claude_catalog(sessions=None)
+    response = unified_authenticated_client.put(
+        "/api/settings/model-defaults/chat", json={"profile_id": "p_claude"}
+    )
+
+    assert response.status_code == 422
+    assert "newer Skiplec daemon" in response.json()["detail"]
+    assert "restart the daemon" in response.json()["detail"]
+    defaults = _defaults(unified_authenticated_client)
+    assert defaults["chat"]["source"] == "fallback"
+    assert defaults["chat"]["invalidated"]["reason"] == "provider_unsupported"
+    saved = _save(unified_authenticated_client, "note_generation", {"profile_id": "p_claude"})
+    assert saved["source"] == "saved"
+    assert saved["endpoint_id"] == "agent:claude"
+
+
+def test_external_provider_with_sessions_is_saved_for_chat_and_vibe_study_defaults(
     unified_authenticated_client, monkeypatch
 ):
     monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog())
+    _create_endpoint(unified_authenticated_client)
     _insert_profile(
         "p_claude",
         name="Claude",
@@ -390,14 +424,11 @@ def test_external_provider_profile_is_rejected_for_chat_defaults_with_reason(
         model="claude-opus-5-6",
     )
 
-    response = unified_authenticated_client.put(
-        "/api/settings/model-defaults/chat", json={"profile_id": "p_claude"}
-    )
-
-    assert response.status_code == 422
-    assert "tool loop" in response.json()["detail"]
-    assert "API model" in response.json()["detail"]
-    assert _defaults(unified_authenticated_client)["chat"]["source"] == "fallback"
+    for purpose in ("chat", "vibe_study"):
+        entry = _save(unified_authenticated_client, purpose, {"profile_id": "p_claude"})
+        assert entry["source"] == "saved"
+        assert (entry["endpoint_id"], entry["model"]) == ("agent:claude", "claude-opus-5-6")
+        assert entry["invalidated"] is None
 
 
 def test_external_provider_profile_is_saved_and_resolved_for_a_chat_capability_purpose(
@@ -913,14 +944,17 @@ def test_direct_save_rejects_an_external_source_for_a_tool_purpose_with_its_reas
     unified_authenticated_client, monkeypatch
 ):
     monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog())
-
-    response = unified_authenticated_client.put(
-        "/api/settings/model-defaults/chat",
-        json={"endpoint_id": "agent:claude", "model": "claude-opus-5-6"},
-    )
+    register_purpose(PurposeDefinition("test_tools_purpose", needs="tools"))
+    try:
+        response = unified_authenticated_client.put(
+            "/api/settings/model-defaults/test_tools_purpose",
+            json={"endpoint_id": "agent:claude", "model": "claude-opus-5-6"},
+        )
+    finally:
+        unregister_purpose("test_tools_purpose")
 
     assert response.status_code == 422
-    assert "tool loop" in response.json()["detail"]
+    assert "built-in agent" in response.json()["detail"]
     assert "API model" in response.json()["detail"]
     assert profile_store.list_profiles(USER) == []
 

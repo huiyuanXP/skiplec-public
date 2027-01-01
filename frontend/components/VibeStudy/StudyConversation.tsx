@@ -13,6 +13,7 @@ import { MarkdownRenderer } from '../MarkdownRenderer'
 import { DiagramView } from './DiagramView'
 import { plainSourceMarkers } from './sourceMarkers'
 import { RetellBox } from './RetellBox'
+import { RetrySourceHint } from './RetrySourceHint'
 import { StudyComposer } from './StudyComposer'
 import { MAX_FOLLOW_UPS, type useStudyTree, type PendingBranch, type StudyTarget } from './useStudyTree'
 import { noteScoped } from './vibeSessions'
@@ -95,6 +96,7 @@ export function StudyConversation({
     return (
       <PendingBody
         branch={p}
+        currentContext={context}
         onRetry={() => tree.retry(p)}
         onDismiss={() => {
           tree.dismiss(p)
@@ -221,10 +223,12 @@ export function StudyConversation({
 
 function PendingBody({
   branch,
+  currentContext,
   onRetry,
   onDismiss,
 }: {
   branch: PendingBranch
+  currentContext: VibeRunContext | null
   onRetry: () => void
   onDismiss: () => void
 }): JSX.Element {
@@ -247,6 +251,7 @@ function PendingBody({
         <p role="alert" className="text-sm text-destructive">
           {explainError(branch.error, t)}
         </p>
+        <RetrySourceHint context={branch.context} current={currentContext} />
         <div className="flex gap-2">
           <button type="button" className={controlButton} onClick={onRetry}>
             <RefreshCw aria-hidden="true" />

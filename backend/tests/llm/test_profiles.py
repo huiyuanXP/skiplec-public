@@ -71,7 +71,7 @@ def _catalog() -> list[dict]:
             "modes": [{"id": "default", "label": "Default"}, {"id": "plan", "label": "Plan"}],
             "thinking_options": _THINKING,
             "status": {"available": True, "code": "", "reason": ""},
-            "capabilities": {"images": True, "structured_output": "native", "streaming": True},
+            "capabilities": {"images": True, "structured_output": "native", "streaming": True, "sessions": True},
         },
         {
             "id": "codex",
@@ -81,7 +81,7 @@ def _catalog() -> list[dict]:
             "modes": [{"id": "read-only", "label": "Read only"}],
             "thinking_options": _THINKING,
             "status": {"available": True, "code": "", "reason": ""},
-            "capabilities": {"images": True, "structured_output": "native", "streaming": True},
+            "capabilities": {"images": True, "structured_output": "native", "streaming": True, "sessions": True},
         },
         {
             "id": "antigravity",
@@ -91,7 +91,7 @@ def _catalog() -> list[dict]:
             "modes": [{"id": "default", "label": "Default"}],
             "thinking_options": _THINKING,
             "status": {"available": True, "code": "", "reason": ""},
-            "capabilities": {"images": True, "structured_output": "native", "streaming": True},
+            "capabilities": {"images": True, "structured_output": "native", "streaming": True, "sessions": True},
         },
     ]
 
@@ -571,3 +571,84 @@ def test_pi_profile_thinking_uses_the_model_efforts(self_hosted, unified_authent
     )
     assert unknown_model.status_code == 422
     assert "Thinking option 'low' is not available" in unknown_model.json()["detail"]
+
+
+def _store_profile(profile_id: str, **overrides) -> None:
+    values = {
+        "profile_id": profile_id,
+        "name": profile_id,
+        "provider_id": "pi",
+        "endpoint_id": "lab",
+        "model": "pi-model-a",
+    }
+    values.update(overrides)
+    profile_store.insert_profile(_LOCAL_USER, Profile(**values))
+
+
+def test_session_profile_uses_the_purpose_default_for_the_same_source_and_model():
+    _store_profile("default", system_prompt="Default prompt")
+    _store_profile("other", system_prompt="Other prompt")
+    profile_store.save_purpose_default(_LOCAL_USER, "chat", "default")
+
+    assert (
+        profile_service.session_profile(_LOCAL_USER, "chat", "lab", "pi-model-a").profile_id
+        == "default"
+    )
+
+
+def test_session_profile_ignores_a_default_with_another_source_or_model():
+    _store_profile("default", system_prompt="Default prompt")
+    _store_profile("matching", endpoint_id="other", system_prompt="Matching prompt")
+    profile_store.save_purpose_default(_LOCAL_USER, "chat", "default")
+
+    assert (
+        profile_service.session_profile(_LOCAL_USER, "chat", "other", "pi-model-a").profile_id
+        == "matching"
+    )
+    assert profile_service.session_profile(_LOCAL_USER, "chat", "other", "pi-model-b") is None
+
+
+def test_session_profile_uses_the_only_profile_with_a_mode_or_prompt():
+    _store_profile("bare")
+    assert profile_service.session_profile(_LOCAL_USER, "chat", "lab", "pi-model-a") is None
+
+    _store_profile("prompted", system_prompt="Be concise")
+    assert (
+        profile_service.session_profile(_LOCAL_USER, "chat", "lab", "pi-model-a").profile_id
+        == "prompted"
+    )
+
+    _store_profile("moded", provider_id="claude", endpoint_id="", model="claude-opus-5-6", mode="plan")
+    assert (
+        profile_service.session_profile(
+            _LOCAL_USER, "chat", "agent:claude", "claude-opus-5-6"
+        ).profile_id
+        == "moded"
+    )
+
+    _store_profile("second", mode="plan")
+    assert profile_service.session_profile(_LOCAL_USER, "chat", "lab", "pi-model-a") is None
+
+
+def test_session_profile_compares_provider_and_source_not_only_the_model():
+    _store_profile("claude", provider_id="claude", endpoint_id="", model="claude-opus-5-6", system_prompt="Claude")
+    _store_profile("codex", provider_id="codex", endpoint_id="", model="claude-opus-5-6", system_prompt="Codex")
+
+    assert (
+        profile_service.session_profile(
+            _LOCAL_USER, "chat", "agent:claude", "claude-opus-5-6"
+        ).profile_id
+        == "claude"
+    )
+    assert (
+        profile_service.session_profile(
+            _LOCAL_USER, "chat", "agent:codex", "claude-opus-5-6"
+        ).profile_id
+        == "codex"
+    )
+    assert (
+        profile_service.session_profile(
+            _LOCAL_USER, "chat", "agent:antigravity", "claude-opus-5-6"
+        )
+        is None
+    )

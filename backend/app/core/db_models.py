@@ -1366,6 +1366,18 @@ class PluginSetting(SQLModel, table=True):
     )
 
 
+class PluginTitle(SQLModel, table=True):
+    """The localized names a plugin declared when it last saved a document."""
+
+    __tablename__ = "plugin_titles"
+
+    plugin_id: str = Field(primary_key=True, max_length=64)
+    titles: dict[str, str] = Field(sa_column=Column(JSON_TYPE, nullable=False))
+    updated_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    )
+
+
 class PluginEventRecord(SQLModel, table=True):
     """Delivery of account.purged must outlive the account row."""
 

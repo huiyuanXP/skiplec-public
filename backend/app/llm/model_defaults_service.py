@@ -21,12 +21,12 @@ from app.llm.model_catalog import (
     load_model_catalog,
 )
 from app.llm.model_source import join_source, split_source
-from app.llm.profile_service import ensure_profile
+from app.llm.profile_service import ensure_profile, profile_source
 from app.llm.profile_store import Profile
 from app.llm.purpose_registry import PurposeDefinition
 
 _CAPABILITY_BLOCK_CODES = frozenset(
-    {"tools_unsupported", "vision_unsupported", "capability_unsupported"}
+    {"tools_unsupported", "sessions_unsupported", "vision_unsupported", "capability_unsupported"}
 )
 _ENDPOINT_BLOCK_REASONS = {
     "source_missing": "endpoint_missing",
@@ -67,10 +67,6 @@ def _defaultable_purposes(catalog: ModelCatalog) -> list[PurposeDefinition]:
     return [definition for definition in catalog.purposes.values() if definition.defaultable]
 
 
-def _profile_source(profile: Profile) -> str:
-    return join_source(profile.provider_id, canonical_endpoint_id(profile.endpoint_id))
-
-
 def _invalid_reason_code(block: Block, *, is_agent: bool) -> str:
     if block.code in _CAPABILITY_BLOCK_CODES:
         return "provider_unsupported"
@@ -103,7 +99,7 @@ def _resolve(
     invalidated = None
     profile = profiles.get(stored_profile_id) if stored_profile_id else None
     if profile is not None:
-        source = _profile_source(profile)
+        source = profile_source(profile)
         is_agent = profile.provider_id != PI_ID
         block = catalog.check(definition.purpose_id, source, profile.model)
         if block is None:
@@ -278,7 +274,7 @@ def save_profile_default(
         profile = next((item for item in profiles if item.profile_id == profile_id), None)
         if profile is None:
             raise ValueError(f"Unknown profile: {profile_id}")
-        block = catalog.check(definition.purpose_id, _profile_source(profile), profile.model)
+        block = catalog.check(definition.purpose_id, profile_source(profile), profile.model)
         if block is not None:
             raise ValueError(block.reason)
     profile_store.save_purpose_default(clerk_user_id, purpose, profile_id)

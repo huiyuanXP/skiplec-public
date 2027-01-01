@@ -16,7 +16,7 @@ export function ExplainAction({ t, explain }: TermActionOwner) {
         aria-expanded={explain.status === 'ready' ? explain.open : undefined}
         onClick={explain.activate}
       >
-        {running ? t('Explaining…') : explain.open ? t('Hide explanation') : t('Explain in detail')}
+        {running ? t('Explaining…') : explain.status === 'failed' ? t('Retry') : explain.open ? t('Hide explanation') : t('Explain in detail')}
       </button>
     </Tooltip>
   )

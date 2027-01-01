@@ -62,8 +62,10 @@ export interface FakeTurn {
   order: number
   status: ServerTurnStatus
   lost: boolean
+  scope: ChatResourceScope
   model: string
   provider: ProviderName | null
+  thinking: string | null
   input: StudyInput
   error: string | null
   error_kind: string | null
@@ -94,8 +96,10 @@ export interface SeedTurn {
   task_id: string
   input: StudyInput
   status?: ServerTurnStatus
+  scope?: ChatResourceScope
   model?: string
   provider?: ProviderName | null
+  thinking?: string | null
   error?: string | null
   error_kind?: string | null
   save_error?: string | null
@@ -289,8 +293,10 @@ export function createVibeTestServer() {
       task_id: turn.task_id,
       status: turn.status,
       lost: turn.lost,
+      scope: clone(turn.scope),
       model: turn.model,
       provider: turn.provider,
+      thinking: turn.thinking,
       input: clone(turn.input),
       error: turn.error,
       error_kind: turn.error_kind,
@@ -337,8 +343,10 @@ export function createVibeTestServer() {
       order: order++,
       status: input.status ?? 'running',
       lost: input.lost ?? false,
+      scope: input.scope ?? { kind: 'html_note', task_id: input.task_id, file_name: 'note.md' },
       model: input.model ?? 'model-a',
       provider: input.provider ?? null,
+      thinking: input.thinking ?? null,
       input: clone(input.input),
       error: input.error ?? null,
       error_kind: input.error_kind ?? null,
@@ -355,16 +363,20 @@ export function createVibeTestServer() {
   }
 
   function openTurns(): FakeTurn[] {
-    return [...turns.values()]
-      .filter(
-        (turn) =>
-          !turn.discarded &&
-          (turn.status === 'queued' ||
-            turn.status === 'running' ||
-            turn.status === 'failed' ||
-            (turn.status === 'completed' && turn.save_error !== null)),
+    const latest = new Map<string, FakeTurn>()
+    for (const turn of turns.values()) {
+      if (
+        turn.discarded ||
+        (turn.status !== 'queued' &&
+          turn.status !== 'running' &&
+          turn.status !== 'failed' &&
+          !(turn.status === 'completed' && turn.save_error !== null))
       )
-      .sort((left, right) => left.order - right.order)
+        continue
+      const current = latest.get(turn.session)
+      if (!current || current.order < turn.order) latest.set(turn.session, turn)
+    }
+    return [...latest.values()].sort((left, right) => left.order - right.order)
   }
 
   function applySave(turn: FakeTurn): Response {
@@ -513,8 +525,10 @@ export function createVibeTestServer() {
           id: start.turn_id,
           task_id: taskId,
           input: start.input,
+          scope: start.scope,
           model: start.model,
           provider: start.provider ?? null,
+          thinking: start.thinking ?? null,
           status: 'running',
         })
         return json(turnDto(turn), 201)

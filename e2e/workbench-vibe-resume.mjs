@@ -41,9 +41,28 @@ export default async function vibeResume({ page, api, navigate, checkpoint }) {
     'resume-branch-follow',
     'resume-retell',
     'resume-retell-unsaved',
+    'resume-source',
   ]
-  const [explainNote, closedNote, stopNote, failedNote, treeNote, retellNote, unsavedNote] = names.map(createNote)
-  const vibe = vibeTurns(api, { notes: [explainNote, closedNote, stopNote, failedNote, treeNote, retellNote, unsavedNote] })
+  const [explainNote, closedNote, stopNote, failedNote, treeNote, retellNote, unsavedNote, sourceNote] = names.map(
+    createNote,
+  )
+  const vibe = vibeTurns(api, {
+    notes: [explainNote, closedNote, stopNote, failedNote, treeNote, retellNote, unsavedNote, sourceNote],
+    agents: [
+      {
+        source: 'agent:claude',
+        provider_id: 'claude',
+        label: 'Claude Code',
+        models: [
+          {
+            id: 'claude-opus',
+            label: 'Claude Opus',
+            thinking_options: [{ id: 'high', label: 'High' }],
+          },
+        ],
+      },
+    ],
+  })
 
   const panel = page.getByRole('region', { name: 'Vibe Study', exact: true })
   const openNote = async ({ taskId }) => {
@@ -311,6 +330,60 @@ export default async function vibeResume({ page, api, navigate, checkpoint }) {
     assert.equal(vibe.submissionsFor(taskId).length, 2)
   }
 
+  async function externalAgentBranchRetryKeepsSource() {
+    const { taskId } = sourceNote
+    await openNote(sourceNote)
+    await panel.getByRole('tab', { name: 'Deep dive' }).click()
+    await panel.getByRole('button', { name: /^smoke-model/ }).click()
+    await page.getByRole('combobox', { name: 'Search models' }).waitFor()
+    await page.getByRole('option', { name: 'Claude Opus', exact: true }).click()
+    await panel.getByRole('button', { name: /Claude Opus/ }).waitFor()
+    await panel.getByRole('button', { name: 'Thinking: Default' }).click()
+    await page.getByRole('menuitemradio', { name: 'High', exact: true }).click()
+    await panel.getByRole('button', { name: 'Thinking: High' }).waitFor()
+
+    const question = panel.getByRole('textbox', { name: 'Ask about this note' })
+    await question.fill(QUESTION)
+    const before = vibe.submissions.length
+    await question.press('Enter')
+    const turn = await vibe.asked(before + 1, 'asking starts an external-agent branch turn')
+    assert.equal(turn.input.kind, 'branch')
+    assert.equal(turn.provider, 'agent:claude')
+    assert.equal(turn.model, 'claude-opus')
+    assert.equal(turn.thinking, 'high')
+    turn.finish('failed', 'Claude Code is not signed in. Run `claude login`.')
+    const pending = panel.getByRole('article', { name: QUESTION, exact: true })
+    await expect(pending.getByRole('alert'), 'the failed branch says why').toContainText(
+      'Claude Code is not signed in',
+    )
+    await checkpoint('vibe-resume-external-failed')
+
+    await reloadNote()
+    await panel.getByRole('tab', { name: 'Deep dive' }).click()
+    const failed = panel.getByRole('article', { name: QUESTION, exact: true })
+    await expect(failed.getByRole('alert'), 'the failed branch returns after refresh').toContainText(
+      'Claude Code is not signed in',
+    )
+    await expect(
+      failed.getByText('Retry uses Claude Opus from Claude Code.', { exact: true }),
+      'the failed branch names the source the retry uses',
+    ).toBeVisible()
+    const retryBefore = vibe.submissions.length
+    await failed.getByRole('button', { name: 'Try again' }).click()
+    const retry = await vibe.asked(retryBefore + 1, 'retrying starts a new branch turn')
+    assert.equal(retry.provider, 'agent:claude')
+    assert.equal(retry.model, 'claude-opus')
+    assert.equal(retry.thinking, 'high')
+    assert.equal(
+      vibe.submissions.slice(retryBefore).filter((submission) => submission.provider === 'smoke').length,
+      0,
+      'retrying after refresh does not use the default Endpoint',
+    )
+    retry.reply({ answer: ANSWER, diagram: null })
+    await failed.getByText(ANSWER).waitFor()
+    assert.equal(vibe.createdFor(taskId).length, 2)
+  }
+
   for (const step of [
     explainResumesAfterRefresh,
     completesWhilePageClosed,
@@ -319,6 +392,7 @@ export default async function vibeResume({ page, api, navigate, checkpoint }) {
     branchAndFollowResume,
     retellResumesWhileChecking,
     retellSaveResumes,
+    externalAgentBranchRetryKeepsSource,
   ]) {
     await step()
   }

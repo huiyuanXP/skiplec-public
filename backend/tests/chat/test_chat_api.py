@@ -12,9 +12,11 @@ from app.agent_sessions.kinds import TurnOutcome
 from app.chat.citations import apply_citation_markers
 from app.chat.service import NewMessage, conversation_service
 from app.chat.turns import ChatTurnKind
-from app.gateway import agent_server
+from app.gateway import agent_provider, agent_server
 from app.gateway.billing import CallAttribution
 from app.gateway.errors import UpstreamError
+from app.llm import agent_provider_registry
+from app.llm.daemon_client import AgentProviderError as DaemonProviderError
 
 
 def ask(
@@ -676,6 +678,157 @@ def test_a_finished_reply_keeps_the_model_chosen_while_it_ran(chat_accounts, cha
 
     fetched = owner.client.get(url).json()
     assert (fetched["model"], fetched["provider"]) == ("glm-5", "second")
+
+
+_EXTERNAL_SOURCE = "agent:antigravity"
+_EXTERNAL_MODEL = "deepseek-v4.1-flash"
+
+
+def _external_catalog(*thinking: str) -> list[dict]:
+    return [
+        {
+            "id": "antigravity",
+            "label": "Antigravity",
+            "extends": "antigravity",
+            "description": "",
+            "models": [
+                {
+                    "id": _EXTERNAL_MODEL,
+                    "label": "DeepSeek V4.1 Flash",
+                    "thinking_options": [
+                        {"id": level, "label": level.title()} for level in thinking
+                    ],
+                }
+            ],
+            "modes": [],
+            "thinking_options": [],
+            "status": {"available": True, "code": "", "reason": ""},
+            "capabilities": {
+                "images": True,
+                "structured_output": "native",
+                "streaming": True,
+                "sessions": True,
+            },
+        }
+    ]
+
+
+class _ExternalDaemon:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def stream(self, **kwargs):
+        self.calls.append(kwargs)
+        yield {
+            "type": "result",
+            "text": "Answer",
+            "usage": {"input_tokens": 2, "output_tokens": 1},
+        }
+
+
+def _external_turn(thinking: str) -> dict:
+    return {
+        "turn_id": uuid4().hex,
+        "model": _EXTERNAL_MODEL,
+        "provider": _EXTERNAL_SOURCE,
+        "thinking": thinking,
+        "user_message": {"id": uuid4().hex, "content": "Explain", "parent_id": None},
+        "create": {"title": "First"},
+    }
+
+
+def test_patch_checks_thinking_against_the_source_it_saves(
+    chat_accounts, self_hosted_edition, monkeypatch
+):
+    owner, _ = chat_accounts
+    monkeypatch.setattr(
+        agent_provider_registry, "_load_daemon_catalog", lambda: _external_catalog("low", "medium", "high")
+    )
+    created = owner.client.post(
+        "/api/conversations/",
+        json={"model": _EXTERNAL_MODEL, "provider": _EXTERNAL_SOURCE, "thinking": "low"},
+    )
+    assert created.status_code == 200, created.text
+    url = f"/api/conversations/{created.json()['id']}"
+
+    rejected = owner.client.patch(
+        url, json={"model": _EXTERNAL_MODEL, "provider": _EXTERNAL_SOURCE, "thinking": "max"}
+    )
+
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == (
+        f"Model '{_EXTERNAL_MODEL}' supports these thinking efforts: low, medium, high"
+    )
+
+
+def test_external_agent_accepts_a_catalog_thinking_effort(
+    chat_accounts, self_hosted_edition, monkeypatch
+):
+    owner, _ = chat_accounts
+    monkeypatch.setattr(
+        agent_provider_registry, "_load_daemon_catalog", lambda: _external_catalog("low", "medium", "high")
+    )
+    daemon = _ExternalDaemon()
+    monkeypatch.setattr(agent_provider, "DaemonClient", lambda *args, **kwargs: daemon)
+    monkeypatch.setattr(runtime, "dispatch_turn", lambda turn: runtime.run_turn(turn.id, turn.owner))
+
+    response = owner.client.post(f"/api/conversations/{uuid4()}/turns", json=_external_turn("medium"))
+
+    assert response.status_code == 201, response.text
+    assert len(daemon.calls) == 1
+    assert daemon.calls[0]["provider"] == "antigravity"
+    assert daemon.calls[0]["model"] == _EXTERNAL_MODEL
+    assert daemon.calls[0]["effort"] == "medium"
+
+
+def test_external_agent_rejects_a_thinking_effort_the_catalog_does_not_offer(
+    chat_accounts, self_hosted_edition, queued, monkeypatch
+):
+    owner, _ = chat_accounts
+    monkeypatch.setattr(
+        agent_provider_registry, "_load_daemon_catalog", lambda: _external_catalog("low", "high")
+    )
+    body = _external_turn("medium")
+
+    rejected = owner.client.post(f"/api/conversations/{uuid4()}/turns", json=body)
+
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == (
+        f"Model '{_EXTERNAL_MODEL}' supports these thinking efforts: low, high"
+    )
+    assert store.get(body["turn_id"], owner.clerk_id) is None
+
+
+def test_external_agent_offline_reports_the_daemon_reason_for_thinking(
+    chat_accounts, self_hosted_edition, queued, monkeypatch
+):
+    owner, _ = chat_accounts
+    reason = (
+        "The Skiplec daemon is not running at http://host.docker.internal:17890 "
+        "(ConnectError). Start it on the host with 'npm run -s skiplec -- daemon start'."
+    )
+
+    def offline() -> list[dict]:
+        raise DaemonProviderError("provider_unavailable", reason)
+
+    monkeypatch.setattr(agent_provider_registry, "_load_daemon_catalog", offline)
+
+    response = owner.client.post(
+        f"/api/conversations/{uuid4()}/turns", json=_external_turn("medium")
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == reason
+    assert "thinking" not in response.json()["detail"]
 
 
 def test_start_turn_rejects_an_unsupported_thinking_effort(chat_accounts, queued):

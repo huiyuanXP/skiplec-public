@@ -39,6 +39,9 @@ class TurnPlan:
     scopes: frozenset[str] | None = None
     write_tier: WriteTier = "read"
     context: Any = None
+    mode: str | None = None
+    session_id: str | None = None
+    resume: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,7 +4,7 @@ import { controlQuietButton } from '@/components/ui/controls'
 import { lazyComponent } from '../../frontend/platform/lazyComponent'
 import type { CourseActionOwner } from '../../frontend/platform/slots'
 
-const LazyCheatSheetDialog = lazyComponent(
+const LazyCheatSheetDialog = lazyComponent<{ course: CourseActionOwner['course']; onClose: () => void }>(
   () => import('../../frontend/pages/Courses/CheatSheetDialog').then((module) => ({ default: module.CheatSheetDialog })),
   { fallback: null },
 )

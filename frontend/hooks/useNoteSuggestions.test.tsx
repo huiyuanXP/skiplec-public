@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setAccountSession } from '../lib/accountSession'
 import { ApiError } from '../services/api/client'
-import { useNoteSuggestions } from './useNoteSuggestions'
+import { refreshKnowledge, useNoteSuggestions } from './useNoteSuggestions'
 
 const api = vi.hoisted(() => ({ scanNoteSuggestions: vi.fn(), getTaskStatus: vi.fn() }))
 vi.mock('../services/api', () => ({ apiService: api }))
@@ -10,9 +10,9 @@ vi.mock('../services/api', () => ({ apiService: api }))
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const update = vi.fn()
 
-function mount() {
+function mount(id = 'note') {
   return renderHook(({ id, version }) => useNoteSuggestions(id, version, update), {
-    initialProps: { id: 'note', version: 7 },
+    initialProps: { id, version: 7 },
   })
 }
 
@@ -312,6 +312,20 @@ describe('note suggestion scans', () => {
     expect(reader.result.current.failure).toBe(message)
     expect(edit.result.current.failure).toBe(message)
     expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes every open note of the current account without requesting a scan', async () => {
+    api.scanNoteSuggestions.mockResolvedValue({ state: 'idle', job_id: null })
+    mount('note')
+    mount('other')
+    await advance(0)
+    expect(api.scanNoteSuggestions).toHaveBeenCalledTimes(2)
+    expect(update).not.toHaveBeenCalled()
+
+    act(() => refreshKnowledge())
+
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(api.scanNoteSuggestions).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes the newly open note when undoing a decision from a closed note', async () => {

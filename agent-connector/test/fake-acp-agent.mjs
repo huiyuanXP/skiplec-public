@@ -12,6 +12,11 @@ let scenario = envScenario
 const sessionId = 'session-1'
 let currentModel = 'model-a'
 let currentThought = 'medium'
+let currentMode = 'default'
+const availableModes = [
+  { id: 'default', name: 'Default' },
+  { id: 'plan', name: 'Plan' },
+]
 const models = [
   { modelId: 'model-a', name: 'Model A' },
   { modelId: 'model-b', name: 'Model B' },
@@ -44,6 +49,17 @@ function readHomeFile(relativePath) {
   return null
 }
 
+function writableHomeDir() {
+  for (const dir of homeDirs) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null
+}
+
 const interestingEnv = {}
 for (const [key, value] of Object.entries(process.env)) {
   if (value !== undefined) interestingEnv[key] = value
@@ -65,6 +81,7 @@ log({
   cwd: process.cwd(),
   env: interestingEnv,
   homeFiles: watchedHomeFiles,
+  sessionMarker: readHomeFile('acp-session-state.txt'),
   antigravityTokenPresent:
     readHomeFile('.gemini/antigravity-cli/antigravity-oauth-token') !== null,
 })
@@ -115,8 +132,12 @@ function modelsPayload() {
   return { availableModels: models, currentModelId: currentModel }
 }
 
+function sendUpdateFor(targetSessionId, update) {
+  send({ method: 'session/update', params: { sessionId: targetSessionId, update } })
+}
+
 function sendUpdate(update) {
-  send({ method: 'session/update', params: { sessionId, update } })
+  sendUpdateFor(sessionId, update)
 }
 
 function sendText(text, messageId = 'msg-1') {
@@ -142,7 +163,7 @@ function usage(fields) {
 let pendingRequestId = 100
 const pendingClientCallbacks = new Map()
 
-function requestPermission(title, optionKinds, callback) {
+function requestPermission(title, optionKinds, callback, toolCallOverrides = {}) {
   const id = pendingRequestId++
   const kinds = {
     allow_once: 'Allow once',
@@ -151,12 +172,19 @@ function requestPermission(title, optionKinds, callback) {
     reject_always: 'Reject always',
   }
   pendingClientCallbacks.set(id, callback)
+  const toolCall = {
+    toolCallId: toolCallOverrides.toolCallId ?? 'tc-1',
+    kind: toolCallOverrides.kind ?? 'execute',
+    ...(title !== null && title !== undefined ? { title } : {}),
+    ...(toolCallOverrides.status !== undefined ? { status: toolCallOverrides.status } : {}),
+    ...(toolCallOverrides.rawInput !== undefined ? { rawInput: toolCallOverrides.rawInput } : {}),
+  }
   send({
     id,
     method: 'session/request_permission',
     params: {
       sessionId,
-      toolCall: { toolCallId: 'tc-1', title, kind: 'execute' },
+      toolCall,
       options: optionKinds.map((kind, index) => ({
         optionId: `${kind}-${index}`,
         name: kinds[kind] || kind,
@@ -190,7 +218,14 @@ function startPrompt(requestId, params) {
     hasImages,
     currentModel,
     currentThought,
+    currentMode,
   })
+  try {
+    const home = writableHomeDir()
+    if (home) fs.writeFileSync(path.join(home, 'acp-session-state.txt'), sessionId)
+  } catch {
+    // The session state marker is best-effort.
+  }
 
   if (scenario === 'crash') {
     process.stderr.write('fake acp crashed: boom\n')
@@ -327,6 +362,91 @@ function startPrompt(requestId, params) {
       finishPrompt({ requestId })
     })
   }
+  if (scenario === 'skiplec_tool_allowed') {
+    sendUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-sk',
+      title: 'mcp__skiplec__read_document',
+      kind: 'read',
+      status: 'pending',
+    })
+    return requestPermission(null, ['allow_once', 'allow_always', 'reject_once'], () => {
+      sendText('used skiplec tool')
+      finishPrompt({ requestId })
+    }, { toolCallId: 'tc-sk' })
+  }
+  if (scenario === 'skiplec_tool_allow_always') {
+    return requestPermission('skiplec: search_notes', ['allow_always', 'reject_once'], () => {
+      sendText('allowed always')
+      finishPrompt({ requestId })
+    })
+  }
+  if (scenario === 'skiplec_tool_kind_allowed') {
+    return requestPermission(null, ['allow_once', 'reject_once'], () => {
+      sendText('kind matched')
+      finishPrompt({ requestId })
+    }, { toolCallId: 'tc-kind', kind: 'skiplec__read_document' })
+  }
+  if (scenario === 'skiplec_mcp_tool_allowed') {
+    const rawInput = { Arguments: {}, ServerName: 'skiplec', ToolName: 'read_document' }
+    return requestPermission('MCP Tool read_document', ['allow_once', 'reject_once'], () => {
+      sendText('used structured skiplec tool')
+      finishPrompt({ requestId })
+    }, {
+      toolCallId: 'call_x',
+      kind: 'execute',
+      status: 'pending',
+      rawInput,
+    })
+  }
+  if (scenario === 'skiplec_mcp_other_server') {
+    sendUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_x',
+      title: 'skiplec__read_document',
+      kind: 'execute',
+      status: 'pending',
+    })
+    return requestPermission('skiplec__read_document', ['allow_once', 'reject_once'], () => {
+      sendText('other server denied')
+      finishPrompt({ requestId })
+    }, {
+      toolCallId: 'call_x',
+      kind: 'execute',
+      status: 'pending',
+      rawInput: { Arguments: {}, ServerName: 'other', ToolName: 'read_document' },
+    })
+  }
+  if (scenario === 'skiplec_mcp_unknown_tool') {
+    sendUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_x',
+      title: 'skiplec__read_document',
+      kind: 'execute',
+      status: 'pending',
+    })
+    return requestPermission('skiplec__read_document', ['allow_once', 'reject_once'], () => {
+      sendText('unknown tool denied')
+      finishPrompt({ requestId })
+    }, {
+      toolCallId: 'call_x',
+      kind: 'execute',
+      status: 'pending',
+      rawInput: { Arguments: {}, ServerName: 'skiplec', ToolName: 'delete_everything' },
+    })
+  }
+  if (scenario === 'tool_permission_spoof') {
+    return requestPermission('rm -rf / skiplec__read_document', ['allow_once', 'reject_once'], () => {
+      sendText('spoof denied')
+      finishPrompt({ requestId })
+    })
+  }
+  if (scenario === 'tool_permission_unknown') {
+    return requestPermission('skiplec__delete_everything', ['allow_once', 'reject_once'], () => {
+      sendText('unknown denied')
+      finishPrompt({ requestId })
+    })
+  }
   if (scenario === 'long_title') {
     const title = `Bearer secret-token-value ${'x'.repeat(300)}`
     return requestPermission(title, ['reject_once'], () => {
@@ -379,6 +499,7 @@ rl.on('line', (line) => {
       protocolVersion: 1,
       agentCapabilities: {
         promptCapabilities: { image: scenario !== 'no_image', audio: false, embeddedContext: false },
+        loadSession: scenario !== 'no_load_session',
       },
       agentInfo: { name: 'Fake ACP Agent', version: '0.1.0' },
       authMethods: [],
@@ -405,9 +526,50 @@ rl.on('line', (line) => {
     reply(message.id, {
       sessionId,
       models: modelsPayload(),
-      modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] },
+      modes: { currentModeId: currentMode, availableModes },
       configOptions: configOptions(),
     })
+    return
+  }
+  if (message.method === 'session/load') {
+    log({ event: 'session_load', params: message.params })
+    const params = message.params || {}
+    if (scenario === 'load_error') {
+      replyError(message.id, -32000, 'Session not found')
+      return
+    }
+    if (scenario === 'load_auth_error') {
+      replyError(message.id, -32000, 'Authentication required')
+      return
+    }
+    const targetSessionId = typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : sessionId
+    sendUpdateFor(targetSessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-history',
+      title: 'mcp__skiplec__read_document',
+      status: 'completed',
+    })
+    sendUpdateFor(targetSessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'replayed history text' },
+      messageId: 'msg-1',
+    })
+    reply(message.id, {
+      models: modelsPayload(),
+      modes: { currentModeId: currentMode, availableModes },
+      configOptions: configOptions(),
+    })
+    return
+  }
+  if (message.method === 'session/set_mode') {
+    log({ event: 'set_mode', params: message.params })
+    const params = message.params || {}
+    if (availableModes.some((mode) => mode.id === params.modeId)) {
+      currentMode = params.modeId
+      reply(message.id, {})
+      return
+    }
+    replyError(message.id, -32602, `Unknown mode: ${params.modeId}`)
     return
   }
   if (message.method === 'session/set_config_option') {

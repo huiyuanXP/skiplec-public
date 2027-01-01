@@ -96,7 +96,10 @@ def _source(catalog: dict, source: str) -> dict:
     return next(item for item in catalog["sources"] if item["source"] == source)
 
 
-def _claude_catalog(*, model="claude-opus-5-6"):
+def _claude_catalog(*, model="claude-opus-5-6", sessions: bool | None = True):
+    capabilities = {"images": True, "structured_output": "native", "streaming": True}
+    if sessions is not None:
+        capabilities["sessions"] = sessions
     return [
         {
             "id": "claude",
@@ -112,9 +115,15 @@ def _claude_catalog(*, model="claude-opus-5-6"):
             "modes": [],
             "thinking_options": [{"id": "low", "label": "Low"}],
             "status": {"available": True, "code": "", "reason": ""},
-            "capabilities": {"images": True, "structured_output": "native", "streaming": True},
+            "capabilities": capabilities,
         }
     ]
+
+
+def _register_tool_purpose(purpose_id: str = "test_tools_only"):
+    from app.llm.purpose_registry import PurposeDefinition, register_purpose
+
+    register_purpose(PurposeDefinition(purpose_id, needs="tools"))
 
 
 def test_same_model_on_two_endpoints_stays_separate_and_default_endpoint_comes_first(
@@ -158,20 +167,75 @@ def test_unreachable_daemon_keeps_builtin_agent_provider_with_its_reason(
     assert source["reason"] == reason
 
 
-def test_available_external_provider_blocks_tool_purposes_and_allows_note_generation(
+def test_available_external_provider_allows_session_purposes_and_blocks_tools(
+    unified_authenticated_client, monkeypatch
+):
+    from app.llm.purpose_registry import unregister_purpose
+
+    _register_tool_purpose()
+    try:
+        monkeypatch.setattr(
+            agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog()
+        )
+
+        source = _source(_catalog(unified_authenticated_client), "agent:claude")
+        model = source["models"][0]
+
+        assert source["usable"] is True
+        assert model["blocked"]["test_tools_only"]["code"] == "tools_unsupported"
+        assert "chat" not in model["blocked"]
+        assert "vibe_study" not in model["blocked"]
+        assert "note_generation" not in model["blocked"]
+    finally:
+        unregister_purpose("test_tools_only")
+
+
+def test_external_provider_without_sessions_blocks_conversation_purposes_only(
     unified_authenticated_client, monkeypatch
 ):
     monkeypatch.setattr(
-        agent_provider_registry, "_load_daemon_catalog", lambda: _claude_catalog()
+        agent_provider_registry,
+        "_load_daemon_catalog",
+        lambda: _claude_catalog(sessions=None),
     )
 
     source = _source(_catalog(unified_authenticated_client), "agent:claude")
     model = source["models"][0]
 
     assert source["usable"] is True
-    assert model["blocked"]["chat"]["code"] == "tools_unsupported"
-    assert model["blocked"]["vibe_study"]["code"] == "tools_unsupported"
+    assert model["blocked"]["chat"]["code"] == "sessions_unsupported"
+    assert model["blocked"]["vibe_study"]["code"] == "sessions_unsupported"
+    assert "newer Skiplec daemon" in model["blocked"]["chat"]["reason"]
+    assert "restart the daemon" in model["blocked"]["chat"]["reason"]
     assert "note_generation" not in model["blocked"]
+
+
+def test_endpoint_sources_treat_session_like_tools(unified_authenticated_client):
+    from app.gateway.capabilities import Capability, require_capability
+    from app.gateway.errors import CapabilityMismatchError
+    from app.llm.purpose_registry import unregister_purpose
+
+    _register_tool_purpose()
+    try:
+        _create_endpoint(unified_authenticated_client, "mine", models=("m1",))
+
+        source = _source(_catalog(unified_authenticated_client), "mine")
+        model = source["models"][0]
+        assert "chat" not in model["blocked"]
+        assert "vibe_study" not in model["blocked"]
+        assert "test_tools_only" not in model["blocked"]
+
+        for capability in (Capability.SESSION, Capability.TOOLS):
+            with pytest.raises(CapabilityMismatchError):
+                require_capability(
+                    capability,
+                    protocol="openai_chat",
+                    driver="openai_chat",
+                    model="m1",
+                    provider_id="mine",
+                )
+    finally:
+        unregister_purpose("test_tools_only")
 
 
 def test_disabled_and_keyless_endpoints_report_their_codes(unified_authenticated_client):

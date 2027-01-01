@@ -219,6 +219,61 @@ def test_default_enabled_comes_from_the_package_manifest(
     assert (views["off-kit"]["enabled"], views["off-kit"]["default_enabled"]) == (False, False)
 
 
+def test_plugin_list_counts_documents_and_keeps_uninstalled_plugin_documents_readable(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = api
+    saved = client.post("/api/operations/sample-kit.save_card", json={"key": "kept", "front": "Kept"})
+    assert saved.status_code == 200, saved.text
+    document_id = saved.json()["id"]
+
+    listed = client.post("/api/operations/plugin.list", json={})
+    assert listed.status_code == 200, listed.text
+    views = {item["id"]: item for item in listed.json()["plugins"]}
+    assert views["sample-kit"]["document_count"] == 1
+    assert listed.json()["uninstalled"] == []
+
+    monkeypatch.delitem(plugin_registry._plugins, "sample-kit")
+    listed = client.post("/api/operations/plugin.list", json={})
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["plugins"] == []
+    assert [
+        (item["id"], item["titles"], item["document_count"]) for item in body["uninstalled"]
+    ] == [("sample-kit", {"en": "Sample Kit", "zh": "示例工具包"}, 1)]
+    assert body["uninstalled"][0]["updated_at"]
+
+    document = client.post("/api/operations/plugin_document.get", json={"document_id": document_id})
+    assert document.status_code == 200, document.text
+    assert (document.json()["plugin_id"], document.json()["data"]) == ("sample-kit", {"front": "Kept"})
+
+
+def test_failed_plugin_rejects_enablement_changes_until_fixed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_plugin: MakePlugin, user
+) -> None:
+    make_plugin(tmp_path, "broken-kit", package={"engines": {"skiplec": "^9"}})
+    monkeypatch.setattr(settings, "PLUGINS_DIR", str(tmp_path))
+    try:
+        with _session_client(user) as client:
+            listed = client.post("/api/operations/plugin.list", json={})
+            assert listed.status_code == 200, listed.text
+            view = next(item for item in listed.json()["plugins"] if item["id"] == "broken-kit")
+            assert view["status"] == "failed"
+
+            toggled = client.post(
+                "/api/operations/plugin.set_enabled", json={"plugin_id": "broken-kit", "enabled": False}
+            )
+            assert toggled.status_code == 409, toggled.text
+            assert toggled.json()["code"] == "conflict"
+            assert "restart" in toggled.json()["detail"]
+
+            retried = client.post("/api/operations/plugin.retry_events", json={"plugin_id": "broken-kit"})
+            assert retried.status_code == 200, retried.text
+            assert retried.json() == {"retried": 0}
+    finally:
+        _remove_modules(tmp_path, "broken-kit")
+
+
 def test_disabling_one_plugin_hides_only_its_features_and_reenabling_restores_them(
     ab_api: TestClient, local_user
 ) -> None:

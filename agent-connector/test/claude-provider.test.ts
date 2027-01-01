@@ -50,6 +50,10 @@ const pidFile = ${JSON.stringify(pidFile)}
 const credentialFile = process.env.CLAUDE_CONFIG_DIR ? process.env.CLAUDE_CONFIG_DIR + '/.credentials.json' : null
 let credentialBefore = null
 try { credentialBefore = credentialFile ? fs.readFileSync(credentialFile, 'utf8') : null } catch {}
+const markerPath = process.env.CLAUDE_CONFIG_DIR ? process.env.CLAUDE_CONFIG_DIR + '/projects/workspace/fake-session.jsonl' : null
+let markerBefore = null
+try { markerBefore = markerPath ? fs.readFileSync(markerPath, 'utf8') : null } catch {}
+const permissionResponses = []
 const invocation = {
   argv: process.argv.slice(2),
   cwd: process.cwd(),
@@ -71,11 +75,14 @@ const invocation = {
     nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
   },
   credentialBefore,
+  markerBefore,
+  permissionResponses,
 }
 const stdinMessages = []
 let resolveUserMessage = () => {}
 const firstUserMessage = new Promise((resolve) => { resolveUserMessage = resolve })
-const writeInvocation = () => fs.writeFileSync(logFile, JSON.stringify({ ...invocation, stdinMessages }))
+const controlWaiters = new Map()
+const writeInvocation = () => fs.writeFileSync(logFile, JSON.stringify({ ...invocation, stdinMessages, permissionResponses }))
 writeInvocation()
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (!line.trim()) return
@@ -85,12 +92,44 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (message.type === 'user') {
       writeInvocation()
       resolveUserMessage()
+    } else if (message.type === 'control_response') {
+      const waiter = controlWaiters.get(message.response && message.response.request_id)
+      if (waiter) {
+        controlWaiters.delete(message.response.request_id)
+        waiter(message.response)
+      }
     }
   } catch {}
 })
 const waitForPrompt = () =>
   Promise.race([firstUserMessage, new Promise((resolve) => setTimeout(resolve, 1000))])
 const emit = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+const requestPermission = (requestId, toolName, input) =>
+  new Promise((resolve) => {
+    controlWaiters.set(requestId, resolve)
+    emit({
+      type: 'control_request',
+      request_id: requestId,
+      request: { subtype: 'can_use_tool', tool_name: toolName, input },
+    })
+  })
+const isResume = process.argv.slice(2).some((arg) => arg === '--resume' || arg.startsWith('--resume='))
+const emitSessionSuccess = () => {
+  emit({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    duration_ms: 1,
+    duration_api_ms: 1,
+    num_turns: 1,
+    result: '{"answer":"session"}',
+    structured_output: { answer: 'session' },
+    session_id: 'fake-session',
+    total_cost_usd: 0,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  })
+  setTimeout(() => process.exit(0), 50)
+}
 emit({
   type: 'system',
   subtype: 'init',
@@ -291,6 +330,61 @@ if (scenario === 'write_limit') {
     usage: { input_tokens: 1, output_tokens: 1 },
   })
   setTimeout(() => process.exit(0), 50)
+} else if (scenario === 'session') {
+  await waitForPrompt()
+  if (markerPath) {
+    fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR + '/projects/workspace', { recursive: true })
+    fs.writeFileSync(markerPath, JSON.stringify({ turn: 'one' }) + '\\n', { mode: 0o600 })
+  }
+  emitSessionSuccess()
+} else if (scenario === 'resume_throw') {
+  if (isResume) {
+    process.stderr.write('No conversation found with session ID: fake-session\\n')
+    setTimeout(() => process.exit(1), 50)
+  } else {
+    emitSessionSuccess()
+  }
+} else if (scenario === 'resume_result') {
+  if (isResume) {
+    emit({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['No conversation found with session ID: fake-session'],
+      result: '',
+      duration_ms: 1,
+      duration_api_ms: 1,
+      num_turns: 1,
+      session_id: 'fake-session',
+      total_cost_usd: 0,
+      usage: { input_tokens: 1, output_tokens: 1 },
+      modelUsage: {},
+      permission_denials: [],
+    })
+    setTimeout(() => process.exit(0), 50)
+  } else {
+    emitSessionSuccess()
+  }
+} else if (scenario === 'permission') {
+  await waitForPrompt()
+  const denied = await requestPermission('perm-bash', 'Bash', { command: 'ls' })
+  const allowed = await requestPermission('perm-tool', 'mcp__skiplec__note_read', { id: 'n1' })
+  permissionResponses.push({ tool: 'Bash', response: denied }, { tool: 'mcp__skiplec__note_read', response: allowed })
+  writeInvocation()
+  emit({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    duration_ms: 1,
+    duration_api_ms: 1,
+    num_turns: 1,
+    result: '{"answer":"permission"}',
+    structured_output: { answer: 'permission' },
+    session_id: 'fake-session',
+    total_cost_usd: 0,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  })
+  setTimeout(() => process.exit(0), 50)
 } else if (scenario === 'stream') {
   await waitForPrompt()
   emit({
@@ -444,6 +538,7 @@ test('claude: success forwards isolation flags, structured output, usage and met
       }),
     )
     assert.equal(result.text, '{"answer":"fake-claude"}')
+    assert.equal(result.harness_session_id, undefined)
     assert.deepEqual(result.structured_output, { answer: 'fake-claude' })
     assert.deepEqual(result.usage, {
       input_tokens: 5,
@@ -603,6 +698,186 @@ test('claude: onText forwards main conversation text deltas and ignores thinking
   assert.ok(invocation.argv.includes('--include-partial-messages'))
 })
 
+const noteTool = {
+  name: 'note_read',
+  description: 'Read a note',
+  input_schema: { type: 'object', properties: {} },
+}
+
+function walkFiles(dir: string): string[] {
+  const files: string[] = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) files.push(...walkFiles(full))
+    else files.push(full)
+  }
+  return files
+}
+
+test('claude: tools and session configure the Skiplec MCP server and save a credential-free snapshot', async () => {
+  const { provider, stateDir, logFile } = setup('session')
+  const result = await provider.run(
+    runInput({
+      tools: [noteTool],
+      callTool: async () => ({ content: [{ type: 'text', text: 'note body' }] }),
+      session: { id: 'sess-1' },
+    }),
+  )
+  assert.equal(result.text, '{"answer":"session"}')
+  assert.equal(result.harness_session_id, 'fake-session')
+
+  const invocation = JSON.parse(fs.readFileSync(logFile, 'utf8'))
+  const argv: string[] = invocation.argv
+  assert.ok(!argv.includes('--no-session-persistence'), argv.join(' '))
+  assert.ok(argv.includes('--allowedTools=mcp__skiplec__note_read'), argv.join(' '))
+  const disallowed = argv.find((entry) => entry.startsWith('--disallowedTools=')) ?? ''
+  for (const tool of ['Bash', 'Read', 'Write', 'Edit', 'WebFetch']) {
+    assert.ok(disallowed.includes(tool), `${tool} should stay disallowed`)
+  }
+  assert.ok(!disallowed.includes('mcp__*'), 'the Skiplec MCP server must not be blanket-disallowed')
+  const mcpIndex = argv.indexOf('--mcp-config')
+  assert.ok(mcpIndex >= 0, argv.join(' '))
+  const mcpConfig = JSON.parse(argv[mcpIndex + 1])
+  const server = mcpConfig.mcpServers.skiplec
+  assert.equal(server.type, 'stdio')
+  assert.equal(server.command, '/opt/skiplec-proxy/node')
+  assert.equal(server.alwaysLoad, true)
+  assert.ok(server.args.includes('/opt/skiplec-proxy/tools.mjs'))
+  assert.ok(server.args.includes('/run/skiplec/proxy/tools.sock'))
+
+  const snapshot = path.join(stateDir, 'sessions', 'sess-1')
+  assert.ok(fs.existsSync(snapshot))
+  const manifest = JSON.parse(fs.readFileSync(path.join(snapshot, 'session.json'), 'utf8'))
+  assert.equal(manifest.provider, 'claude')
+  assert.equal(manifest.harness_session_id, 'fake-session')
+  assert.ok(fs.existsSync(path.join(snapshot, 'provider', 'projects', 'workspace', 'fake-session.jsonl')))
+  assert.ok(!walkFiles(snapshot).some((file) => path.basename(file) === '.credentials.json'))
+})
+
+test('claude: a resumed session passes --resume and keeps the previous CLAUDE_CONFIG_DIR files', async () => {
+  const { provider, logFile } = setup('session')
+  const first = await provider.run(runInput({ session: { id: 'sess-1' } }))
+  assert.equal(first.harness_session_id, 'fake-session')
+  const firstInvocation = JSON.parse(fs.readFileSync(logFile, 'utf8'))
+  assert.equal(firstInvocation.markerBefore, null)
+
+  const second = await provider.run(
+    runInput({ prompt: 'continue', session: { id: 'sess-2', resume: 'sess-1' } }),
+  )
+  assert.equal(second.harness_session_id, 'fake-session')
+  const secondInvocation = JSON.parse(fs.readFileSync(logFile, 'utf8'))
+  assert.ok(secondInvocation.argv.includes('--resume=fake-session'), secondInvocation.argv.join(' '))
+  assert.equal(secondInvocation.markerBefore, '{"turn":"one"}\n')
+})
+
+test('claude: resume failures map to session_not_found without a new snapshot', async () => {
+  for (const scenario of ['resume_throw', 'resume_result']) {
+    const { provider, stateDir } = setup(scenario)
+    const first = await provider.run(runInput({ session: { id: 'sess-1' } }))
+    assert.equal(first.harness_session_id, 'fake-session', scenario)
+    await assert.rejects(
+      () => provider.run(runInput({ prompt: 'again', session: { id: 'sess-2', resume: 'sess-1' } })),
+      (error: unknown) => {
+        assert.ok(error instanceof DaemonError, scenario)
+        assert.equal(error.code, 'session_not_found', scenario)
+        assert.equal(error.httpStatus, 404, scenario)
+        assert.equal(error.message, 'The saved Claude Code session could not be loaded', scenario)
+        return true
+      },
+    )
+    assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'sess-2')), false, scenario)
+    assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'sess-1')), true, scenario)
+  }
+})
+
+test('claude: Skiplec tools are allowed while other tool permission requests are denied', async () => {
+  const { provider, logFile } = setup('permission')
+  const result = await provider.run(
+    runInput({
+      tools: [noteTool],
+      callTool: async () => ({ content: [{ type: 'text', text: 'note body' }] }),
+    }),
+  )
+  assert.equal(result.text, '{"answer":"permission"}')
+  const invocation = JSON.parse(fs.readFileSync(logFile, 'utf8'))
+  const byTool = new Map<string, any>(
+    invocation.permissionResponses.map((entry: any) => [entry.tool, entry.response]),
+  )
+  const denied = byTool.get('Bash')
+  assert.ok(denied, 'the Bash permission request was answered')
+  assert.equal(denied.subtype, 'success')
+  assert.equal(denied.response.behavior, 'deny')
+  assert.equal(denied.response.message, 'Skiplec daemon denies all tool permission requests.')
+  const allowed = byTool.get('mcp__skiplec__note_read')
+  assert.ok(allowed, 'the Skiplec tool permission request was answered')
+  assert.equal(allowed.subtype, 'success')
+  assert.equal(allowed.response.behavior, 'allow')
+  assert.deepEqual(allowed.response.updatedInput, { id: 'n1' })
+})
+
+test('claude: a cancelled turn does not save a session snapshot', async () => {
+  const { provider, stateDir, pidFile } = setup('hang')
+  const controller = new AbortController()
+  const run = provider.run(runInput({ signal: controller.signal, session: { id: 'sess-cancel' } }))
+  run.catch(() => undefined)
+  try {
+    await waitFor(() => fs.existsSync(pidFile))
+    controller.abort('timeout')
+    await assert.rejects(
+      () => run,
+      (error: unknown) => error instanceof DaemonError && error.code === 'timeout',
+    )
+    assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'sess-cancel')), false)
+  } finally {
+    try {
+      if (fs.existsSync(pidFile)) process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL')
+    } catch {
+      // Already gone.
+    }
+  }
+})
+
+test('claude: session max turns uses a user-facing message and saves no snapshot', async () => {
+  const { provider, stateDir } = setup('max_turns')
+  await assert.rejects(
+    () => provider.run(runInput({ session: { id: 'sess-turns' } })),
+    (error: unknown) => {
+      assert.ok(error instanceof DaemonError)
+      assert.equal(error.code, 'provider_error')
+      assert.equal(
+        error.message,
+        'Claude Code used all of its tool turns before answering. Ask a narrower question, then retry.',
+      )
+      return true
+    },
+  )
+  assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'sess-turns')), false)
+})
+
+test('claude: a failed session save omits harness_session_id but keeps the result', async () => {
+  const { provider, stateDir } = setup('success')
+  const result = await provider.run(runInput({ session: { id: 'bad session!' } }))
+  assert.equal(result.text, '{"answer":"fake-claude"}')
+  assert.equal(result.harness_session_id, undefined)
+  assert.equal(fs.existsSync(path.join(stateDir, 'sessions', 'bad session!')), false)
+})
+
+test('claude: modes accept only default and plan', async () => {
+  const { provider, logFile } = setup('success')
+  const plan = await provider.run(runInput({ mode: 'plan' }))
+  assert.equal(plan.text, '{"answer":"fake-claude"}')
+  const invocation = JSON.parse(fs.readFileSync(logFile, 'utf8'))
+  assert.ok(invocation.argv.includes('--permission-mode=plan'), invocation.argv.join(' '))
+  await assert.rejects(
+    () => provider.run(runInput({ mode: 'bypassPermissions' })),
+    (error: unknown) => {
+      assert.ok(error instanceof DaemonError)
+      assert.equal(error.code, 'invalid_request')
+      return true
+    },
+  )
+})
+
 test('claude: describe reports installation, sign-in, sandbox and probe statuses with native capabilities', async () => {
   const dir = tempDir('claude-status')
   const stateDir = path.join(dir, 'state')
@@ -625,6 +900,7 @@ test('claude: describe reports installation, sign-in, sandbox and probe statuses
       images: true,
       structured_output: 'native',
       streaming: true,
+      sessions: true,
     })
 
     const claudeBin = path.join(dir, 'fake-claude')
@@ -696,6 +972,7 @@ test('claude: describe reports installation, sign-in, sandbox and probe statuses
       images: true,
       structured_output: 'native',
       streaming: true,
+      sessions: true,
     })
   } finally {
     if (previousHome === undefined) delete process.env.HOME

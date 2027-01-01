@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom'
 import { createPortal } from 'react-dom'
 import { Pencil } from 'lucide-react'
@@ -7,8 +7,8 @@ import { useNavigate } from 'react-router-dom'
 import { contentLabel } from '@/lib/contentLabel'
 import { DeleteConfirmDialog } from '../../components/DeleteConfirmDialog'
 import { PointDefinition } from '../../components/KnowledgePoint/PointDefinition'
-import { PointEvidence } from '../../components/KnowledgePoint/PointEvidence'
-import { PointStudy } from '../../components/KnowledgePoint/PointStudy'
+import { LastMistake, PointEvidence, ReviewDue } from '../../components/KnowledgePoint/PointEvidence'
+import { StudyActions, StudyExplanation, usePointStudy, type LoadedPointDetail } from '../../components/KnowledgePoint/PointStudy'
 import { SuggestionActions } from '../../components/KnowledgePoint/SuggestionActions'
 import { usePointDetail } from '../../components/KnowledgePoint/usePointDetail'
 import { KnowledgePointFormDialog } from '../../components/KnowledgePointFormDialog'
@@ -17,7 +17,7 @@ import { OverflowMenu } from '../../components/ui/OverflowMenu'
 import { Tooltip } from '../../components/ui/Tooltip'
 import { explainError } from '../../lib/providerErrors'
 import type { SuggestionDecisionResult } from '../../services/api/knowledgeApi'
-import type { SlotRender } from '../../platform/slots'
+import type { SlotRender, TermActionOwner } from '../../platform/slots'
 import type { ActiveKnowledgeTerm } from './useKnowledgeHighlights'
 
 interface KnowledgeTermPopoverProps {
@@ -25,6 +25,7 @@ interface KnowledgeTermPopoverProps {
   pin: () => void
   cardHover: { onPointerOver: () => void; onPointerLeave: () => void }
   saveNote: () => Promise<boolean>
+  editable: boolean
   onClose: () => void
   onChanged: (decision?: SuggestionDecisionResult) => void
   renderSlot?: SlotRender
@@ -84,15 +85,31 @@ function positionCard(card: HTMLElement, range: Range, close: () => void) {
 function readingPosition() {
   const element = document.activeElement
   const selection = document.getSelection()
-  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
-  const backward = range && selection?.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset
+  const initial = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
+  // A backward selection keeps its direction when restored.
+  const backward =
+    initial !== null && selection?.anchorNode === initial.endContainer && selection.anchorOffset === initial.endOffset
+  function apply(target: Range | null) {
+    if (element instanceof HTMLElement) element.focus({ preventScroll: true })
+    selection?.removeAllRanges()
+    if (!target) return
+    if (backward) selection?.setBaseAndExtent(target.endContainer, target.endOffset, target.startContainer, target.startOffset)
+    else selection?.addRange(target)
+  }
   return {
-    restore() {
+    restore(anchor: Range, editable: boolean) {
+      // Editing returns the caret to where it was; reading continues from the term just shown.
+      if (editable || (initial && !initial.collapsed)) {
+        apply(initial)
+        return
+      }
       if (element instanceof HTMLElement) element.focus({ preventScroll: true })
       selection?.removeAllRanges()
-      if (!range) return
-      if (backward) selection?.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset)
-      else selection?.addRange(range)
+      const doc = anchor.endContainer.ownerDocument ?? document
+      const caret = doc.createRange()
+      caret.setStart(anchor.endContainer, anchor.endOffset)
+      caret.collapse(true)
+      selection?.addRange(caret)
     },
   }
 }
@@ -100,30 +117,37 @@ function readingPosition() {
 export function KnowledgeTermPopover(props: KnowledgeTermPopoverProps) {
   // Alt+K replaces the card for each point while keeping the same return position.
   const [opener] = useState(readingPosition)
-  return <TermCard key={props.active.pointId} {...props} restoreFocus={opener.restore} />
+  const restoreFocus = useCallback(
+    (range: Range) => opener.restore(range, props.editable),
+    [opener, props.editable],
+  )
+  return <TermCard key={props.active.pointId} {...props} restoreFocus={restoreFocus} />
 }
 
 const headerClass = 'flex shrink-0 items-start gap-tight px-3 pt-3'
 const titleClass = 'max-h-16 min-w-0 flex-1 overflow-y-auto overscroll-contain font-serif text-base'
 const bodyClass = 'min-h-0 space-y-row overflow-y-auto overscroll-contain scroll-p-3 p-3'
+const footerClass = 'shrink-0 border-t border-border px-3 py-2'
+/** Rapid Alt+K steps through terms; waiting keeps passing terms from being paid for. */
+const AUTO_EXPLAIN_KEYBOARD_DELAY_MS = 600
 type PointDialog = 'edit' | 'delete' | null
 
-function TermCard(props: KnowledgeTermPopoverProps & { restoreFocus: () => void }) {
+function TermCard(props: KnowledgeTermPopoverProps & { restoreFocus: (range: Range) => void }) {
   const { active: { range, via, suggestion }, pin, cardHover, onClose, restoreFocus } = props
   const titleId = useId()
   const cardRef = useRef<HTMLDivElement>(null)
   const [dialog, setDialog] = useState<PointDialog>(null)
   const isSuggestion = !!suggestion
-  const wasSuggestion = useRef(false)
+  // A card opened from a suggestion belongs to a term the reader has not kept yet.
+  const [openedAsSuggestion] = useState(() => !!suggestion)
 
   useLayoutEffect(() => {
     if (cardRef.current) return positionCard(cardRef.current, range, onClose)
   }, [range, onClose])
 
   useLayoutEffect(() => {
-    if (via !== 'hover' || (wasSuggestion.current && !isSuggestion)) cardRef.current?.focus({ preventScroll: true })
-    wasSuggestion.current = isSuggestion
-  }, [via, isSuggestion])
+    if (via !== 'hover' || (openedAsSuggestion && !isSuggestion)) cardRef.current?.focus({ preventScroll: true })
+  }, [via, isSuggestion, openedAsSuggestion])
 
   useEffect(() => {
     if (dialog) return
@@ -131,7 +155,7 @@ function TermCard(props: KnowledgeTermPopoverProps & { restoreFocus: () => void 
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
       onClose()
-      restoreFocus()
+      restoreFocus(range)
     }
     const handlePointerDown = (event: PointerEvent) => {
       if (!cardRef.current?.contains(event.target as Node)) onClose()
@@ -142,7 +166,7 @@ function TermCard(props: KnowledgeTermPopoverProps & { restoreFocus: () => void 
       document.removeEventListener('keydown', handleKey)
       document.removeEventListener('pointerdown', handlePointerDown)
     }
-  }, [dialog, onClose, restoreFocus])
+  }, [dialog, onClose, restoreFocus, range])
 
   return (
     <div
@@ -168,29 +192,39 @@ function TermCard(props: KnowledgeTermPopoverProps & { restoreFocus: () => void 
               dismiss={() => {
                 if (!cardRef.current) return
                 onClose()
-                restoreFocus()
+                restoreFocus(range)
               }}
             />
           </div>
         </>
       ) : (
-        <PointContent {...props} titleId={titleId} cardRef={cardRef} dialog={dialog} setDialog={setDialog} />
+        <PointContent
+          {...props}
+          openedAsSuggestion={openedAsSuggestion}
+          titleId={titleId}
+          cardRef={cardRef}
+          dialog={dialog}
+          setDialog={setDialog}
+        />
       )}
     </div>
   )
 }
 
-function PointContent({
-  active: { pointId, term }, titleId, cardRef, dialog, setDialog,
-  saveNote, onClose, onChanged, renderSlot,
-  openPanel = () => undefined, isPanelVisible = () => false, setUrlNode = () => undefined,
-  mobilePanel = null, taskId,
-}: KnowledgeTermPopoverProps & {
+interface PointContentProps extends KnowledgeTermPopoverProps {
+  openedAsSuggestion: boolean
   titleId: string
   cardRef: RefObject<HTMLDivElement>
   dialog: PointDialog
   setDialog: (dialog: PointDialog) => void
-}) {
+}
+
+function PointContent({
+  active: { pointId, term, via }, openedAsSuggestion, titleId, cardRef, dialog, setDialog,
+  saveNote, onClose, onChanged, renderSlot,
+  openPanel = () => undefined, isPanelVisible = () => false, setUrlNode = () => undefined,
+  mobilePanel = null, taskId,
+}: PointContentProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const point = usePointDetail(pointId, { taskId, onChanged })
@@ -198,7 +232,7 @@ function PointContent({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [masteryTarget, setMasteryTarget] = useState<0 | 100 | null>(null)
-  const mastered = detail?.mastery === 100
+  const mastered = detail?.mastery_level === 'mastered'
 
   useEffect(() => {
     if (masteryTarget === null || busy) return
@@ -206,12 +240,12 @@ function PointContent({
     setMasteryTarget(null)
   }, [busy, detail, masteryTarget, onClose])
 
-  async function openPoint() {
+  async function leaveTo(path: string) {
     setSaving(true)
     setSaveError(null)
     try {
       if (await saveNote()) {
-        if (cardRef.current) navigate('/knowledge?point=' + encodeURIComponent(pointId))
+        if (cardRef.current) navigate(path)
       } else {
         setSaveError(t('Could not save the open note. Save it, then try again.'))
       }
@@ -223,6 +257,19 @@ function PointContent({
   }
 
   const edit = () => setDialog('edit')
+  const errors = (
+    <>
+      {loadError && (
+        <div role="alert" className="text-destructive">
+          {explainError(loadError, t)}
+          <Tooltip>
+            <button type="button" className={controlQuietButton} onClick={reload}>{t('Retry')}</button>
+          </Tooltip>
+        </div>
+      )}
+      {saveError && <p role="alert" className="text-destructive">{saveError}</p>}
+    </>
+  )
   return (
     <>
       <div className={headerClass}>
@@ -242,7 +289,12 @@ function PointContent({
             </Tooltip>
             <OverflowMenu
               items={[
-                { id: 'open', label: t('Open in Knowledge points'), disabled: saving, onSelect: openPoint },
+                {
+                  id: 'open',
+                  label: t('Open in Knowledge points'),
+                  disabled: saving,
+                  onSelect: () => void leaveTo('/knowledge?point=' + encodeURIComponent(pointId)),
+                },
                 {
                   id: 'mastery',
                   label: mastered ? t('Reset to not mastered') : t('Mark as mastered'),
@@ -258,34 +310,25 @@ function PointContent({
           </>
         )}
       </div>
-      <div className={bodyClass}>
-        {loadError && (
-          <div role="alert" className="text-destructive">
-            {explainError(loadError, t)}
-            <Tooltip>
-              <button type="button" className={controlQuietButton} onClick={reload}>{t('Retry')}</button>
-            </Tooltip>
-          </div>
-        )}
-        {saveError && <p role="alert" className="text-destructive">{saveError}</p>}
-        {!detail && !loadError && <p className="text-muted-foreground">{t('Loading...')}</p>}
-        {detail && (
-          <>
-            <PointDefinition key={detail.version} item={detail} edit={edit} />
-            <PointStudy
-              detail={detail}
-              explanation={point.explanation}
-              explaining={point.explaining}
-              error={point.error}
-              onExplain={point.explain}
-              onRestore={point.restoreExplanation}
-              renderSlot={renderSlot}
-              host={{ close: onClose, openPanel, isPanelVisible, setUrlNode, mobilePanel, taskId }}
-            />
-            <PointEvidence detail={detail} />
-          </>
-        )}
-      </div>
+      {detail ? (
+        <PointContentBody
+          point={{ ...point, detail }}
+          via={via}
+          // Resetting mastery makes the point low just before the card closes.
+          autoExplain={!openedAsSuggestion && via !== 'hover' && masteryTarget === null}
+          errors={errors}
+          edit={edit}
+          onReview={() => void leaveTo('/review')}
+          saving={saving}
+          renderSlot={renderSlot}
+          host={{ close: onClose, openPanel, isPanelVisible, setUrlNode, mobilePanel, taskId }}
+        />
+      ) : (
+        <div className={bodyClass}>
+          {errors}
+          {!loadError && <p className="text-muted-foreground">{t('Loading...')}</p>}
+        </div>
+      )}
       {dialog === 'edit' && detail && createPortal(
         <KnowledgePointFormDialog
           point={detail}
@@ -312,6 +355,75 @@ function PointContent({
         />,
         document.body,
       )}
+    </>
+  )
+}
+
+type TermHost = Omit<TermActionOwner, 't' | 'pointId' | 'term' | 'explain'>
+
+interface PointContentBodyProps {
+  point: LoadedPointDetail
+  via: ActiveKnowledgeTerm['via']
+  autoExplain: boolean
+  errors: ReactNode
+  edit: () => void
+  onReview: () => void
+  saving: boolean
+  renderSlot?: SlotRender
+  host: TermHost
+}
+
+function PointContentBody({
+  point, via, autoExplain, errors, edit, onReview, saving, renderSlot, host,
+}: PointContentBodyProps) {
+  const { detail } = point
+  const study = usePointStudy({
+    point,
+    renderSlot,
+    host,
+    defaultOpen: detail.mastery_level === 'low',
+  })
+  const { explain, explainStatus, explanation, fresh } = point
+  const explainRef = useRef(explain)
+  explainRef.current = explain
+
+  useEffect(() => {
+    if (!autoExplain || !fresh) return
+    if (detail.mastery_level !== 'low' || explanation || detail.explanation_unavailable) return
+    if (explainStatus !== 'idle') return
+    if (via === 'keyboard') {
+      const timer = setTimeout(() => explainRef.current(null), AUTO_EXPLAIN_KEYBOARD_DELAY_MS)
+      return () => clearTimeout(timer)
+    }
+    explainRef.current(null)
+  }, [autoExplain, via, fresh, detail, explanation, explainStatus])
+
+  const summary = study.open || (study.status === 'running' && !explanation)
+    ? ''
+    : explanation && !explanation.stale
+      ? explanation.summary
+      : undefined
+
+  return (
+    <>
+      <div className={bodyClass}>
+        {errors}
+        <ReviewDue detail={detail} onReview={onReview} disabled={saving} />
+        <PointDefinition
+          key={detail.version}
+          item={detail}
+          full={detail.mastery_level === 'low'}
+          summary={summary}
+          taskId={host.taskId ?? undefined}
+          edit={edit}
+        />
+        {detail.mastery_level === 'partial' && <LastMistake detail={detail} />}
+        <StudyExplanation study={study} />
+        <PointEvidence detail={detail} />
+      </div>
+      <div className={footerClass}>
+        <StudyActions study={study} />
+      </div>
     </>
   )
 }

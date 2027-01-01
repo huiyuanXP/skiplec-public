@@ -1,5 +1,6 @@
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { BranchDraft, ExplanationDraft } from '../../../agents/vibeStudy/format.ts'
+import { refreshKnowledge } from '../../hooks/useNoteSuggestions'
 import { agentProviderFailure } from '../../lib/providerErrors'
 import { randomUuid } from '../../lib/uuid'
 import { followTurn, submitTurn, type TurnSnapshot } from '../../services/agentTurns'
@@ -61,7 +62,7 @@ export type AgentTurn<K extends AgentKind = AgentKind> = {
     readonly taskId: string
     readonly kind: P
     readonly input: AgentInputs[P]
-    readonly model: string
+    readonly context: VibeRunContext | null
     readonly draft: AgentDrafts[P] | null
     readonly steps: ReadonlyArray<ChatAgentStep>
     readonly error: string | null
@@ -121,8 +122,14 @@ function sessionOf({ task_id, input }: StudyTurn) {
   return input.point_id === null ? treeSession('note', task_id) : treeSession('point', input.point_id)
 }
 
-function fromServer({ input, task_id: taskId, id: turnId, model }: StudyTurn): AgentTurn {
-  const base = { turnId, taskId, model, steps: [], draft: null, error: null, output: null, unsaved: false }
+function fromServer({ input, task_id: taskId, id: turnId, scope, model, provider, thinking }: StudyTurn): AgentTurn {
+  const context: VibeRunContext = {
+    scope,
+    model,
+    provider: provider ?? undefined,
+    thinking: thinking ?? undefined,
+  }
+  const base = { turnId, taskId, context, steps: [], draft: null, error: null, output: null, unsaved: false }
   switch (input.kind) {
     case 'explain':
       return { ...base, id: 'explain', kind: 'explain', input: {} }
@@ -269,6 +276,11 @@ export function createVibeAgents(stored: (session: string, turn: AgentTurn) => P
     result: Pick<StudyTurn, 'status' | 'error' | 'error_kind' | 'save_error' | 'lost' | 'output'>,
   ) {
     run.turn = { ...run.turn, output: result.output } as AgentTurn
+    if (run.turn.kind === 'retell') {
+      const output = result.output as AgentOutputs['retell'] | null
+      // Recorded answers change mastery, so the open notes highlight the new state at once.
+      if (output?.recording?.kind === 'recorded') refreshKnowledge()
+    }
     if (result.status === 'failed') {
       fail(
         run,
@@ -375,7 +387,8 @@ export function createVibeAgents(stored: (session: string, turn: AgentTurn) => P
       void follow(run)
     } else {
       if (existing?.turn.turnId === item.id) {
-        run.turn = { ...turn, steps: existing.turn.steps, draft: existing.turn.draft } as AgentTurn
+        const context = existing.turn.error ? (existing.turn.context ?? turn.context) : turn.context
+        run.turn = { ...turn, context, steps: existing.turn.steps, draft: existing.turn.draft } as AgentTurn
       }
       // A submission answered with a saved result stays on screen as submitted until its document is read.
       settle(run, item)
@@ -454,6 +467,25 @@ export function createVibeAgents(stored: (session: string, turn: AgentTurn) => P
     }
   }
 
+  function chooseSource(source: { model: string; provider?: ProviderName; thinking?: string }) {
+    const sessions = new Set<string>()
+    for (const run of runs) {
+      const { turn } = run
+      if (!canRetry(run) || !turn.error || turn.unsaved || !turn.context) continue
+      run.turn = {
+        ...turn,
+        context: {
+          scope: turn.context.scope,
+          model: source.model,
+          provider: source.provider,
+          thinking: source.thinking,
+        },
+      } as AgentTurn
+      sessions.add(run.session)
+    }
+    for (const session of sessions) publish(session)
+  }
+
   function prompt(session: string, request: AgentPrompt): string | null {
     if (closed) return null
     const { id, lock, kind, context, input } = request
@@ -476,7 +508,7 @@ export function createVibeAgents(stored: (session: string, turn: AgentTurn) => P
       input,
       turnId: randomUuid(),
       taskId: context?.scope.task_id ?? taskFromSession(session),
-      model: context?.model ?? '',
+      context,
       draft: null,
       steps: [],
       output: null,
@@ -617,6 +649,7 @@ export function createVibeAgents(stored: (session: string, turn: AgentTurn) => P
     synced,
     sync,
     prompt,
+    chooseSource,
     save,
     cancel,
     forgetNote,

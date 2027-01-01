@@ -11,12 +11,34 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Protocol
+
+# Low explains in detail, partial gives the summary, mastered stays plain until due; cheat sheets reuse WEAK_BELOW.
+WEAK_BELOW = 60
+MASTERED_AT = 100
 
 # Oldest to newest; with fewer answers the newest weights apply.
 RECENCY_WEIGHTS: tuple[float, ...] = (0.5, 0.7, 0.85, 0.95, 1.0)
 CONSOLIDATION_WINDOW = timedelta(hours=6)
 _EVIDENCE_CAPS = {0: 0, 1: 50, 2: 80}
+
+
+class MasteryLevel(StrEnum):
+    """How much explanation a mastered score gets and whether the note body highlights it."""
+
+    LOW = "low"
+    PARTIAL = "partial"
+    MASTERED = "mastered"
+
+
+def mastery_level(mastery: int) -> MasteryLevel:
+    """Bucket a mastery score: low below WEAK_BELOW, partial below MASTERED_AT, mastered at or above it."""
+    if mastery < WEAK_BELOW:
+        return MasteryLevel.LOW
+    if mastery < MASTERED_AT:
+        return MasteryLevel.PARTIAL
+    return MasteryLevel.MASTERED
 
 
 class Evidence(Protocol):

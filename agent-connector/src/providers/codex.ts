@@ -41,6 +41,16 @@ import { makeUsage, type AgentProvider, type ProviderConfig, type ProviderResult
 export const CODEX_LABEL = 'Codex'
 export const CODEX_ALLOWED_HOSTS = ['api.openai.com', 'auth.openai.com', 'chatgpt.com'] as const
 
+const USAGE_FIELDS = [
+  'inputTokens',
+  'cachedInputTokens',
+  'cacheWriteInputTokens',
+  'outputTokens',
+  'totalTokens',
+] as const
+
+const RESUME_PRESERVED_FAILURES = new Set(['provider_auth_error', 'provider_quota_exhausted', 'provider_rate_limited'])
+
 interface RpcErrorBody {
   code: number
   message: string
@@ -260,11 +270,21 @@ export class CodexProvider implements AgentProvider {
         'prompt.txt': input.prompt,
         ...(input.systemPrompt ? { 'system_prompt.txt': input.systemPrompt } : {}),
       },
+      ...(input.tools && input.tools.length > 0 && input.callTool
+        ? { tools: { list: input.tools, call: input.callTool } }
+        : {}),
+      ...(input.session ? { session: input.session } : {}),
       ...(this.config.platform ? { platform: this.config.platform } : {}),
       log: input.log,
     })
     try {
-      return await this.runInSandbox(input, executable, sandbox)
+      const result = await this.runInSandbox(input, executable, sandbox)
+      if (input.session && result.harness_session_id) {
+        if (!(await sandbox.saveSession(result.harness_session_id))) {
+          delete result.harness_session_id
+        }
+      }
+      return result
     } finally {
       await sandbox.cleanup()
     }
@@ -275,7 +295,27 @@ export class CodexProvider implements AgentProvider {
     executable: string,
     sandbox: ProviderSandbox,
   ): Promise<ProviderResult> {
-    const wrapped = sandbox.wrap(executable, ['app-server', ...CODEX_LOCKED_ARGS, '--listen', 'stdio://'])
+    const toolServerArgs = sandbox.toolServer
+      ? [
+          '-c',
+          `mcp_servers.skiplec.command=${JSON.stringify(sandbox.toolServer.command)}`,
+          '-c',
+          `mcp_servers.skiplec.args=${JSON.stringify(sandbox.toolServer.args)}`,
+          '-c',
+          'mcp_servers.skiplec.required=true',
+          '-c',
+          `mcp_servers.skiplec.default_tools_approval_mode=${JSON.stringify('approve')}`,
+          '-c',
+          'mcp_servers.skiplec.tool_timeout_sec=600',
+        ]
+      : []
+    const wrapped = sandbox.wrap(executable, [
+      'app-server',
+      ...CODEX_LOCKED_ARGS,
+      ...toolServerArgs,
+      '--listen',
+      'stdio://',
+    ])
     const child: ChildProcessWithoutNullStreams = spawn(wrapped.command, wrapped.args, {
       cwd: wrapped.cwd,
       env: wrapped.env as NodeJS.ProcessEnv,
@@ -296,7 +336,7 @@ export class CodexProvider implements AgentProvider {
     let currentThreadId: string | undefined
     let agentMessage: string | undefined
     let streamedText = ''
-    let tokenUsageLast: Record<string, unknown> | undefined
+    const usageByTurn = new Map<string, { sums: Record<string, number>; lastTotalTokens?: number }>()
     let lastNotificationError: { message?: string; codexErrorInfo?: unknown } | undefined
     let threadInfo: Record<string, unknown> = {}
 
@@ -343,9 +383,32 @@ export class CodexProvider implements AgentProvider {
           break
         }
         case 'thread/tokenUsage/updated': {
+          const usageTurnId = typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined
+          if (!usageTurnId) break
           const usage = isSchemaRecord(data.tokenUsage) ? data.tokenUsage : undefined
-          const last = usage && isSchemaRecord(usage.last) ? usage.last : undefined
-          if (last) tokenUsageLast = last
+          if (!usage) break
+          const total = isSchemaRecord(usage.total) ? usage.total : undefined
+          const totalTokens =
+            total && typeof total.totalTokens === 'number' && Number.isFinite(total.totalTokens)
+              ? total.totalTokens
+              : undefined
+          let entry = usageByTurn.get(usageTurnId)
+          if (!entry) {
+            entry = { sums: {} }
+            usageByTurn.set(usageTurnId, entry)
+          }
+          if (totalTokens !== undefined) {
+            if (totalTokens === entry.lastTotalTokens) break
+            entry.lastTotalTokens = totalTokens
+          }
+          const last = isSchemaRecord(usage.last) ? usage.last : undefined
+          if (!last) break
+          for (const key of USAGE_FIELDS) {
+            const value = last[key]
+            if (typeof value === 'number' && Number.isFinite(value)) {
+              entry.sums[key] = (entry.sums[key] ?? 0) + value
+            }
+          }
           break
         }
         case 'error': {
@@ -519,15 +582,36 @@ export class CodexProvider implements AgentProvider {
       notify('initialized', {})
 
       const outputSchema = input.outputSchema ? normalizeCodexOutputSchema(input.outputSchema) : undefined
-      const threadResponse = await request('thread/start', {
+      const threadParams = {
         model: input.model,
         cwd: sandbox.workspaceDir,
         approvalPolicy: CODEX_APPROVAL_POLICY,
         approvalsReviewer: CODEX_APPROVALS_REVIEWER,
         permissions: CODEX_PERMISSION_PROFILE,
-        ephemeral: true,
         ...(input.systemPrompt ? { developerInstructions: input.systemPrompt } : {}),
-      })
+      }
+      let threadResponse: unknown
+      if (sandbox.resumedSessionId) {
+        try {
+          threadResponse = await request('thread/resume', {
+            threadId: sandbox.resumedSessionId,
+            ...threadParams,
+            excludeTurns: true,
+          })
+        } catch (error) {
+          if (error instanceof CodexRpcError) {
+            const failure = codexFailure(error.body.message, error.body.data)
+            if (RESUME_PRESERVED_FAILURES.has(failure.code)) throw failure
+            throw new DaemonError('session_not_found', 'The saved Codex session could not be loaded')
+          }
+          throw error
+        }
+      } else {
+        threadResponse = await request('thread/start', {
+          ...threadParams,
+          ephemeral: !input.session,
+        })
+      }
       const thread = isSchemaRecord(threadResponse) && isSchemaRecord(threadResponse.thread)
         ? threadResponse.thread
         : undefined
@@ -599,9 +683,10 @@ export class CodexProvider implements AgentProvider {
         }
       }
 
-      const rawUsage = tokenUsageLast
+      const activeTurnId = turnId ?? turn.id
+      const usageSums = activeTurnId ? usageByTurn.get(activeTurnId)?.sums : undefined
       const reportedUsage = (key: string): number | undefined =>
-        rawUsage && typeof rawUsage[key] === 'number' ? (rawUsage[key] as number) : undefined
+        usageSums && Object.prototype.hasOwnProperty.call(usageSums, key) ? usageSums[key] : undefined
       const totalInput = reportedUsage('inputTokens')
       const cacheRead = reportedUsage('cachedInputTokens')
       const cacheWrite = reportedUsage('cacheWriteInputTokens')
@@ -625,10 +710,11 @@ export class CodexProvider implements AgentProvider {
         provider_meta: {
           ...threadInfo,
           thread_id: threadId,
-          turn_id: turnId,
+          turn_id: activeTurnId,
           model: isSchemaRecord(threadResponse) ? threadResponse.model : undefined,
         },
       }
+      if (input.session) result.harness_session_id = threadId
       if (structured !== undefined) result.structured_output = structured
       return result
     } catch (error) {

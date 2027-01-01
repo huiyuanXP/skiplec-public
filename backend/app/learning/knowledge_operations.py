@@ -21,6 +21,7 @@ from app.learning.explanations import (
     PointExplanations,
 )
 from app.learning.grading import GradingInputError, Verdict, grade_closed
+from app.learning.mastery import MasteryLevel, mastery_level
 from app.learning.model_call import ModelReplyError, note_generation_model
 from app.learning.models import ErrorCause, Grade, KnowledgeKind, KnowledgePoint, QuestionType
 from app.learning.point_changes import UndoableEdit
@@ -92,6 +93,7 @@ class PointResponse(SuggestionResponse):
     source_task_id: str | None
     course_id: str | None
     mastery: int
+    mastery_level: MasteryLevel
     mastery_source: str
     needs_attention: bool
     review_step: int
@@ -267,6 +269,7 @@ def point_response(view: PointView) -> PointResponse:
         source_task_id=point.source_task_id,
         course_id=point.course_id,
         mastery=point.mastery,
+        mastery_level=mastery_level(point.mastery),
         mastery_source=point.mastery_source.value,
         needs_attention=view.needs_attention,
         review_step=point.review_step,

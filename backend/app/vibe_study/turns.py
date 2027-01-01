@@ -22,9 +22,11 @@ from app.gateway.vendors import minimal_reasoning_effort
 from app.kernel.operations import OperationCaller
 from app.learning.knowledge_backend import get_knowledge_service
 from app.learning.model_call import ModelReplyError
+from app.llm import profile_service
+from app.llm.agent_provider_registry import require_agent_model
 from app.llm.base_service import reasoning_effort_for
-from app.llm.endpoint_config_service import get_endpoint_config, resolve_endpoint_for_dispatch
-from app.llm.model_source import agent_provider_id
+from app.llm.endpoint_config_service import get_endpoint_config
+from app.llm.model_source import agent_provider_id, agent_source
 from app.notes.trash import ensure_live_note
 from app.shared.agents_bridge import run_vibe_study
 from app.shared.logger import get_logger
@@ -103,7 +105,29 @@ def _branch_request(user: CurrentUser, task_id: str, item: BranchInput | FollowI
         return {**request, "anchor": item.anchor.text, "source": item.anchor.source, "reference": item.anchor.reference}
 
 
-def _retell_plan(user: CurrentUser, task_id: str, item: RetellInput, model: str, endpoint_id: str | None) -> TurnPlan:
+def _profile_mode(profile: Any, agent: Any) -> str | None:
+    if agent is None or profile is None or not profile.mode:
+        return None
+    if profile.mode not in {option.id for option in agent.modes}:
+        return None
+    return profile.mode
+
+
+def _system_with_profile_prompt(system: str, profile: Any) -> str:
+    prefix = (profile.system_prompt if profile is not None else "").strip()
+    return f"{prefix}\n\n{system}" if prefix else system
+
+
+def _retell_plan(
+    user: CurrentUser,
+    task_id: str,
+    item: RetellInput,
+    model: str,
+    endpoint_id: str | None,
+    *,
+    effort: str | None,
+    mode: str | None,
+) -> TurnPlan:
     artifacts = VibeArtifacts(user.username)
     subject = retell.resolve_subject(user, artifacts, get_knowledge_service(), task_id, item.target)
     if subject is None:
@@ -124,7 +148,8 @@ def _retell_plan(user: CurrentUser, task_id: str, item: RetellInput, model: str,
         max_tool_result_chars=20_000,
         max_context_chars=360_000,
         attribution=CallAttribution(KIND, plugin="vibe-study", task_id=task_id),
-        effort=reasoning_effort_for(model, "low"),
+        effort=effort,
+        mode=mode,
         context={"subject": subject, "stem": stem},
     )
 
@@ -189,13 +214,28 @@ class VibeStudyTurnKind:
         if not workspace:
             raise TurnRejected("Current document not found")
         model, provider = request["model"], request.get("provider")
-        if agent_provider_id(provider) is not None:
-            resolve_endpoint_for_dispatch(uid, provider, model, needs=Capability.TOOLS)
-        config = get_endpoint_config(uid, provider, model)
+        agent = None
+        if provider and agent_provider_id(provider) is not None:
+            agent = require_agent_model(uid, provider, model, needs=Capability.SESSION)
+            endpoint_id = agent_source(agent.provider_id)
+            base_url = ""
+        else:
+            config = get_endpoint_config(uid, provider, model)
+            endpoint_id = config.endpoint_id
+            base_url = config.base_url
         item = study_input(turn)
         task_id = request["task_id"]
+        profile = profile_service.session_profile(uid, KIND, endpoint_id, model)
+        mode = _profile_mode(profile, agent)
         if isinstance(item, RetellInput):
-            return _retell_plan(user, task_id, item, model, config.endpoint_id)
+            effort = (
+                request.get("thinking") or None
+                if agent is not None
+                else reasoning_effort_for(model, "low")
+            )
+            return _retell_plan(
+                user, task_id, item, model, endpoint_id, effort=effort, mode=mode
+            )
 
         note, digest = _read_note(user, scope)
         guidance = system_guidance(scope)
@@ -210,13 +250,19 @@ class VibeStudyTurnKind:
                     "request": _branch_request(user, task_id, item),
                 }
             )
-        effort = request.get("thinking") or minimal_reasoning_effort(config.base_url, model)
+        if agent is not None:
+            effort = request.get("thinking") or None
+        else:
+            effort = request.get("thinking") or minimal_reasoning_effort(base_url, model)
+        accepts_images = model_accepts_images(model) and (
+            agent is None or agent.capabilities.images
+        )
         return TurnPlan(
-            system=prompt["system"],
+            system=_system_with_profile_prompt(prompt["system"], profile),
             messages=[{"role": "user", "content": prompt["message"]}],
-            endpoint_id=config.endpoint_id,
+            endpoint_id=endpoint_id,
             model=model,
-            accepts_images=model_accepts_images(model),
+            accepts_images=accepts_images,
             max_tokens=32768 if isinstance(item, ExplainInput) or effort in {"high", "xhigh", "max"} else 16384,
             temperature=0.7,
             max_turns=12,
@@ -224,6 +270,7 @@ class VibeStudyTurnKind:
             max_context_chars=360_000,
             attribution=CallAttribution(KIND, plugin="vibe-study"),
             effort=effort,
+            mode=mode,
             tools=document_tools(scope),
             workspaces=frozenset({workspace}),
             context={"note": note, "digest": digest, "rewritten": False},

@@ -103,6 +103,7 @@ export function KnowledgeLayer({
           pin={pin}
           cardHover={cardHover}
           saveNote={saveNote}
+          editable={editable}
           onClose={close}
           onChanged={refreshNote}
           renderSlot={renderSlot}

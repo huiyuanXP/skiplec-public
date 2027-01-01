@@ -1,0 +1,11 @@
+{
+  "name": "@skiplec/plugin-cheatsheet",
+  "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": { "skiplec": "^0.1" },
+  "skiplec": {
+    "manifestVersion": 1,
+    "client": { "entry": "client.tsx" },
+    "permissions": []
+  }
+}

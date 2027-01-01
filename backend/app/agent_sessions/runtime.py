@@ -21,7 +21,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from app.agent_sessions import node_process, store
+from app.agent_sessions import external, node_process, store
 from app.agent_sessions.kinds import TurnKind, TurnOutcome, TurnPlan, TurnRejected, replay, turn_kind
 from app.auth import access_tokens
 from app.auth.dependencies import current_user_for_id
@@ -31,6 +31,7 @@ from app.gateway.billing import token_usage
 from app.gateway.errors import GatewayError
 from app.gateway.protocols import StreamAbort
 from app.kernel import plugin_registry
+from app.llm.model_source import agent_provider_id
 from app.persistence import outage
 from app.persistence.locking import named_lock
 from app.shared.logger import get_logger
@@ -163,9 +164,10 @@ class _Run:
         self.owner = owner
         self.cancelled = threading.Event()
         self.abort: StreamAbort | None = None
-        self.node: node_process.Node | None = None
+        self.node: node_process.Node | external.ExternalAgent | None = None
         self.used_node = False
         self.usage: dict[str, Any] | None = None
+        self.external_usage_seen = False
         self.error: GatewayError | None = None
         self.output: queue.Queue[dict[str, Any] | TurnOutcome | TurnPlan | Exception] = queue.Queue()
 
@@ -218,10 +220,24 @@ class _Run:
         self.usage["completion_tokens"] += tokens.output_tokens
         self.usage["cost"] = round(self.usage["cost"] + (amount or 0.0), 6)
 
+    def _record_external_usage(self, usage: dict[str, Any] | None) -> None:
+        if not self.external_usage_seen:
+            self.external_usage_seen = True
+            self.usage = usage
+        elif self.usage is None or usage is None:
+            self.usage = None
+        else:
+            self.usage = {
+                "prompt_tokens": self.usage["prompt_tokens"] + usage["prompt_tokens"],
+                "completion_tokens": self.usage["completion_tokens"] + usage["completion_tokens"],
+                "cost": round(self.usage["cost"] + usage["cost"], 6),
+            }
+
     def produce(self, turn: store.Turn, kind: TurnKind, plan: TurnPlan | None = None) -> None:
         token = None
         gateway = None
         node = None
+        agent = None
         try:
             if plan is None:
                 plan = kind.prepare(turn)
@@ -240,6 +256,25 @@ class _Run:
                     scopes=access_tokens.SESSION_SCOPES if plan.scopes is None else plan.scopes,
                     write_tier=plan.write_tier,
                 )
+            if agent_provider_id(plan.endpoint_id) is not None:
+                self.authorize()
+                if self.cancelled.is_set() or draining():
+                    return
+                agent = self.node = external.ExternalAgent(
+                    turn.clerk_user_id,
+                    plan,
+                    token.token if token else None,
+                    self.output.put,
+                    time.monotonic() + TURN_SECONDS - 30,
+                )
+                if self.cancelled.is_set() or draining():
+                    return
+                usage = agent.run()
+                if self.error:
+                    raise self.error
+                self._record_external_usage(usage)
+                self.output.put({"type": "result", "plan": plan, "length": False})
+                return
             gateway = agent_server.agent_env(
                 turn.clerk_user_id, plan.endpoint_id, attribution=plan.attribution, observer=self
             )
@@ -276,6 +311,8 @@ class _Run:
                     node.close()
                 except OSError as exc:
                     _log("reap_node", exc, self.id)
+            if agent and self.node is agent:
+                self.node = None
             if token:
                 token_id = token.record.id
                 try:

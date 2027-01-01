@@ -54,6 +54,7 @@ class ProviderCapabilities:
     images: bool
     structured_output: str
     streaming: bool
+    sessions: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,13 +167,18 @@ def _parse_capabilities(raw: object, path: str) -> ProviderCapabilities:
     images = raw.get("images")
     structured_output = raw.get("structured_output")
     streaming = raw.get("streaming")
+    sessions = raw.get("sessions", False)
     if not isinstance(images, bool):
         raise ValueError(f"{path}.images must be a boolean")
     if structured_output not in {"native", "prompted"}:
         raise ValueError(f"{path}.structured_output must be 'native' or 'prompted'")
     if not isinstance(streaming, bool):
         raise ValueError(f"{path}.streaming must be a boolean")
-    return ProviderCapabilities(images=images, structured_output=str(structured_output), streaming=streaming)
+    if not isinstance(sessions, bool):
+        raise ValueError(f"{path}.sessions must be a boolean")
+    return ProviderCapabilities(
+        images=images, structured_output=str(structured_output), streaming=streaming, sessions=sessions
+    )
 
 
 def _parse_descriptor(raw: object, path: str) -> _Descriptor:
@@ -278,7 +284,9 @@ def _pi_provider(clerk_user_id: str) -> AgentProvider:
         models=tuple(models),
         modes=(),
         thinking_options=(),
-        capabilities=ProviderCapabilities(images=True, structured_output="native", streaming=True),
+        capabilities=ProviderCapabilities(
+            images=True, structured_output="native", streaming=True, sessions=True
+        ),
     )
 
 
@@ -322,7 +330,9 @@ def _external_provider(
         available = False
         unavailable_code = fallback_code
         unavailable_reason = fallback_reason
-        capabilities = ProviderCapabilities(images=False, structured_output="prompted", streaming=False)
+        capabilities = ProviderCapabilities(
+            images=False, structured_output="prompted", streaming=False, sessions=False
+        )
     for model_id in user_settings.additional_models:
         if model_id in seen:
             continue
@@ -422,6 +432,15 @@ def get_agent_provider(clerk_user_id: str, provider_id: str) -> AgentProvider | 
     )
 
 
+def offered_thinking(provider: AgentProvider, model: str) -> tuple[str, ...]:
+    """Thinking option ids offered for ``model``: the model's own, else the provider's."""
+    options = next(
+        (entry.thinking_options for entry in provider.models if entry.id == model),
+        (),
+    ) or provider.thinking_options
+    return tuple(option.id for option in options)
+
+
 def _clean_model_list(values: object, field: str) -> tuple[str, ...]:
     if not isinstance(values, (list, tuple)):
         raise ValueError(f"{field} must be a list of model ids")
@@ -505,10 +524,18 @@ def agent_unsupported_reason(provider: AgentProvider, capability: Capability) ->
 
     if capability == Capability.CHAT:
         return ""
+    if capability == Capability.SESSION:
+        if provider.capabilities.sessions:
+            return ""
+        return (
+            f"{provider.label} needs a newer Skiplec daemon to hold a conversation. "
+            "Update Skiplec on the computer that runs the daemon and restart the daemon, "
+            "or choose another model."
+        )
     if capability == Capability.TOOLS:
         return (
-            f"{provider.label} is not supported for this step yet: it runs one-shot tasks, "
-            "and this step needs Skiplec's tool loop. Choose an API model for this step."
+            f"{provider.label} is not supported for this step yet: "
+            "this step runs in Skiplec's built-in agent. Choose an API model for this step."
         )
     if capability == Capability.VISION:
         if provider.capabilities.images:
@@ -529,8 +556,9 @@ def require_agent_model(
     model: str | None,
     *,
     providers: Mapping[str, AgentProvider] | None = None,
+    needs: Capability | None = None,
 ) -> AgentProvider:
-    """Resolve an agent source to an enabled, available Agent Provider and a usable model."""
+    """Resolve an agent source to an enabled, available Agent Provider and a usable model, checking that it serves ``needs`` when given."""
     provider_id = agent_provider_id(source) or ""
     subject = provider_id or source
     if app_settings.is_hosted_mode:
@@ -579,4 +607,8 @@ def require_agent_model(
                 "Choose another model in Settings → Agent Providers.",
                 provider=provider_id,
             )
+    if needs is not None:
+        reason = agent_unsupported_reason(provider, needs)
+        if reason:
+            raise AgentProviderError("capability_unsupported", reason, provider=provider_id)
     return provider

@@ -14,6 +14,7 @@ TypeScript 和 Python 客户端共用[内核 Operation 注册表](../backend/app
 | --- | --- | --- |
 | `sdk/operations.json` | Operation 目录、输入 schema 与两端共用的类型定义 | 声明维护在后端各领域模块，导出逻辑在 [export_sdk.py](../backend/scripts/export_sdk.py) |
 | `sdk/ts/client/src/` | `operations.gen.ts` 提供类型与后台任务集合，`definitions.gen.ts` 提供名称、说明和工具参数 schema | `client.ts` 负责请求和错误处理，`index.ts` 统一导出。仓库内别名为 `@skiplec/client` |
+| `sdk/ts/plugin/` | — | `@skiplec/plugin` 提供首屏引用的注册函数、类型与 `ctx.skiplec` 声明；`@skiplec/plugin/components` 提供懒加载面板引用的共享组件；`client.ts` 提供按插件区分的浏览器客户端。仓库内别名为 `@skiplec/plugin` |
 | `sdk/python/skiplec_sdk/` | `operations_gen.py` 提供 TypedDict、后台任务集合与 `call` 重载 | `client.py` 负责请求和错误处理，`__init__.py` 导出 `OperationClient` 和 `OperationError`。`contributions.py`、`plugin.py` 提供插件声明和调用辅助函数 |
 
 改动声明或生成器后重新生成，将表中四份生成文件的改动一起提交。[测试地图](../docs/testing.zh-CN.md#ci-阶梯)说明 CI 如何检查生成物。
@@ -56,6 +57,56 @@ PYTHON
 [最小插件](../plugins/README.zh-CN.md)展示了如何在 MCP 工具内用 `client(ctx).call(name, input)` 调用同一份 Python 客户端。宿主提供进程内 transport 和当前调用的插件令牌。[plugin.py](python/skiplec_sdk/plugin.py) 的 `operation_meta(scope, undo)` 生成工具元数据，`contribute(server, contributions)` 发布[贡献声明](python/skiplec_sdk/contributions.py)。内核调用失败时抛出 `PluginOperationError`，它同时属于 `OperationError` 和 MCP `ToolError`。
 
 插件的公开工具和任务在进程启动时登记。静态生成的类型与后台任务集合只覆盖 `operations.json`。动态任务显式调用 `job.start`，传入带插件前缀的 `operation` 和 `input`，见[宿主契约](../backend/app/plugin_host/README.zh-CN.md#后台任务)。
+
+## 浏览器插件
+
+浏览器插件是插件的 `plugins/<id>/client.tsx` 入口。两个入口把随首屏加载的内容与面板按需加载的内容分开：
+
+- `@skiplec/plugin` 进入首屏，只含首屏需要的注册函数与类型。
+- `@skiplec/plugin/components` 放懒加载面板引用的共享组件，随面板分包一起加载。
+
+每个可选前端插件在各自隔离的 Cordis 上下文中加载，并获得自己的 `ctx.skiplec` 客户端（[pluginHost.ts](../frontend/platform/pluginHost.ts)）。写文档、调模型和开 Agent 会话在插件的服务端工具里执行，前端用 `call` 触发，用量因此记在插件名下。
+
+| 成员 | 用法 |
+| --- | --- |
+| `id` | 插件 ID |
+| `call(tool, input?, options?)` | 调用 `/operations/<id>.<tool>` 服务端工具；`options.signal` 中止请求 |
+| `startJob(task, input?)` | 经 `job.start` 启动插件的后台任务 |
+| `documents` | 对插件文档执行 `list`、`get`、`history`、`export` 和 `delete` |
+| `agent` | 对插件的 Agent 回合执行 `get`、`cancel` 和 `follow`；`follow` 轮询到回合结束，把每批新事件交给 `onEvents` |
+| `operations` | 以当前登录用户的权限调用内核 Operation |
+
+`registerMessages(ctx, messages)` 把插件自带文案按 `{ en: {...}, zh: {...} }` 加入界面使用的默认命名空间。撤下插件时移除它加的键；内核已有的同名键以内核文案为准。
+
+操作失败抛出 `OperationError`，中止的调用或 `follow` 抛出 `AbortError`。
+
+下面这段插件 ID 为 `example` 的 `client.tsx` 注册一个面板，在面板里调用 `example.suggest_questions`：
+
+```tsx
+import type { Context } from '@deepseek-ai/cordis'
+import { ListChecks } from 'lucide-react'
+import { registerWorkbenchPanel, type PluginClient, type WorkbenchPanelOwner } from '@skiplec/plugin'
+
+export const inject = ['slots']
+
+function QuestionsPanel({ note, skiplec }: WorkbenchPanelOwner & { skiplec: PluginClient }) {
+  const suggest = () =>
+    skiplec.call('suggest_questions', {
+      note_id: note.taskId,
+      note_title: note.title,
+      note_file: note.resourceScope?.file_name,
+    })
+  return <button type="button" onClick={() => void suggest()}>Suggest questions</button>
+}
+
+export function apply(ctx: Context): void {
+  registerWorkbenchPanel(ctx, {
+    id: 'example-questions', labelKey: 'Example', icon: ListChecks, defaultSlot: 'right', order: 1,
+    component: QuestionsPanel as never,
+    inject: () => ({ skiplec: ctx.skiplec }),
+  })
+}
+```
 
 ## 后台任务与错误
 

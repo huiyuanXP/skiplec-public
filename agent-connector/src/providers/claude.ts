@@ -87,6 +87,15 @@ export const CLAUDE_DISALLOWED_TOOLS = [
   'mcp__*',
 ] as const
 
+const CLAUDE_RESUME_NOT_FOUND = 'No conversation found with session ID'
+
+/** Claude Code modes exposed by the daemon; every other value is rejected before a sandbox exists. */
+export function claudePermissionMode(mode: string | undefined): 'default' | 'plan' {
+  if (mode === undefined || mode === 'default') return 'default'
+  if (mode === 'plan') return 'plan'
+  throw new DaemonError('invalid_request', `Unsupported Claude Code mode: ${mode}. Use default or plan.`)
+}
+
 function claudePrompt(prompt: string, images: readonly RunImage[]): string | AsyncIterable<SDKUserMessage> {
   if (!images.length) return prompt
   return (async function* () {
@@ -145,6 +154,7 @@ export class ClaudeProvider implements AgentProvider {
   }
 
   async run(input: ProviderRunInput): Promise<ProviderResult> {
+    const permissionMode = claudePermissionMode(input.mode)
     if (!fs.existsSync(this.config.claudeBin)) {
       throw new DaemonError(
         'provider_unavailable',
@@ -187,11 +197,21 @@ export class ClaudeProvider implements AgentProvider {
         'prompt.txt': input.prompt,
         ...(input.systemPrompt ? { 'system_prompt.txt': input.systemPrompt } : {}),
       },
+      ...(input.tools && input.tools.length > 0 && input.callTool
+        ? { tools: { list: input.tools, call: input.callTool } }
+        : {}),
+      ...(input.session ? { session: input.session } : {}),
       ...(this.config.platform ? { platform: this.config.platform } : {}),
       log: input.log,
     })
     try {
-      return await this.runInSandbox(input, executable, sandbox)
+      const result = await this.runInSandbox(input, executable, sandbox, permissionMode)
+      if (input.session && result.harness_session_id) {
+        if (!(await sandbox.saveSession(result.harness_session_id))) {
+          delete result.harness_session_id
+        }
+      }
+      return result
     } finally {
       await sandbox.cleanup()
     }
@@ -201,6 +221,7 @@ export class ClaudeProvider implements AgentProvider {
     input: ProviderRunInput,
     executable: string,
     sandbox: ProviderSandbox,
+    permissionMode: 'default' | 'plan',
   ): Promise<ProviderResult> {
     const controller = new AbortController()
     let childPid: number | undefined
@@ -215,20 +236,41 @@ export class ClaudeProvider implements AgentProvider {
     const maxTurns = input.outputSchema
       ? Math.max(input.maxTurns ?? DEFAULT_MAX_TURNS, STRUCTURED_OUTPUT_MAX_TURNS)
       : (input.maxTurns ?? DEFAULT_MAX_TURNS)
+    const toolServer = sandbox.toolServer
+    const allowedTools = toolServer ? (input.tools ?? []).map((tool) => `mcp__skiplec__${tool.name}`) : []
+    const allowedToolNames = new Set(allowedTools)
     const options: Options = {
       model: input.model,
       pathToClaudeCodeExecutable: executable,
       settingSources: [],
       tools: [],
-      allowedTools: [],
-      disallowedTools: [...CLAUDE_DISALLOWED_TOOLS],
-      canUseTool: async (toolName) => denyToolPermission(this.name, toolName, input.log),
-      permissionMode: 'default',
+      allowedTools,
+      disallowedTools: [...CLAUDE_DISALLOWED_TOOLS.filter((name) => !(toolServer && name === 'mcp__*'))],
+      canUseTool: async (toolName, toolInput) =>
+        allowedToolNames.has(toolName)
+          ? { behavior: 'allow', updatedInput: toolInput }
+          : denyToolPermission(this.name, toolName, input.log),
+      permissionMode,
       maxTurns,
       cwd: sandbox.workspaceDir,
       env: sandbox.env,
       abortController: controller,
-      persistSession: false,
+      persistSession: Boolean(input.session),
+      ...(sandbox.resumedSessionId ? { resume: sandbox.resumedSessionId } : {}),
+      ...(toolServer
+        ? {
+            mcpServers: {
+              skiplec: {
+                type: 'stdio' as const,
+                command: toolServer.command,
+                args: toolServer.args,
+                alwaysLoad: true,
+              },
+            },
+            // Keep the Skiplec MCP server on --mcp-config so the pinned CLI registers it at launch.
+            mcpServersDelivery: 'argv' as const,
+          }
+        : {}),
       strictMcpConfig: true,
       ...(input.onText ? { includePartialMessages: true } : {}),
       spawnClaudeCodeProcess: (spawnOptions) => {
@@ -346,12 +388,15 @@ export class ClaudeProvider implements AgentProvider {
     } catch (error) {
       if (writeLimitError) throw writeLimitError
       if (aborted) throw abortToError(input.signal.reason)
+      const message = error instanceof Error ? error.message : String(error)
+      const combined = `${message}${stderrTail ? `\n${stderrTail}` : ''}`
+      if (sandbox.resumedSessionId && combined.includes(CLAUDE_RESUME_NOT_FOUND)) {
+        throw new DaemonError('session_not_found', 'The saved Claude Code session could not be loaded')
+      }
       if (error instanceof DaemonError) throw error
       if (lastError && (lastError as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new DaemonError('provider_unavailable', `Claude Code executable could not start: ${this.config.claudeBin}`)
       }
-      const message = error instanceof Error ? error.message : String(error)
-      const combined = `${message}${stderrTail ? `\n${stderrTail}` : ''}`
       if (isSandboxRuntimeFailure(combined)) {
         throw new DaemonError('provider_unavailable', redactText(`Claude sandbox failed: ${combined}`))
       }
@@ -363,13 +408,33 @@ export class ClaudeProvider implements AgentProvider {
 
     if (writeLimitError) throw writeLimitError
     if (!resultMessage) {
+      if (sandbox.resumedSessionId && stderrTail.includes(CLAUDE_RESUME_NOT_FOUND)) {
+        throw new DaemonError('session_not_found', 'The saved Claude Code session could not be loaded')
+      }
       throw new DaemonError(
         'provider_error',
         redactText(`Claude provider returned no result${stderrTail ? `: ${stderrTail}` : ''}`),
       )
     }
     if (resultMessage.is_error || resultMessage.subtype !== 'success') {
+      const resultErrors = resultMessage.subtype === 'success' ? undefined : resultMessage.errors
+      const resultErrorText = [
+        resultErrors?.join('; '),
+        resultMessage.subtype === 'success' ? resultMessage.result : '',
+        stderrTail,
+      ]
+        .filter(Boolean)
+        .join('\n')
+      if (sandbox.resumedSessionId && resultErrorText.includes(CLAUDE_RESUME_NOT_FOUND)) {
+        throw new DaemonError('session_not_found', 'The saved Claude Code session could not be loaded')
+      }
       if (resultMessage.subtype === 'error_max_turns') {
+        if (input.session) {
+          throw new DaemonError(
+            'provider_error',
+            'Claude Code used all of its tool turns before answering. Ask a narrower question, then retry.',
+          )
+        }
         const detail = resultMessage.errors?.join('; ')
         throw new DaemonError(
           'provider_error',
@@ -415,6 +480,7 @@ export class ClaudeProvider implements AgentProvider {
         protocol_version: PROTOCOL_VERSION,
       },
     }
+    if (input.session && resultMessage.session_id) result.harness_session_id = resultMessage.session_id
     if (resultMessage.structured_output !== undefined) result.structured_output = resultMessage.structured_output
     return result
   }

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any, TypedDict
 
 from app.kernel.retention import RETENTION_DAYS
 from app.persistence.data_api import DataApiTransaction
@@ -96,6 +97,7 @@ def list_documents(
     collection: str | None = None,
     key: str | None = None,
     link: Link | None = None,
+    query: str | None = None,
     limit: int,
     offset: int,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -110,6 +112,9 @@ def list_documents(
     if key is not None:
         filters.append("d.key = CAST(:key AS text)")
         params["key"] = key
+    if query is not None:
+        filters.append("strpos(lower(d.name), lower(CAST(:query AS text))) > 0")
+        params["query"] = query
     if link is not None:
         filters.append(_HAS_TARGET)
         params["target_type"], params["target_id"] = link
@@ -175,6 +180,48 @@ def save(
         """,
         {"id": document_id, "links": json.dumps(links)},
     )
+
+
+def save_titles(tx: Transaction, plugin_id: str, titles: Mapping[str, str]) -> None:
+    tx.execute(
+        """
+        INSERT INTO plugin_titles AS t (plugin_id, titles) VALUES (CAST(:plugin_id AS text), CAST(:titles AS jsonb))
+        ON CONFLICT (plugin_id) DO UPDATE
+        SET titles = EXCLUDED.titles, updated_at = CURRENT_TIMESTAMP
+        WHERE t.titles IS DISTINCT FROM EXCLUDED.titles
+        """,
+        {"plugin_id": plugin_id, "titles": json.dumps(titles, ensure_ascii=False)},
+    )
+
+
+class _Summary(TypedDict):
+    count: int
+    updated_at: datetime
+    titles: dict[str, str]
+
+
+def summaries(tx: Transaction, user: str) -> dict[str, _Summary]:
+    rows = tx.query(
+        f"""
+        SELECT split_part(d.kind, '.', 2) AS plugin_id,
+               count(*) AS document_count,
+               max(d.updated_at) AS updated_at,
+               max(CAST(t.titles AS text)) AS titles
+        FROM plugin_documents d
+        LEFT JOIN plugin_titles t ON t.plugin_id = split_part(d.kind, '.', 2)
+        WHERE d.clerk_user_id = CAST(:user AS text) AND {_VISIBLE}
+        GROUP BY split_part(d.kind, '.', 2)
+        """,
+        {"user": user},
+    )
+    return {
+        row["plugin_id"]: {
+            "count": int(row["document_count"]),
+            "updated_at": row["updated_at"],
+            "titles": json.loads(row["titles"]) if row["titles"] is not None else {},
+        }
+        for row in rows
+    }
 
 
 def dead_links(tx: Transaction, user: str, links: Sequence[Link]) -> list[Link]:

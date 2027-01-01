@@ -34,7 +34,7 @@ vi.mock('@/services/api', async (original) => ({
 }))
 
 const first = {
-  id: 'p1', term: 'TLB', kind: 'memory', mastery: 40, definition_excerpt: 'Cache…',
+  id: 'p1', term: 'TLB', kind: 'memory', mastery: 40, mastery_level: 'low', definition_excerpt: 'Cache…',
   next_review_at: null, last_answered_at: null,
 }
 const second = { ...first, id: 'p2', term: 'Paging' }
@@ -317,7 +317,7 @@ it.each([true, false])('explains unavailable study actions only with the plugin 
 })
 
 it('updates the expanded row after marking as mastered and undoing it', async () => {
-  const mastered = { ...first, mastery: 100 }
+  const mastered = { ...first, mastery: 100, mastery_level: 'mastered' }
   api.listKnowledgePoints.mockResolvedValueOnce({ items: [first], total: 1 })
     .mockResolvedValueOnce({ items: [mastered], total: 1 })
   api.setKnowledgeMastery.mockResolvedValue({ ...mastered, undo: { before: first, after: mastered } })
@@ -442,6 +442,39 @@ it('keeps the last-change row hidden when the point has no recorded change', asy
   expect(screen.queryByRole('button', { name: 'Before this change' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Undo this change' })).toBeNull()
   expect(screen.queryByRole('button', { name: /Earlier changes/ })).toBeNull()
+})
+
+it('shows that a mastered point is due for review above the definition and opens the review page', async () => {
+  api.getKnowledgePoint.mockResolvedValue({ ...detail, mastery: 100, mastery_level: 'mastered', needs_attention: true })
+  render(
+    <MemoryRouter initialEntries={['/knowledge']}>
+      <History />
+      <NotificationProvider>
+        <Routes>
+          <Route
+            path="/knowledge"
+            element={(
+              <PointDetails
+                pointId="p1"
+                expandedRow={createRef<HTMLTableRowElement>()}
+                vibeEnabled={false}
+                onChanged={vi.fn()}
+                onEdit={vi.fn()}
+              />
+            )}
+          />
+          <Route path="/review" element={<p>Review session</p>} />
+        </Routes>
+      </NotificationProvider>
+    </MemoryRouter>,
+  )
+  const definition = await screen.findByText(/Full definition/)
+  const review = await screen.findByRole('button', { name: 'Review now' })
+  expect(screen.getByText('Time to review')).toBeVisible()
+  expect(screen.getByText('Time to review').compareDocumentPosition(definition) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(review)
+  expect(await screen.findByText('Review session')).toBeVisible()
+  expect(screen.getByText('/review')).toBeVisible()
 })
 
 it('undoes the last change, reloads the detail and refreshes the list', async () => {

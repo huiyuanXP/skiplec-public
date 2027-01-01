@@ -4,6 +4,7 @@ import { ProfilesProvider } from '../../contexts/ProfilesContext'
 import { lazyComponent } from '../lazyComponent'
 import { assertSettingsId, CORE_SETTINGS_ITEMS, CORE_SETTINGS_SECTIONS, type SettingsSectionMeta } from '../settingsCatalog'
 import { registerSettingsItem } from '../settingsItems'
+import { pluginStore } from '../optionalPlugins'
 import { registerSlotContribution } from '../register'
 import type { SettingsSectionOwner } from '../slots'
 
@@ -62,7 +63,12 @@ const ITEM_COMPONENTS: Record<string, ComponentType<{ active?: boolean }>> = {
     })),
   ),
   shares: lazyComponent(() => import('../../pages/Settings/SharesSettings').then((m) => ({ default: m.SharesSettings }))),
+  plugins: lazyComponent(() => import('../../pages/Settings/PluginsSettings').then((m) => ({ default: m.PluginsSettings }))),
 }
+
+const UNINSTALLED_PLUGINS_COMPONENT = lazyComponent<{ active?: boolean }>(() =>
+  import('../../pages/Settings/UninstalledPluginsSettings').then((m) => ({ default: m.UninstalledPluginsSettings })),
+)
 
 function settingsSectionSlot(id: string) {
   return function SettingsSectionSlot(props: SettingsSectionOwner) {
@@ -116,5 +122,41 @@ export const settingsSectionsPlugin = {
       if (!component) throw new Error(`Missing settings item component for "${item.id}"`)
       registerSettingsItem(ctx, { ...item, component, ownHeading: true })
     }
+    registerPluginContentItem(ctx)
   },
+}
+
+/** Show the leftover-content module only while some uninstalled plugin still holds documents. */
+function registerPluginContentItem(ctx: Context): void {
+  let contentFiber: ReturnType<Context['plugin']> | null = null
+  const sync = () => {
+    const hasContent = pluginStore.getSnapshot().uninstalled.length > 0
+    if (hasContent && !contentFiber) {
+      contentFiber = ctx.plugin({
+        name: 'skiplec-plugin-content-settings',
+        inject: ['slots'],
+        apply(child: Context) {
+          registerSettingsItem(child, {
+            id: 'plugin-content',
+            groupId: 'plugins',
+            order: 10,
+            ownHeading: true,
+            component: UNINSTALLED_PLUGINS_COMPONENT,
+          })
+        },
+      })
+    } else if (!hasContent && contentFiber) {
+      void contentFiber.dispose()
+      contentFiber = null
+    }
+  }
+  sync()
+  ctx.effect(() => {
+    const unsubscribe = pluginStore.subscribe(sync)
+    return () => {
+      unsubscribe()
+      void contentFiber?.dispose()
+      contentFiber = null
+    }
+  }, 'skiplec-plugin-content-settings')
 }

@@ -50,6 +50,14 @@ export default defineConfig(({ command, mode }) => ({
         replacement: path.resolve(__dirname, './sdk/ts/client/src/index.ts'),
       },
       {
+        find: /^@skiplec\/plugin$/,
+        replacement: path.resolve(__dirname, './sdk/ts/plugin/src/index.ts'),
+      },
+      {
+        find: /^@skiplec\/plugin\/components$/,
+        replacement: path.resolve(__dirname, './sdk/ts/plugin/src/components.ts'),
+      },
+      {
         find: /^@deepseek-ai\/dsh-client-ui-slots\/client$/,
         replacement: path.resolve(__dirname, './sdk/ts/ui-slots/src/client/index.ts'),
       },

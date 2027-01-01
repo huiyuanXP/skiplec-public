@@ -3,7 +3,15 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from app.learning.mastery import RECENCY_WEIGHTS, compute_mastery, consolidated_times
+import pytest
+
+from app.learning.mastery import (
+    RECENCY_WEIGHTS,
+    MasteryLevel,
+    compute_mastery,
+    consolidated_times,
+    mastery_level,
+)
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
@@ -103,3 +111,17 @@ def test_answers_are_ordered_by_time_before_scoring():
     shuffled = list(reversed(spaced(False, True, True, True)))
 
     assert compute_mastery(shuffled) == compute_mastery(spaced(False, True, True, True))
+
+
+@pytest.mark.parametrize(
+    ("mastery", "expected"),
+    [
+        (0, MasteryLevel.LOW),
+        (59, MasteryLevel.LOW),
+        (60, MasteryLevel.PARTIAL),
+        (99, MasteryLevel.PARTIAL),
+        (100, MasteryLevel.MASTERED),
+    ],
+)
+def test_mastery_level_buckets_the_score(mastery, expected):
+    assert mastery_level(mastery) is expected

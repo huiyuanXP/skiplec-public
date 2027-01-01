@@ -1,6 +1,8 @@
 import { ApiError, type ApiClient } from './client'
 
 export type KnowledgeKind = 'memory' | 'concept' | 'procedure' | 'design'
+/** low explains in detail, partial gives the summary, mastered highlights only when review is due; mastery.py owns the thresholds. */
+export type MasteryLevel = 'low' | 'partial' | 'mastered'
 export type KnowledgeErrorCause = 'structural_gap' | 'misunderstanding' | 'application_error' | 'metacognitive_error'
 
 export interface KnowledgeSuggestion {
@@ -31,6 +33,7 @@ export interface KnowledgePoint extends Pick<KnowledgeSuggestion, 'id' | 'term' 
   version: string
   /** 0-100; 100 means mastered. */
   mastery: number
+  mastery_level: MasteryLevel
   mastery_source: 'computed' | 'manual'
   /** True while the point is unmastered or its review is due; only then does the note body highlight it. */
   needs_attention: boolean
@@ -86,6 +89,8 @@ export interface KnowledgePointDetail extends KnowledgePoint {
 export interface PointExplanation {
   id: string
   text: string
+  /** The first paragraph of the text. */
+  summary: string
   created_at: string
   stale: boolean
   has_previous: boolean

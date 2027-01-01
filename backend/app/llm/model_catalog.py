@@ -35,6 +35,7 @@ SOURCE_KIND_AGENT = "agent"
 _CAPABILITY_BLOCK_CODES = {
     "tools": "tools_unsupported",
     "vision": "vision_unsupported",
+    "session": "sessions_unsupported",
 }
 
 

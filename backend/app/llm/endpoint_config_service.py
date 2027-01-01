@@ -15,6 +15,7 @@ from app.auth.dependencies import account_role, has_admin_access
 from app.core.config import settings
 from app.core.db import engine
 from app.core.db_models import AuthUser, LLMProviderConfig, PlatformProviderConfig
+from app.llm.model_efforts import supported_efforts
 from app.llm.model_source import agent_provider_id, agent_source
 from app.llm.url_security import validate_provider_base_url, validate_provider_models_url
 
@@ -356,15 +357,9 @@ def resolve_endpoint_for_dispatch(
 
     resolved_needs = Capability.CHAT if needs is None else needs
     if agent_provider_id(provider) is not None:
-        from app.gateway.errors import AgentProviderError
-        from app.llm.agent_provider_registry import agent_unsupported_reason, require_agent_model
+        from app.llm.agent_provider_registry import require_agent_model
 
-        agent = require_agent_model(clerk_user_id, provider or "", model)
-        reason = agent_unsupported_reason(agent, resolved_needs)
-        if reason:
-            raise AgentProviderError(
-                "capability_unsupported", reason, provider=agent.provider_id
-            )
+        agent = require_agent_model(clerk_user_id, provider or "", model, needs=resolved_needs)
         return agent_source(agent.provider_id)
     target = canonical_endpoint_id(provider)
     if not target:
@@ -405,6 +400,40 @@ def resolve_endpoint_for_dispatch(
             code, message = _selection_failure("model_unavailable", target, model)
             raise DispatchSelectionError(code, target, model, message=message)
     return target
+
+
+def validate_thinking(
+    clerk_user_id: str,
+    source: str | None,
+    model: str | None,
+    thinking: str | None,
+) -> None:
+    """Reject a thinking effort the selected model does not offer; empty means the model default."""
+    if not thinking:
+        return
+    from fastapi import HTTPException
+
+    provider_id = agent_provider_id(source)
+    if provider_id is not None:
+        from app.llm.agent_provider_registry import get_agent_provider, offered_thinking
+
+        provider = get_agent_provider(clerk_user_id, provider_id)
+        offered = offered_thinking(provider, model or "") if provider is not None else ()
+        if not offered or thinking in offered:
+            return
+        raise HTTPException(
+            status_code=422,
+            detail=f"Model '{model or ''}' supports these thinking efforts: {', '.join(offered)}",
+        )
+    supported = supported_efforts(model or "")
+    if thinking in supported:
+        return
+    detail = (
+        f"Model '{model or ''}' supports these thinking efforts: {', '.join(supported)}"
+        if supported
+        else f"Model '{model or ''}' supports no thinking efforts"
+    )
+    raise HTTPException(status_code=422, detail=detail)
 
 
 def _require_hosted_credentials(config: EndpointRuntimeConfig) -> None:

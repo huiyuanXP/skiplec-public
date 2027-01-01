@@ -14,6 +14,17 @@ async function waitForHighlights(page, expected, name = 'knowledge-term') {
   }, { terms: expected, name })
 }
 
+// The same thresholds as backend app/learning/mastery.py.
+const masteryLevel = (mastery) => (mastery < 60 ? 'low' : mastery < 100 ? 'partial' : 'mastered')
+// The same rule as backend app/learning/scheduling.py.
+const needsAttention = ({ mastery, next_review_at }) =>
+  mastery < 100 || (next_review_at != null && Date.parse(next_review_at) <= Date.now())
+const withLevel = (point) => ({
+  ...point,
+  mastery_level: masteryLevel(point.mastery),
+  needs_attention: needsAttention(point),
+})
+
 const term = 'MedianQA52'
 const id = '00000000-0000-4000-8000-000000000052'
 const points = '/api/knowledge/points'
@@ -27,6 +38,7 @@ const edited = 'The middle value of an ordered sample.'
 const explanation = {
   id: '00000000-0000-4000-8000-000000000053',
   text: 'Sorting 9, 3 and 7 gives 3, 7 and 9. The median is 7.',
+  summary: 'Sorting 9, 3 and 7 gives 3, 7 and 9.',
   created_at: '2026-01-01T00:00:00Z',
   stale: false,
   has_previous: false,
@@ -38,7 +50,6 @@ const control = {
   term: 'QuartileQA52',
   kind: 'concept',
   mastery: 0,
-  needs_attention: true,
 }
 
 function knowledgeApi(note) {
@@ -47,6 +58,7 @@ function knowledgeApi(note) {
   let stored = null
   let undo
   const generation = Promise.withResolvers()
+  const posted = Promise.withResolvers()
   const posts = []
   const overrides = []
   const listQueries = []
@@ -66,19 +78,26 @@ function knowledgeApi(note) {
         version: 'v1',
         mastery: 0,
         mastery_source: 'computed',
-        needs_attention: true,
+        review_step: 0,
+        next_review_at: null,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
       }
-      return { status: 201, json: point }
+      return { status: 201, json: withLevel(point) }
     }
     if (method === 'POST' && path === '/api/knowledge/match') {
       const { text, task_id } = request.postDataJSON()
       assert.equal(task_id, note.taskId)
       const known = point ? [control, point] : [control]
-      const matches = known.flatMap(({ id, term, kind, mastery, needs_attention }) => {
+      const matches = known.flatMap((knownPoint) => {
+        const { id, term, kind, mastery } = knownPoint
         const start = text.indexOf(term)
         if (start < 0) return []
         return [
-          { point: { id, term, kind, mastery, needs_attention }, occurrences: [{ start, end: start + term.length }] },
+          {
+            point: { id, term, kind, mastery, needs_attention: needsAttention(knownPoint) },
+            occurrences: [{ start, end: start + term.length }],
+          },
         ]
       })
       return { json: { point_count: known.length, matches, suggestion_count: 0, suggestions: [] } }
@@ -87,7 +106,7 @@ function knowledgeApi(note) {
       listQueries.push(Object.fromEntries(new URL(request.url()).searchParams))
       return {
         json: {
-          items: [{ ...point, definition_excerpt: point.definition, last_answered_at: null }],
+          items: [{ ...withLevel(point), definition_excerpt: point.definition, last_answered_at: null }],
           total: 1,
           limit: 25,
           offset: 0,
@@ -101,7 +120,7 @@ function knowledgeApi(note) {
     if (method === 'GET' && path === endpoint) {
       return {
         json: {
-          ...point,
+          ...withLevel(point),
           answers,
           answers_truncated: false,
           explanation: stored,
@@ -115,13 +134,35 @@ function knowledgeApi(note) {
       assert.deepEqual(changes, { base_version: point.version, definition: edited })
       point = { ...point, definition: changes.definition, version: 'v2' }
       if (stored) stored = { ...stored, stale: true }
-      return { json: { ...point, change_id: 'change52' } }
+      return { json: { ...withLevel(point), change_id: 'change52' } }
     }
     if (method === 'POST' && path === endpoint + '/explanation') {
       posts.push(request.postDataJSON())
+      posted.resolve()
       await generation.promise
       stored = explanation
       return { json: stored }
+    }
+    if (method === 'GET' && path === '/api/knowledge/reviews/due') {
+      const card = point && {
+        review_id: 'review52',
+        card_version: point.version,
+        is_new: false,
+        point: withLevel(point),
+      }
+      return { json: { items: card ? [card] : [], course_id: null, limit: 50 } }
+    }
+    if (method === 'GET' && path === '/api/knowledge/reviews/stats') {
+      return {
+        json: {
+          timezone: 'UTC',
+          today: new Date().toISOString().slice(0, 10),
+          current_streak: 0,
+          longest_streak: 0,
+          total_reviews: 1,
+          days: [],
+        },
+      }
     }
     if (method === 'GET' && path === `/api/vibe-study/points/${id}/tree`) {
       const root = {
@@ -149,22 +190,23 @@ function knowledgeApi(note) {
           mastery_source: mastered ? 'manual' : 'computed',
           reset_at: mastered ? reset_at : '2026-01-02T00:00:00.123456Z',
           review_step: mastered ? 1 : 0,
-          next_review_at: mastered ? '2027-01-01T00:00:00.654321Z' : null,
+          next_review_at: mastered ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() : null,
         },
       }
-      point = { ...point, ...undo.after, needs_attention: !mastered }
-      return { json: { ...point, undo } }
+      point = { ...point, ...undo.after }
+      return { json: { ...withLevel(point), undo } }
     }
     if (method === 'POST' && path === endpoint + '/mastery/undo') {
       assert.deepEqual(request.postDataJSON(), undo)
       overrides.push('undo')
-      point = { ...point, ...undo.before, needs_attention: true }
-      return { json: point }
+      point = { ...point, ...undo.before }
+      return { json: withLevel(point) }
     }
   }
   return {
     handle,
     posts,
+    posted: posted.promise,
     finish: generation.resolve,
     overrides,
     listQueries,
@@ -193,10 +235,15 @@ function knowledgeApi(note) {
         error_cause: null,
       }
       answers = [correct, mistake]
-      point.mastery = 50
+      point.mastery = 70
     },
     markDue() {
-      point = { ...point, mastery: 100, needs_attention: true, review_step: 1, next_review_at: '2026-01-01T00:00:00Z' }
+      point = {
+        ...point,
+        mastery: 100,
+        review_step: 1,
+        next_review_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      }
     },
   }
 }
@@ -205,6 +252,16 @@ const button = (root, name) => root.getByRole('button', { name, exact: true })
 const termWord = (page) => page.locator('.tiptap').getByText(term, { exact: true })
 const termCard = (page) => page.getByRole('dialog', { name: term, exact: true })
 const both = [control.term, term]
+
+async function assertAnswerLines(scope) {
+  const yours = scope.getByText('Your answer: 8', { exact: true })
+  const correct = scope.getByText('Correct answer: 3', { exact: true })
+  await yours.waitFor()
+  await correct.waitFor()
+  const [first, second] = await Promise.all([yours.boundingBox(), correct.boundingBox()])
+  assert.ok(second.y > first.y + 4, 'Your answer and the correct answer are on separate lines')
+  assert.ok(Math.abs(second.x - first.x) < 2, 'Both answer lines share the left edge')
+}
 
 async function clickTerm(page, offset = 0.25) {
   await waitForHighlights(page, both)
@@ -227,6 +284,8 @@ async function hoverTerm(page, checkpoint) {
   await assert.rejects(card.waitFor({ state: 'visible', timeout: 550 }), { name: 'TimeoutError' })
   await word.hover()
   await card.getByText(definition).waitFor()
+  await card.getByText('0%', { exact: true }).waitFor()
+  await card.getByText('This action calls a model and generates usage.').waitFor()
   assert.ok(await editor.evaluate((el) => document.activeElement === el), 'Hover preserves the editing focus')
   await card.hover()
   await assert.rejects(card.waitFor({ state: 'hidden', timeout: 550 }), { name: 'TimeoutError' })
@@ -272,8 +331,16 @@ async function touchTerm({ context, baseURL, note, open, checkpoint }, handle) {
     await waitForHighlights(page, both)
     await termWord(page).tap()
     const card = termCard(page)
-    await card.getByText(definition).waitFor()
+    const definitionText = card.getByText(definition, { exact: true })
+    await definitionText.waitFor()
+    const alert = card.getByRole('alert').filter({ hasText: 'Explanation storage unavailable' })
+    await alert.waitFor()
+    await definitionText.waitFor()
+    const retry = button(card, 'Retry')
+    await retry.waitFor()
     await button(card, 'Vibe Study').waitFor()
+    assert.equal(posts.length, 1, 'Tapping a low-mastery term writes one explanation')
+    assert.deepEqual(posts[0], { replaces: null, task_id: note.taskId, language: 'en' })
     assert.ok(await card.evaluate((el) => {
       const { left, top, right, bottom } = el.getBoundingClientRect()
       const root = document.documentElement
@@ -281,11 +348,18 @@ async function touchTerm({ context, baseURL, note, open, checkpoint }, handle) {
         el.scrollWidth <= el.clientWidth && root.scrollWidth <= root.clientWidth
     }), 'The tapped card fits the 390px viewport without horizontal scrolling')
     await checkpoint('knowledge-touch-390', page)
-    const explain = button(card, 'Explain in detail')
-    await explain.tap()
-    await card.getByRole('alert').filter({ hasText: 'Explanation storage unavailable' }).waitFor()
     await checkpoint('knowledge-explanation-503', page)
-    await explain.tap()
+
+    // Tap another line to close, so the next tap on the term is a single tap instead of a word selection.
+    await page.locator('.tiptap h1').tap()
+    await card.waitFor({ state: 'hidden' })
+    await termWord(page).tap()
+    await definitionText.waitFor()
+    await alert.waitFor()
+    await retry.waitFor()
+    await page.waitForTimeout(500)
+    assert.equal(posts.length, 1, 'Reopening after a failed write does not send another request')
+    await retry.tap()
     await card.getByText(explanation.text).waitFor()
     assert.equal(await card.getByRole('alert').count(), 0)
     assert.equal(posts.length, 2)
@@ -296,43 +370,63 @@ async function touchTerm({ context, baseURL, note, open, checkpoint }, handle) {
   }
 }
 
-async function explainOnce({ page, reload, checkpoint, note }, fixture) {
+async function writeOnce({ page, reload, checkpoint, note }, fixture) {
   const card = termCard(page)
-  const explain = button(card, 'Explain in detail')
   const running = button(card, 'Explaining…')
   const result = card.getByText(explanation.text)
-  const usage = card.getByText('This action calls a model and generates usage.')
-  await usage.waitFor()
+  const status = card.getByText('Writing a detailed explanation…', { exact: true })
+  const definitionText = card.getByText(definition, { exact: true })
+  const request = page.waitForRequest(
+    (r) => r.method() === 'POST' && new URL(r.url()).pathname === endpoint + '/explanation',
+  )
+  await clickTerm(page)
   try {
-    await Promise.all([
-      page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === endpoint + '/explanation'),
-      explain.dblclick(),
-    ])
+    await request
+    await fixture.posted
+    await status.waitFor()
     await running.waitFor()
+    assert.ok(await running.isDisabled(), 'The action stays disabled while the explanation is written')
+    assert.equal(await button(card, 'Show full definition').count(), 0, 'A low-mastery term shows the whole definition')
+    const lines = await definitionText.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))
+    assert.ok(lines > 2.1, `Expected the full definition, got ${lines} lines`)
+    assert.ok(
+      await definitionText.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+      'No part of the definition is clipped',
+    )
+    await running.dblclick({ force: true })
+    await page.waitForTimeout(300)
+    assert.equal(fixture.posts.length, 1, 'A double click does not write again')
+    await checkpoint('knowledge-created')
+
     await page.keyboard.press('Escape')
     await card.waitFor({ state: 'hidden' })
     await clickTerm(page, 0.75)
-    await running.waitFor()
-    assert.deepEqual(fixture.posts, [{ replaces: null, task_id: note.taskId, language: 'en' }])
+    await status.waitFor()
+    await page.waitForTimeout(500)
+    assert.equal(fixture.posts.length, 1, 'Reopening during the write does not send another request')
   } finally {
     fixture.finish()
   }
   await result.waitFor()
+  assert.equal(await button(card, 'Hide explanation').getAttribute('aria-expanded'), 'true')
+  assert.deepEqual(fixture.posts, [{ replaces: null, task_id: note.taskId, language: 'en' }])
   await checkpoint('knowledge-explanation')
   await reload(page)
   await clickTerm(page)
-  assert.equal(await explain.getAttribute('aria-expanded'), 'false')
-  assert.equal(await usage.count(), 0)
-  await explain.click()
   await result.waitFor()
+  assert.equal(await status.count(), 0, 'A stored explanation opens without writing again')
   assert.equal(fixture.posts.length, 1, 'Opening the stored explanation reuses the paid result')
   await checkpoint('knowledge-explanation-reloaded')
+  await page.keyboard.press('Escape')
+  await card.waitFor({ state: 'hidden' })
 }
 
 async function resetDuePoint(page) {
   await page.goto('/knowledge?point=' + id)
+  await page.getByText('Time to review', { exact: true }).waitFor()
+  await button(page, 'Review now').waitFor()
   const evidence = page.locator('details').filter({ hasText: 'Mastery and mistakes' })
-  await evidence.getByText('Review due').click()
+  await evidence.locator('summary').click()
   const reset = button(page, 'Reset to not mastered')
   await reset.click()
   const error = page.getByRole('alert').filter({ hasText: 'Mastery temporarily unavailable' })
@@ -413,7 +507,13 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
     course_id: null,
     version: 'v1',
     mastery: 0,
+    mastery_level: 'low',
+    mastery_source: 'computed',
     needs_attention: true,
+    review_step: 0,
+    next_review_at: null,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
     source_task_id: note.taskId,
   }
   let active = true
@@ -421,8 +521,13 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
   let added = false
   let ignored = false
   const decisions = []
+  const explanationRequests = []
   api(({ path, method, request }) => {
     if (!active) return
+    if (method === 'POST' && path === endpoint + '/explanation') {
+      explanationRequests.push(request.postDataJSON())
+      return { json: explanation }
+    }
     if (method === 'POST' && path === `/api/knowledge/notes/${note.taskId}/suggestions`) {
       assert.deepEqual(request.postDataJSON(), { changed: false })
       return { json: ready ? { state: 'idle', job_id: null } : { state: 'running', job_id: 'scan52' } }
@@ -525,7 +630,8 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
   for (const style of styles) {
     assert.deepEqual(style, { decoration: 'dotted', line: 'underline', transparent: true, distinct: true })
   }
-  await termWord(page).hover()
+  // A click opens a pinned suggestion card, so the same card keeps a non-hover opener after accepting.
+  await termWord(page).click()
   const card = termCard(page)
   await card.getByRole('link', { name: 'Wikipedia · CC BY-SA 4.0' }).waitFor()
   await checkpoint('knowledge-suggestion')
@@ -534,6 +640,8 @@ async function suggestedTerms({ page, note, api, open, checkpoint }) {
   await suggestions([control.term])
   await button(card, 'Edit knowledge point').waitFor()
   assert.ok(await card.evaluate((el) => el.contains(document.activeElement)))
+  await page.waitForTimeout(700)
+  assert.equal(explanationRequests.length, 0, 'Adding a suggested term does not write an explanation')
   await page.keyboard.press('Escape')
   await page.locator('.tiptap').getByText(control.term, { exact: true }).click()
   const next = page.getByRole('dialog', { name: control.term })
@@ -739,13 +847,17 @@ export default async function knowledge(scenario) {
   await form.getByRole('button', { name: 'Add', exact: true }).click()
 
   const card = termCard(page)
+  const summary = card.locator('summary').filter({ hasText: 'Mastery and mistakes' })
+  const evidence = card.locator('details').filter({ hasText: 'Mastery and mistakes' })
+  const progress = card.getByRole('progressbar', { name: 'Mastery' })
   await waitForHighlights(page, both)
+
   await hoverTerm(page, checkpoint)
-  await clickTerm(page)
-  await card.getByText('0%', { exact: true }).waitFor()
-  await checkpoint('knowledge-created')
-  await page.keyboard.press('Escape')
+  assert.equal(fixture.posts.length, 0, 'Hovering a low-mastery term does not write an explanation')
+
   await touchTerm(scenario, fixture.handle)
+  await writeOnce(scenario, fixture)
+
   fixture.seedAnswers()
   await reload(page)
   await clickTerm(page)
@@ -753,22 +865,32 @@ export default async function knowledge(scenario) {
   const lines = await preview.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))
   assert.ok(Math.abs(lines - 2) < 0.1, `Expected a two-line preview, got ${lines}`)
   await button(card, 'Show full definition').waitFor()
-  const summary = card.locator('summary').filter({ hasText: 'Mastery and mistakes' })
-  const progress = card.getByRole('progressbar', { name: 'Mastery' })
-  await summary.getByText('50%', { exact: true }).waitFor()
+  const lastMistake = card.locator('section[aria-label="Last mistake"]')
+  await lastMistake.waitFor()
+  await lastMistake.getByText(stem).waitFor()
+  await assertAnswerLines(lastMistake)
+  await lastMistake.getByText('Misunderstanding').waitFor()
+  assert.equal(await card.getByText(explanation.text).count(), 0, 'The explanation starts collapsed for partial mastery')
+  assert.equal(await button(card, 'Explain in detail').getAttribute('aria-expanded'), 'false')
+  await summary.getByText('70%', { exact: true }).waitFor()
   assert.equal(await progress.isVisible(), false)
-  assert.equal(await card.getByText(stem).isVisible(), false)
+  assert.equal(await evidence.getByText(stem).isVisible(), false)
   await summary.click()
-  assert.equal(await progress.getAttribute('aria-valuenow'), '50')
+  assert.equal(await progress.getAttribute('aria-valuenow'), '70')
+  assert.ok(await progress.isVisible())
   assert.equal(
     await word.evaluate((el) => getComputedStyle(el, '::highlight(knowledge-term)').textDecorationLine),
     'underline',
   )
-  const mistake = card.getByRole('listitem')
+  const mistake = evidence.getByRole('listitem')
   await mistake.getByText(stem).waitFor()
-  await mistake.getByText('Your answer: 8 · Correct answer: 3').waitFor()
+  await assertAnswerLines(mistake)
   await mistake.getByText('Misunderstanding').waitFor()
   await checkpoint('knowledge-mistake')
+  await button(card, 'Explain in detail').click()
+  await card.getByText(explanation.text).waitFor()
+  assert.equal(await button(card, 'Hide explanation').getAttribute('aria-expanded'), 'true')
+  assert.equal(fixture.posts.length, 1, 'Showing the stored explanation does not call the model')
   await button(card, 'Vibe Study').click()
   await page.getByRole('tab', { name: 'Deep dive', selected: true }).waitFor()
   const panel = page.getByRole('tabpanel')
@@ -778,7 +900,20 @@ export default async function knowledge(scenario) {
 
   fixture.markDue()
   await reload(page)
-  await waitForHighlights(page, [control.term])
+  await waitForHighlights(page, both)
+  await clickTerm(page)
+  await card.getByText('Time to review', { exact: true }).waitFor()
+  await button(card, 'Review now').waitFor()
+  await button(card, 'Show full definition').waitFor()
+  assert.equal(await card.getByText(explanation.text).count(), 0, 'The explanation starts collapsed for a mastered term')
+  assert.equal(await card.locator('section[aria-label="Last mistake"]').count(), 0, 'Only partial mastery shows the last mistake')
+  assert.equal(await button(card, 'Explain in detail').getAttribute('aria-expanded'), 'false')
+  await checkpoint('knowledge-review-due')
+  await Promise.all([
+    page.waitForURL('/review'),
+    button(card, 'Review now').click(),
+  ])
+  await page.getByRole('heading', { name: term, exact: true }).waitFor()
   await resetDuePoint(page)
   await open(page, 'vibe')
   await clickTerm(page, 0.75)
@@ -798,7 +933,8 @@ export default async function knowledge(scenario) {
   assert.deepEqual(fixture.overrides, ['reset', 'reset', 'mark_mastered', 'undo'])
   await checkpoint('knowledge-undo')
   await clickTerm(page, 0.75)
-  await explainOnce(scenario, fixture)
+  await card.getByText(explanation.text).waitFor()
+  assert.equal(fixture.posts.length, 1, 'Opening the stored explanation reuses the paid result')
   await button(card, 'Edit knowledge point').click()
   const edit = page.getByRole('dialog', { name: 'Edit knowledge point' })
   await edit.getByLabel('Definition').fill(edited)

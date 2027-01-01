@@ -15,6 +15,7 @@ import { registerHtmlNotesApi } from './htmlNotesApi'
 import { registerKnowledgeApi } from './knowledgeApi'
 import { registerKnowledgeMapApi } from './knowledgeMapApi'
 import { registerPaperReaderApi } from './paperReaderApi'
+import { registerPluginsApi } from './pluginsApi'
 import { registerProgressApi } from './progressApi'
 export type { QuizAnswerResult, QuizExample, QuizQuestion, QuizResult, QuizSet } from './quizApi'
 import { registerQuizApi } from './quizApi'
@@ -100,6 +101,7 @@ type CheatSheetApi = ReturnType<typeof registerCheatSheetApi>
 type ProgressApi = ReturnType<typeof registerProgressApi>
 type QuizApi = ReturnType<typeof registerQuizApi>
 type PaperReaderApi = ReturnType<typeof registerPaperReaderApi>
+type PluginsApi = ReturnType<typeof registerPluginsApi>
 type VibeStudyApi = ReturnType<typeof registerVibeStudyApi>
 type AdminApi = ReturnType<typeof registerAdminApi>
 type AccountApi = ReturnType<typeof registerAccountApi>
@@ -130,6 +132,7 @@ export type ApiService = ApiClient &
   ProgressApi &
   QuizApi &
   PaperReaderApi &
+  PluginsApi &
   VibeStudyApi &
   AdminApi &
   AccountApi &
@@ -158,6 +161,7 @@ function createApiService(): ApiService {
   const progress = registerProgressApi(client)
   const quiz = registerQuizApi(client)
   const paperReader = registerPaperReaderApi(client)
+  const plugins = registerPluginsApi(client)
   const vibeStudy = registerVibeStudyApi(client)
   const admin = registerAdminApi(client)
   const account = registerAccountApi(client)
@@ -185,6 +189,7 @@ function createApiService(): ApiService {
     progress,
     quiz,
     paperReader,
+    plugins,
     vibeStudy,
     admin,
     account,

@@ -59,6 +59,7 @@ function stored(overrides: Partial<KnowledgePoint> = {}): KnowledgePoint {
     version: 'v1',
     source_task_id: null,
     mastery: 40,
+    mastery_level: 'low',
     mastery_source: 'computed',
     needs_attention: true,
     review_step: 0,

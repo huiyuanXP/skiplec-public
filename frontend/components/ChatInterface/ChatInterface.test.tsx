@@ -389,6 +389,9 @@ vi.mock('../UserModelSelector', () => ({
       <button data-testid="pick-model" onClick={() => onModelSelect('gpt-5', 'openai')}>
         Pick model
       </button>
+      <button data-testid="pick-agent" onClick={() => onModelSelect('claude-sonnet', 'agent:claude')}>
+        Pick agent
+      </button>
     </span>
   ),
 }))
@@ -6270,5 +6273,236 @@ describe('ChatInterface - unsent questions and recovery', () => {
     await waitFor(() => expect(streams).toHaveLength(1))
     expect(requestAt().userMessage?.quotedText).toBeUndefined()
     await act(async () => streams[0].finish({ content: 'answer' }))
+  })
+
+  function catalogWithAgent() {
+    return [
+      catalogSource('openai', ['gpt-4']),
+      catalogSource('agent:claude', [{ id: 'claude-sonnet', thinking_options: ['low', 'high'] }], {
+        kind: 'agent',
+        provider_id: 'claude',
+        driver: '',
+      }),
+    ]
+  }
+
+  async function selectAgentHigh(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByTestId('pick-agent'))
+    await user.click(screen.getByRole('button', { name: /^Thinking:/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'High' }))
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'agent:claude')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
+  }
+
+  function failed503(): ApiError {
+    return new ApiError('offline', 503, 'Service Unavailable')
+  }
+
+  it('sends a rejected new-chat question from the source it was written with after a reload', async () => {
+    mockCatalogSources = catalogWithAgent()
+    mockChatModels = []
+    vi.mocked(startSessionTurn).mockRejectedValueOnce(failed503())
+    const user = userEvent.setup()
+    const initial = { model: 'gpt-4', provider: 'openai', thinking: '' }
+    const view = render(<SelectionHost initial={initial} noteId="note-a" />)
+    await ready()
+    await selectAgentHigh(user)
+    await ask(user, 'agent question')
+    expect(await screen.findByText('offline')).toBeInTheDocument()
+    expect(readUnsent('new/note-a')[0].source).toEqual({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+    view.unmount()
+
+    const reloaded = render(<SelectionHost initial={initial} noteId="note-a" />)
+    await ready()
+    await restoreFirstUnsent(user)
+    const input = screen.getByPlaceholderText('Ask anything...')
+    await waitFor(() => expect(input).toHaveValue('agent question'))
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'agent:claude')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
+
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(startSessionTurn).toHaveBeenCalledTimes(2))
+    expect(requestAt(1)).toMatchObject({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+      userMessage: { content: 'agent question' },
+    })
+    const endpointCalls = vi.mocked(startSessionTurn).mock.calls.filter(([, request]) => request.provider === 'openai')
+    expect(endpointCalls).toHaveLength(0)
+    reloaded.unmount()
+  })
+
+  it('retries a rejected submission with the same source and turn id', async () => {
+    mockCatalogSources = catalogWithAgent()
+    mockChatModels = []
+    vi.mocked(startSessionTurn).mockRejectedValueOnce(failed503())
+    const user = userEvent.setup()
+    const initial = { model: 'claude-sonnet', provider: 'agent:claude', thinking: 'high' }
+    render(<SelectionHost initial={initial} noteId="note-a" />)
+    await ready()
+    await ask(user, 'retry me')
+    expect(await screen.findByText('offline')).toBeInTheDocument()
+    expect(requestAt(0)).toMatchObject({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+
+    expect(readUnsent('new/note-a')[0].source).toEqual({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(startSessionTurn).toHaveBeenCalledTimes(2))
+    expect(requestAt(1)).toMatchObject({
+      turnId: requestAt(0).turnId,
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+  })
+
+  it('retries a rejected submission from a source chosen after the failure', async () => {
+    mockCatalogSources = catalogWithAgent()
+    mockChatModels = []
+    vi.mocked(startSessionTurn).mockRejectedValueOnce(failed503())
+    const user = userEvent.setup()
+    const initial = { model: 'gpt-4', provider: 'openai', thinking: '' }
+    render(<SelectionHost initial={initial} noteId="note-a" />)
+    await ready()
+    await ask(user, 'switch source')
+    expect(await screen.findByText('offline')).toBeInTheDocument()
+    const turnId = requestAt(0).turnId
+
+    await selectAgentHigh(user)
+    expect(readUnsent('new/note-a')[0].source).toEqual({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(startSessionTurn).toHaveBeenCalledTimes(2))
+    expect(requestAt(1)).toMatchObject({
+      turnId,
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+  })
+
+  it('retries a failed answer of a saved conversation from its saved source', async () => {
+    mockCatalogSources = catalogWithAgent()
+    mockChatModels = []
+    ;(getSessionsForNote as Mock).mockResolvedValue([summary('s1')])
+    ;(getSession as Mock).mockResolvedValue(
+      storedSession('s1', {
+        model: 'claude-sonnet',
+        provider: 'agent:claude',
+        thinking: 'high',
+        messages: [
+          { id: 'q1', role: 'user', content: 'question of s1', timestamp: new Date(), parentId: null },
+          {
+            id: 'a1',
+            role: 'assistant',
+            content: '',
+            timestamp: new Date(),
+            parentId: 'q1',
+            status: 'failed',
+            error: 'Proxy error: 503',
+          },
+        ],
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <SelectionHost
+        initial={{ model: 'gpt-4', provider: 'openai', thinking: '' }}
+        noteId="note-a"
+      />,
+    )
+    await screen.findByText('question of s1')
+    await waitFor(() =>
+      expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'agent:claude'),
+    )
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
+    await user.click(await screen.findByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(startSessionTurn).toHaveBeenCalledTimes(1))
+    expect(requestAt(0)).toMatchObject({
+      model: 'claude-sonnet',
+      provider: 'agent:claude',
+      thinking: 'high',
+    })
+    const endpointCalls = vi.mocked(startSessionTurn).mock.calls.filter(([, request]) => request.provider === 'openai')
+    expect(endpointCalls).toHaveLength(0)
+  })
+
+  it('puts an unsent question back with its own source over the conversation source', async () => {
+    mockCatalogSources = catalogWithAgent()
+    mockChatModels = []
+    ;(getSessionsForNote as Mock).mockResolvedValue([summary('s1')])
+    ;(getSession as Mock).mockResolvedValue(
+      storedSession('s1', { model: 'gpt-4', provider: 'openai', thinking: '' }),
+    )
+    saveUnsent('conversation/s1', {
+      turnId: 'turn-source',
+      questionId: 'q-unsent',
+      conversationId: 's1',
+      text: 'queued with agent',
+      quote: null,
+      attachments: [],
+      source: { model: 'claude-sonnet', provider: 'agent:claude', thinking: 'high' },
+      savedAt: 1,
+    })
+    const user = userEvent.setup()
+    render(
+      <SelectionHost
+        initial={{ model: 'gpt-4', provider: 'openai', thinking: '' }}
+        noteId="note-a"
+      />,
+    )
+    await screen.findByText('answer of s1')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'openai')
+
+    await restoreFirstUnsent(user)
+    await waitFor(() => expect(screen.getByPlaceholderText('Ask anything...')).toHaveValue('queued with agent'))
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'agent:claude')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
+  })
+
+  it('keeps an unavailable source of an unsent question and blocks sending', async () => {
+    mockCatalogSources = [catalogSource('openai', ['gpt-4'])]
+    mockChatModels = []
+    saveUnsent('new/note-a', {
+      turnId: 'turn-missing',
+      questionId: 'q-missing',
+      conversationId: '',
+      text: 'from a removed agent',
+      quote: null,
+      attachments: [],
+      source: { model: 'retired-model', provider: 'gone', thinking: 'high' },
+      savedAt: 1,
+    })
+    const user = userEvent.setup()
+    render(
+      <SelectionHost
+        initial={{ model: 'gpt-4', provider: 'openai', thinking: '' }}
+        noteId="note-a"
+      />,
+    )
+    await ready()
+    await restoreFirstUnsent(user)
+    await waitFor(() => expect(screen.getByPlaceholderText('Ask anything...')).toHaveValue('from a removed agent'))
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-provider', 'gone')
+    expect(screen.getByTestId('selected-model')).toHaveAttribute('data-thinking', 'high')
+    expect(screen.getByRole('alert')).toHaveTextContent('Source removed · Choose another model.')
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   })
 })

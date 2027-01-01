@@ -215,6 +215,25 @@ def test_mastery_undo_retries_and_rejects_later_changes(api):
             assert restored.json()[key] == expected[key]
 
 
+def test_mastery_level_follows_marking_resetting_and_undoing(api):
+    client, _ = api
+    point = create_point(client)
+    url = f"{PREFIX}/points/{point['id']}/mastery"
+    assert point["mastery_level"] == "low"
+
+    marked = client.post(url, json={"action": "mark_mastered"}).json()
+    assert marked["mastery_level"] == "mastered"
+    reset = client.post(url, json={"action": "reset"}).json()
+    assert reset["mastery_level"] == "low"
+
+    back_to_mastered = client.post(f"{url}/undo", json=reset["undo"])
+    assert back_to_mastered.status_code == 200
+    assert back_to_mastered.json()["mastery_level"] == "mastered"
+    back_to_low = client.post(f"{url}/undo", json=marked["undo"])
+    assert back_to_low.status_code == 200
+    assert back_to_low.json()["mastery_level"] == "low"
+
+
 def test_mastery_undo_validates_state(api):
     client, _ = api
     url = f"{PREFIX}/points/{create_point(client)['id']}/mastery"

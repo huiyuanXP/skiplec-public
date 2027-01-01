@@ -12,6 +12,7 @@ import {
   type RunResponse,
   type RunStatus,
   type RunStatusResponse,
+  type ToolResult,
 } from './protocol.js'
 import type { ChildRegistry } from './process-tree.js'
 import { reapRecordedChildren, terminateProcessTree } from './process-tree.js'
@@ -22,12 +23,18 @@ const RECENT_LIMIT = 100
 // Keep finished results briefly in memory so callers can fetch them by run_id after a dropped connection.
 export const RESULT_TTL_MS = 60 * 60_000
 
+interface PendingToolCall {
+  resolve(result: ToolResult): void
+  reject(error: Error): void
+}
+
 interface ActiveRun {
   entry: RunStatusResponse
   controller: AbortController
   promise: Promise<RunResponse>
   startedMs: number
   children: Set<number>
+  pendingTools: Map<string, PendingToolCall>
 }
 
 export interface RunManagerOptions {
@@ -43,6 +50,7 @@ export interface StartRunOptions {
   client?: ClientIdentity
   onActive?: (runId: string) => void
   onText?: (delta: string) => void
+  onToolCall?: (call: { call_id: string; name: string; arguments: Record<string, unknown> }) => void
 }
 
 function statusForError(error: DaemonError): RunStatus {
@@ -130,14 +138,49 @@ export class RunManager {
 
     let timer: NodeJS.Timeout | undefined = undefined
     const runChildren = new Set<number>()
+    const pendingTools = new Map<string, PendingToolCall>()
+    const rejectPendingTools = (error: Error): void => {
+      for (const pending of pendingTools.values()) pending.reject(error)
+      pendingTools.clear()
+    }
     const abortPromise = new Promise<never>((_, reject) => {
       if (controller.signal.aborted) {
         reject(abortToError(controller.signal.reason))
         return
       }
-      controller.signal.addEventListener('abort', () => reject(abortToError(controller.signal.reason)), { once: true })
+      controller.signal.addEventListener(
+        'abort',
+        () => {
+          rejectPendingTools(abortToError(controller.signal.reason))
+          reject(abortToError(controller.signal.reason))
+        },
+        { once: true },
+      )
     })
     abortPromise.catch(() => undefined)
+    const toolNames = new Set((req.tools ?? []).map((tool) => tool.name))
+    const callTool =
+      req.tools?.length && startOptions.onToolCall
+        ? async (name: string, args: Record<string, unknown>): Promise<ToolResult> => {
+            if (!toolNames.has(name)) {
+              return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], is_error: true }
+            }
+            if (controller.signal.aborted) throw abortToError(controller.signal.reason)
+            const callId = crypto.randomUUID()
+            const resultPromise = new Promise<ToolResult>((resolve, reject) => {
+              pendingTools.set(callId, { resolve, reject })
+            })
+            // The provider owns the promise; mark rejections handled once the provider stops caring.
+            resultPromise.catch(() => undefined)
+            try {
+              startOptions.onToolCall?.({ call_id: callId, name, arguments: args })
+            } catch (error) {
+              pendingTools.delete(callId)
+              throw error
+            }
+            return resultPromise
+          }
+        : undefined
     const cleanupChildren = async (): Promise<void> => {
       const pids = [...runChildren]
       await Promise.all(
@@ -160,6 +203,10 @@ export class RunManager {
           maxTurns: req.max_turns ?? 1,
           ...(req.images?.length ? { images: req.images } : {}),
           ...(startOptions.onText ? { onText: startOptions.onText } : {}),
+          ...(req.mode ? { mode: req.mode } : {}),
+          ...(req.tools ? { tools: req.tools } : {}),
+          ...(callTool ? { callTool } : {}),
+          ...(req.session ? { session: req.session } : {}),
           signal: controller.signal,
           registerChild: (pid) => {
             runChildren.add(pid)
@@ -185,6 +232,9 @@ export class RunManager {
           ...(result.structured_output !== undefined ? { structured_output: result.structured_output } : {}),
           ...(startOptions.client ? { client_identity: startOptions.client } : {}),
           ...(result.provider_meta ? { provider_meta: result.provider_meta } : {}),
+          ...(result.harness_session_id && req.session
+            ? { session: { id: req.session.id, harness_session_id: result.harness_session_id } }
+            : {}),
         }
         entry.status = 'completed'
         entry.finished_at = new Date(this.now()).toISOString()
@@ -243,12 +293,20 @@ export class RunManager {
         throw daemonError
       } finally {
         if (timer) clearTimeout(timer)
+        rejectPendingTools(new DaemonError('cancelled', 'Run ended before the tool result arrived'))
         if (runChildren.size) await cleanupChildren()
         this.active.delete(runId)
       }
     })
 
-    const activeRun: ActiveRun = { entry, controller, promise: runPromise, startedMs, children: runChildren }
+    const activeRun: ActiveRun = {
+      entry,
+      controller,
+      promise: runPromise,
+      startedMs,
+      children: runChildren,
+      pendingTools,
+    }
     this.active.set(runId, activeRun)
     timer = setTimeout(() => {
       if (!controller.signal.aborted) controller.abort('timeout')
@@ -258,6 +316,14 @@ export class RunManager {
     // Mark rejections as handled for callers that only await cancel(); the HTTP route still receives the error.
     runPromise.catch(() => undefined)
     return runPromise
+  }
+
+  resolveTool(runId: string, callId: string, result: ToolResult): boolean {
+    const pending = this.active.get(runId)?.pendingTools.get(callId)
+    if (!pending) return false
+    this.active.get(runId)?.pendingTools.delete(callId)
+    pending.resolve(result)
+    return true
   }
 
   getStatus(runId: string): RunStatusResponse | undefined {

@@ -14,6 +14,7 @@ With Node dependencies installed at the repository root and Docker running, run 
 | --- | --- | --- |
 | `sdk/operations.json` | Operation catalog, input schemas and type definitions shared by both clients | Declarations live in the backend domain modules; export logic is in [export_sdk.py](../backend/scripts/export_sdk.py) |
 | `sdk/ts/client/src/` | `operations.gen.ts` provides types and the background job set; `definitions.gen.ts` provides names, descriptions and tool argument schemas | `client.ts` handles requests and errors; `index.ts` re-exports. The in-repo alias is `@skiplec/client` |
+| `sdk/ts/plugin/` | — | `@skiplec/plugin` holds the registration functions, types and `ctx.skiplec` declaration; `@skiplec/plugin/components` holds the shared components that lazily loaded panels import; `client.ts` provides the per-plugin browser client. The in-repo alias is `@skiplec/plugin` |
 | `sdk/python/skiplec_sdk/` | `operations_gen.py` provides TypedDicts, the background job set and `call` overloads | `client.py` handles requests and errors; `__init__.py` exports `OperationClient` and `OperationError`. `contributions.py` and `plugin.py` provide plugin declarations and helpers for calling operations |
 
 After changing declarations or the generator, regenerate and commit the changes to all four generated files in the table together. The [test map](../docs/testing.md#ci-ladder) explains how CI checks the generated output.
@@ -56,6 +57,56 @@ PYTHON
 The [example plugin](../plugins/README.md) uses `client(ctx).call(name, input)` inside an MCP tool. The host supplies the Python client with an in-process transport and a plugin token for the current call. In [plugin.py](python/skiplec_sdk/plugin.py), `operation_meta(scope, undo)` builds tool metadata and `contribute(server, contributions)` publishes [contributions](python/skiplec_sdk/contributions.py). A failed kernel call raises `PluginOperationError`, a subclass of both `OperationError` and MCP `ToolError`.
 
 The host registers public tools and tasks at process startup. Generated types and job lists cover only `operations.json`. To start a dynamic job, call `job.start` explicitly with the plugin-prefixed `operation` and its `input`. See [Background jobs](../backend/app/plugin_host/README.md#background-jobs).
+
+## Browser plugins
+
+A browser plugin is the `plugins/<id>/client.tsx` entry of a plugin. Its two entry points split what loads with the first screen from what a panel loads on demand:
+
+- `@skiplec/plugin` enters the first screen and holds the registration helpers and types the first screen needs.
+- `@skiplec/plugin/components` holds the shared components that lazily loaded panels import, so they load with the panel chunk.
+
+Each optional client plugin loads in its own isolated Cordis context with its own `ctx.skiplec` client ([pluginHost.ts](../frontend/platform/pluginHost.ts)). Writing documents, calling models and starting Agent sessions run in the plugin's server tools; the browser triggers them with `call`, so the gateway records their usage under the plugin.
+
+| Member | Use |
+| --- | --- |
+| `id` | The plugin ID |
+| `call(tool, input?, options?)` | Calls the server tool at `/operations/<id>.<tool>`; `options.signal` aborts the request |
+| `startJob(task, input?)` | Starts one of the plugin's background tasks through `job.start` |
+| `documents` | `list`, `get`, `history`, `export` and `delete` on this plugin's documents |
+| `agent` | `get`, `cancel` and `follow` on this plugin's Agent turns; `follow` polls until the turn ends and passes each batch of new events to `onEvents` |
+| `operations` | Calls kernel Operations with the signed-in user's permissions |
+
+`registerMessages(ctx, messages)` adds a plugin's own strings as `{ en: {...}, zh: {...} }` to the default namespace used by the interface. Unloading the plugin removes the keys it added; a key the kernel already provides keeps the kernel text.
+
+A failed operation throws `OperationError` and an aborted call or `follow` throws `AbortError`.
+
+This `client.tsx` for a plugin with ID `example` registers one panel and calls `example.suggest_questions` from the panel:
+
+```tsx
+import type { Context } from '@deepseek-ai/cordis'
+import { ListChecks } from 'lucide-react'
+import { registerWorkbenchPanel, type PluginClient, type WorkbenchPanelOwner } from '@skiplec/plugin'
+
+export const inject = ['slots']
+
+function QuestionsPanel({ note, skiplec }: WorkbenchPanelOwner & { skiplec: PluginClient }) {
+  const suggest = () =>
+    skiplec.call('suggest_questions', {
+      note_id: note.taskId,
+      note_title: note.title,
+      note_file: note.resourceScope?.file_name,
+    })
+  return <button type="button" onClick={() => void suggest()}>Suggest questions</button>
+}
+
+export function apply(ctx: Context): void {
+  registerWorkbenchPanel(ctx, {
+    id: 'example-questions', labelKey: 'Example', icon: ListChecks, defaultSlot: 'right', order: 1,
+    component: QuestionsPanel as never,
+    inject: () => ({ skiplec: ctx.skiplec }),
+  })
+}
+```
 
 ## Background jobs and errors
 

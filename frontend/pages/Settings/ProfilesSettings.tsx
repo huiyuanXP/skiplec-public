@@ -577,7 +577,7 @@ export function ProfilesSettings({ active = true }: { active?: boolean } = {}): 
                 className={cn(controlField, 'min-h-24 py-2')}
               />
               <p id="profile-form-session-fields" className="text-muted-foreground">
-                {t('Mode, Thinking and System prompt apply only in Agent sessions.')}
+                {t('Mode and System prompt apply in Chat and Vibe Study. Thinking sets the default thinking effort.')}
               </p>
             </div>
             {formError && (

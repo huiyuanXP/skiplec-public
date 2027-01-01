@@ -6,13 +6,21 @@ import * as Renderer from '@deepseek-ai/dsh-client-ui-renderer'
 import { SLOT_DECLARATIONS, type SlotRender } from '../platform/slots'
 import { coreCatalogPlugin, coreFeaturePlugins, rootHooksPlugin } from '../platform/corePlugins'
 import { installAbsentSessionScope, provideModuleService } from '../platform/modules'
-import { pluginIdFromPath } from '../platform/boot'
+import { pluginIdFromPath } from '../platform/optionalPlugins'
 
 interface OptionalModule {
   apply?: (ctx: Context) => void
 }
 
 const optionalModules = import.meta.glob('../../plugins/*/client.tsx', { eager: true }) as Record<string, OptionalModule>
+const optionalManifests = import.meta.glob<{ skiplec?: { defaultEnabled?: boolean } }>(
+  '../../plugins/*/package.json',
+  { eager: true, import: 'default' },
+)
+const optionalDefaults: Record<string, boolean> = {}
+for (const [path, manifest] of Object.entries(optionalManifests)) {
+  optionalDefaults[pluginIdFromPath(path)] = manifest?.skiplec?.defaultEnabled ?? true
+}
 
 export interface SlotPropsBundle {
   renderSlot: SlotRender
@@ -103,9 +111,11 @@ export function createSyncSlotsContext(
   ctx.slots.register({ name: 'root', children: SLOT_DECLARATIONS } as never, rootComponent as never)
   for (const plugin of coreFeaturePlugins) plugin.apply(ctx)
   if (options.optional !== false) {
-    const disabled = new Set(options.disabledPlugins ?? [])
+    const disabled = options.disabledPlugins === undefined ? null : new Set(options.disabledPlugins)
     for (const [path, module] of Object.entries(optionalModules)) {
-      if (disabled.has(pluginIdFromPath(path))) continue
+      const id = pluginIdFromPath(path)
+      const off = disabled ? disabled.has(id) : optionalDefaults[id] === false
+      if (off) continue
       module.apply?.(ctx)
     }
   }

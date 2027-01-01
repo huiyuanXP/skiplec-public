@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.auth.dependencies import CurrentUser
-from app.kernel import artifacts
+from app.kernel import artifacts, plugin_registry
 from app.kernel import operations as ops
 from app.kernel.history_usage import StoredFiles
 from app.kernel.rewind_registry import register_rewind_prefix
@@ -50,11 +50,15 @@ def _summary(row: Row, artifact: artifacts.Artifact | None = None) -> Row:
     )
 
 
-def list_documents(caller: ops.OperationCaller, *, link: str | None, **filters: Any) -> Row:
+def list_documents(caller: ops.OperationCaller, *, plugin_id: str | None, link: str | None, **filters: Any) -> Row:
+    if caller.plugin_id is not None:
+        if plugin_id is not None and plugin_id != caller.plugin_id:
+            raise ops.OperationError("forbidden", 403, "A plugin can only list its own documents")
+        plugin_id = caller.plugin_id
     with _transaction() as tx:
         rows, total = index.list_documents(
             tx, caller.user.clerk_user_id, _workspace(caller.user.username),
-            plugin_id=caller.plugin_id, link=_parse(link) if link else None, **filters,
+            plugin_id=plugin_id, link=_parse(link) if link else None, **filters,
         )
     return {"documents": [_summary(row) for row in rows], "total": total}
 
@@ -180,6 +184,11 @@ def _write(user: CurrentUser, kind: str, key: str, row: Row | None, content: Row
         updated = index.find(tx, owner, document_id)
         if not updated or not updated["visible"]:
             raise _in_trash()
+        plugin = plugin_registry.get_plugin(kind.split(".")[1])
+        if plugin is not None:
+            titles = {lang: entry["title"] for lang, entry in plugin.text.items() if entry.get("title")}
+            if titles:
+                index.save_titles(tx, plugin.id, titles)
         saved.update(updated)
 
     try:

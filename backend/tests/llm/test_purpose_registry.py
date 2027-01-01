@@ -33,7 +33,7 @@ print("CATALOG=" + json.dumps({"before": before, "after": after}))
 
 
 def test_kernel_purposes_are_registered_with_their_model_rule():
-    assert get_purpose("chat") == PurposeDefinition("chat", needs="tools")
+    assert get_purpose("chat") == PurposeDefinition("chat", needs="session")
     assert get_purpose("note_generation") == PurposeDefinition(
         "note_generation", platform_note_models=True
     )
@@ -113,5 +113,5 @@ def test_worker_and_api_share_the_purpose_catalog():
 
     assert {"cheatsheet", "vibe_study"} <= before.keys()
     assert before["cheatsheet"]["platform_note_models"]
-    assert before["vibe_study"]["needs"] == "tools"
+    assert before["vibe_study"]["needs"] == "session"
     assert before == kernel_after

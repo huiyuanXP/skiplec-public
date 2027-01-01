@@ -13,6 +13,7 @@ import { retellSession } from './vibeSessions'
 import { MarkdownRenderer } from '../MarkdownRenderer'
 import { plainSourceMarkers } from './sourceMarkers'
 import { RetellComparison } from './RetellComparison'
+import { RetrySourceHint } from './RetrySourceHint'
 import { useAgentTurns, useObservable, useVibeRuntime } from './vibeRuntime'
 import { contentLanguage } from '@/lib/contentLanguage'
 
@@ -66,6 +67,7 @@ export function RetellBox({
   const session = retellSession(retellId)
   const turn = useAgentTurns(session)[0]
   const input = turn?.kind === 'retell' ? turn.input : null
+  const runContext = turn?.error ? (turn.context ?? context) : context
   const text = doc.touched ? doc.text : (input?.retelling ?? doc.text)
   const { judged } = doc
   const judging = !!turn && !turn.error
@@ -95,14 +97,14 @@ export function RetellBox({
 
   const submit = () => {
     const retelling = text.trim().slice(0, MAX_RETELL_CHARS)
-    if (!context || !retelling || unsaved || judging) return
+    if (!runContext || !retelling || unsaved || judging) return
     setShowOriginal(false)
     const language = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase()
     agents.prompt(session, {
       id: 'retell',
       lock: 'retell',
       kind: 'retell',
-      context,
+      context: runContext,
       input: { mode, target: targetValue, retelling, language: language.startsWith('zh') ? 'zh' : 'en' },
     })
   }
@@ -166,15 +168,18 @@ export function RetellBox({
             </div>
           )}
           {phase === 'failed' && turn?.error && (
-            <p role="alert" className="break-words text-sm text-destructive">
-              {explainError(turn.error, t)}
-            </p>
+            <div className="space-y-1">
+              <p role="alert" className="break-words text-sm text-destructive">
+                {explainError(turn.error, t)}
+              </p>
+              <RetrySourceHint context={runContext} current={context} />
+            </div>
           )}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               className={controlPrimaryButton}
-              disabled={!context || !text.trim() || unsaved || judging}
+              disabled={!runContext || !text.trim() || unsaved || judging}
               onClick={submit}
             >
               {judging && <Loader2 aria-hidden="true" className="animate-spin" />}

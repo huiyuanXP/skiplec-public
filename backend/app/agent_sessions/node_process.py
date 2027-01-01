@@ -20,11 +20,16 @@ CLI = AGENTS_CLI_PATH.with_name("sessionCli.ts")
 IDLE_SECONDS = 600.0
 
 
-def session_input(plan: TurnPlan, gateway: dict[str, str], token: str | None) -> dict[str, Any]:
+def plan_tools(plan: TurnPlan) -> list[dict[str, Any]]:
     tools = []
     for tool in plan.tools:
         op = ops._registry[tool.operation]
         tools.append({**asdict(tool), "description": op.description, "input_schema": op.input.model_json_schema()})
+    return tools
+
+
+def session_input(plan: TurnPlan, gateway: dict[str, str], token: str | None) -> dict[str, Any]:
+    tools = plan_tools(plan)
     model: dict[str, Any] = {
         "id": plan.model,
         "accepts_images": plan.accepts_images,

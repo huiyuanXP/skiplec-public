@@ -84,7 +84,7 @@ Markdown 在 `NoteContentPanel` 转换后进入 `TiptapEditor`；自动保存、
 
 ## 知识点与掌握度
 
-笔记里的术语成为用户的知识点（`backend/app/learning/`）。正文加载时前端把可见文本发给 `/api/knowledge/match`，后端用同一个文本定位核心（`source_match.py`）在用户的知识点里做整词匹配，零模型成本；返回的偏移由前端映回 DOM Range，用 CSS Custom Highlight API 只绘制掌握度低于 100 的术语，完全掌握的词到复习日也不画高亮。新建知识点保留持有同一术语的原知识点，编辑带读到的内容版本，CSV 导入默认保留已有内容；冲突由用户在对话框里决定。作答来自章末小测、Vibe Study 复述与 Operation `knowledge.record_answer`：前两者的题目、答案与判定由服务端持有（选择题与数值题确定性判分，开放题与复述由模型判定、服务端核对引文后得出对错）；后者由调用方给出题目与答案键，选择题与数值题由服务端判分，开放题采用调用方的判定。`KnowledgeService` 用服务器时间计算掌握度与下次复习，并与作答证据在一个事务里写入；`KnowledgeStore` 协议有 SQLAlchemy 与 Data API 两个实现，按 `PERSISTENCE_BACKEND` 选择。模块合同见 [learning](../backend/app/learning/README.zh-CN.md)。
+笔记里的术语成为用户的知识点（`backend/app/learning/`）。正文加载时前端把可见文本发给 `/api/knowledge/match`，后端用同一个文本定位核心（`source_match.py`）在用户的知识点里做整词匹配，零模型成本；返回的偏移由前端映回 DOM Range，用 CSS Custom Highlight API 绘制服务端标记 `needs_attention` 的术语，完全掌握的词恢复普通正文，复习到期时重新标出。新建知识点保留持有同一术语的原知识点，编辑带读到的内容版本，CSV 导入默认保留已有内容；冲突由用户在对话框里决定。作答来自章末小测、Vibe Study 复述与 Operation `knowledge.record_answer`：前两者的题目、答案与判定由服务端持有（选择题与数值题确定性判分，开放题与复述由模型判定、服务端核对引文后得出对错）；后者由调用方给出题目与答案键，选择题与数值题由服务端判分，开放题采用调用方的判定。`KnowledgeService` 用服务器时间计算掌握度与下次复习，并与作答证据在一个事务里写入；`KnowledgeStore` 协议有 SQLAlchemy 与 Data API 两个实现，按 `PERSISTENCE_BACKEND` 选择。模块合同见 [learning](../backend/app/learning/README.zh-CN.md)。
 
 ## 流式问答
 

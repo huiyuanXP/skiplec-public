@@ -26,7 +26,7 @@ This glossary defines the business meaning of study materials, notes, the platfo
 
 **Knowledge Point (知识点)**: a term the user is learning, with a type (memory / concept / procedure / design), a mastery score from 0 to 100, answering evidence and a review schedule; terms that normalize to the same string under one user are the same knowledge point.
 
-**Mastery (掌握度)**: a score computed from the recency-weighted accuracy of recent answers and a long-term evidence cap; 100 means mastered, at which point the note body no longer highlights it and due reviews draw no highlight, while `/knowledge` and `/review` remind you.
+**Mastery (掌握度)**: a score computed from the recency-weighted accuracy of recent answers and a long-term evidence cap; 100 means mastered, at which point the note body returns to plain text and highlights it again when its review is due, while `/knowledge` and `/review` list due cards.
 
 **Cheat Sheet (速查表)**: exam and review reference material written for a note or a course; knowledge points with low mastery are written in detail, those close to 100 keep only an outline and formula triggers, and knowledge points whose review is due re-enter the sheet; saved as a Markdown file in the user's namespace.
 

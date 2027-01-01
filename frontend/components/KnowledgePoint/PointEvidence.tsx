@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { contentLabel } from '@/lib/contentLabel'
-import type { KnowledgeErrorCause, KnowledgePointDetail } from '@/services/api/knowledgeApi'
+import type { KnowledgeAnswer, KnowledgeErrorCause, KnowledgePointDetail } from '@/services/api/knowledgeApi'
+import { ContentText } from '../ContentText'
 import { controlQuietButton, focusRing } from '../ui/controls'
+import { Tooltip } from '../ui/Tooltip'
 import { MistakesDialog } from './MistakesDialog'
 
 export const ERROR_CAUSE_LABELS: Record<KnowledgeErrorCause, string> = {
@@ -10,6 +12,67 @@ export const ERROR_CAUSE_LABELS: Record<KnowledgeErrorCause, string> = {
   misunderstanding: 'Misunderstanding',
   application_error: 'Application error',
   metacognitive_error: 'Metacognitive error',
+}
+
+export function Mistake({ answer }: { answer: KnowledgeAnswer }) {
+  const { t } = useTranslation()
+  return (
+    <div className="space-y-tight">
+      <p {...contentLabel(answer.stem)}>
+        <ContentText text={answer.stem} />
+      </p>
+      <p className="text-muted-foreground">
+        {t('Your answer')}:{' '}
+        <span {...contentLabel(answer.user_answer)}>
+          <ContentText text={answer.user_answer} />
+        </span>
+      </p>
+      <p className="text-muted-foreground">
+        {t('Correct answer')}:{' '}
+        <span {...contentLabel(answer.expected_answer)}>
+          <ContentText text={answer.expected_answer} />
+        </span>
+      </p>
+      {answer.error_cause && (
+        <p className="text-muted-foreground">{t(ERROR_CAUSE_LABELS[answer.error_cause])}</p>
+      )}
+    </div>
+  )
+}
+
+/** The most recent wrong answer that counts toward mastery. */
+export function LastMistake({ detail }: { detail: Pick<KnowledgePointDetail, 'answers'> }) {
+  const { t } = useTranslation()
+  const answer = detail.answers.filter((item) => !item.correct && item.counts_toward_mastery).at(-1)
+  if (!answer) return null
+  const title = t('Last mistake')
+  return (
+    <section aria-label={title} className="space-y-tight rounded-md bg-foreground/[0.04] p-2.5 text-xs">
+      <p className="font-medium">{title}</p>
+      <Mistake answer={answer} />
+    </section>
+  )
+}
+
+export function ReviewDue({
+  detail, onReview, disabled = false,
+}: {
+  detail: Pick<KnowledgePointDetail, 'mastery_level' | 'needs_attention'>
+  onReview: () => void
+  disabled?: boolean
+}) {
+  const { t } = useTranslation()
+  if (detail.mastery_level !== 'mastered' || !detail.needs_attention) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="font-medium">{t('Time to review')}</span>
+      <Tooltip>
+        <button type="button" className={controlQuietButton} disabled={disabled} onClick={onReview}>
+          {t('Review now')}
+        </button>
+      </Tooltip>
+    </div>
+  )
 }
 
 interface PointEvidenceProps {
@@ -27,10 +90,7 @@ export function PointEvidence({ detail, onChanged }: PointEvidenceProps) {
   return (
     <details className="space-y-row text-xs [overflow-wrap:anywhere]">
       <summary className={`cursor-pointer text-muted-foreground ${focusRing}`}>
-        <span className="float-right ml-2">
-          {detail.mastery === 100 && detail.needs_attention && <span className="mr-2">{t('Review due')}</span>}
-          {detail.mastery}%
-        </span>
+        <span className="float-right ml-2">{detail.mastery}%</span>
         {t('Mastery and mistakes')}
       </summary>
       <div
@@ -51,13 +111,7 @@ export function PointEvidence({ detail, onChanged }: PointEvidenceProps) {
               <ul className="space-y-row">
                 {mistakes.map((answer) => (
                   <li key={answer.id}>
-                    <p {...contentLabel(answer.stem)}>{answer.stem}</p>
-                    <p className="text-muted-foreground">
-                      {t('Your answer')}: {answer.user_answer} · {t('Correct answer')}: {answer.expected_answer}
-                    </p>
-                    {answer.error_cause && (
-                      <p className="text-muted-foreground">{t(ERROR_CAUSE_LABELS[answer.error_cause])}</p>
-                    )}
+                    <Mistake answer={answer} />
                   </li>
                 ))}
               </ul>

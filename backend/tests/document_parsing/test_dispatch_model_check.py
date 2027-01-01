@@ -381,7 +381,7 @@ def test_outline_regeneration_rejects_an_external_agent_before_any_model_call(ge
     assert response.status_code == 422, response.text
     body = response.json()
     assert body["error"]["code"] == "capability_unsupported"
-    assert "tool loop" in body["detail"]
+    assert "built-in agent" in body["detail"]
     assert task_manager.get_all_tasks(uid) == before
     model_calls.assert_not_called()
 

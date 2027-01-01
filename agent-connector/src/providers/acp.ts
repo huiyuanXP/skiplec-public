@@ -54,6 +54,11 @@ export const ACP_PROBE_TIMEOUT_MS = 20_000
 export const ACP_PROBE_FRESH_MS = 5 * 60 * 1000
 export const ACP_PROBE_RETRY_MS = 15_000
 const MAX_DENIED_TITLE_LENGTH = 200
+const RESUME_PRESERVED_FAILURE_CODES = new Set([
+  'provider_auth_error',
+  'provider_quota_exhausted',
+  'provider_rate_limited',
+])
 
 export interface AcpHomeFileSpec {
   relativePath: string
@@ -312,7 +317,7 @@ interface ParsedSession {
 }
 
 function acpCapabilities(images: boolean): ProviderCapabilities {
-  return { images, structured_output: 'prompted', streaming: true }
+  return { images, structured_output: 'prompted', streaming: true, sessions: true }
 }
 
 export function sanitizeAntigravitySettings(content: Buffer): Buffer {
@@ -649,6 +654,12 @@ function extractImageCapability(initResult: unknown): boolean {
   return promptCapabilities.image === true || capabilities.image === true
 }
 
+function extractLoadSessionCapability(initResult: unknown): boolean {
+  if (!isRecord(initResult)) return false
+  const capabilities = isRecord(initResult.agentCapabilities) ? initResult.agentCapabilities : {}
+  return capabilities.loadSession === true
+}
+
 function rpcErrorText(body: AcpRpcErrorBody): string {
   let dataText = ''
   if (body.data !== undefined) {
@@ -704,12 +715,16 @@ function probeFailureReason(label: string, error: unknown): string {
   return String(error)
 }
 
-// ACP has no switch that removes an agent's own tools, so the prompt says that none are available.
+// ACP has no switch that removes an agent's own tools, so the prompt states which tools are available.
 const ANSWER_DIRECTLY =
   'This session has no tools: file access, shell commands and web access are unavailable. Everything you need is in this message, so answer directly.'
 
-function buildPromptText(input: ProviderRunInput): string {
-  const sections: string[] = [ANSWER_DIRECTLY]
+function buildPromptText(input: ProviderRunInput, hasTools: boolean): string {
+  const toolNames = (input.tools ?? []).map((tool) => tool.name).join(', ')
+  const directive = hasTools
+    ? `Only the Skiplec tools (MCP server "skiplec") are available in this session: ${toolNames}. Your own file, shell and web access is unavailable. Use the Skiplec tools to read the course material when you need it, then answer.`
+    : ANSWER_DIRECTLY
+  const sections: string[] = [directive]
   if (input.systemPrompt && input.systemPrompt.trim()) sections.push(input.systemPrompt)
   if (input.prompt) sections.push(input.prompt)
   if (input.outputSchema) {
@@ -744,14 +759,60 @@ function acpUsage(raw: unknown): TokenUsage {
   })
 }
 
-function permissionTitle(params: unknown): string {
+/** Whether an ACP permission title names one of this run's Skiplec tools. */
+export function isSkiplecToolRequest(title: string, toolNames: readonly string[]): boolean {
+  const trimmed = title.trim()
+  if (!trimmed) return false
+  for (const rawName of toolNames) {
+    const name = rawName.trim()
+    if (!name) continue
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp(`^(?:mcp__)?skiplec(?:__|_|[./: ])${escaped}$`).test(trimmed)) return true
+    if (trimmed === `${name} (skiplec MCP Server)`) return true
+    if (trimmed === `skiplec: ${name}`) return true
+  }
+  return false
+}
+
+function permissionTitle(params: unknown, toolCallTitle?: (id: string) => string | undefined): string {
   const data = isRecord(params) ? params : {}
   const toolCall = isRecord(data.toolCall) ? data.toolCall : {}
-  const candidates = [toolCall.title, toolCall.kind, data.kind]
+  const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
+  const candidates = [
+    toolCallId && toolCallTitle ? toolCallTitle(toolCallId) : undefined,
+    toolCall.title,
+    toolCall.kind,
+    data.kind,
+  ]
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
   }
   return 'tool call'
+}
+
+function isSkiplecPermissionRequest(
+  params: unknown,
+  toolNames: readonly string[],
+  toolCallTitle: (id: string) => string | undefined,
+): boolean {
+  if (!toolNames.length) return false
+  const data = isRecord(params) ? params : {}
+  const toolCall = isRecord(data.toolCall) ? data.toolCall : {}
+  const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined
+  if (rawInput && typeof rawInput.ServerName === 'string') {
+    if (rawInput.ServerName !== 'skiplec' || typeof rawInput.ToolName !== 'string') return false
+    const toolName = rawInput.ToolName.trim()
+    return Boolean(toolName) && toolNames.some((name) => name.trim() === toolName)
+  }
+  const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
+  const candidates = [
+    toolCallId ? toolCallTitle(toolCallId) : undefined,
+    toolCall.title,
+    toolCall.kind,
+  ]
+  return candidates.some(
+    (candidate) => typeof candidate === 'string' && isSkiplecToolRequest(candidate, toolNames),
+  )
 }
 
 function respondToServerRequest(
@@ -760,15 +821,32 @@ function respondToServerRequest(
   id: string | number,
   method: string,
   params: unknown,
-  onDenied: (title: string) => void,
-  log: Logger,
+  policy: {
+    toolNames?: readonly string[]
+    toolCallTitle?: (toolCallId: string) => string | undefined
+    onDenied: (title: string) => void
+    log: Logger
+  },
 ): void {
+  const lookupTitle = policy.toolCallTitle ?? (() => undefined)
   if (method === 'session/request_permission') {
-    const title = redactText(permissionTitle(params), MAX_DENIED_TITLE_LENGTH)
-    onDenied(title)
-    log('tool_permission_denied', { provider, method, tool: title })
     const data = isRecord(params) ? params : {}
     const options = Array.isArray(data.options) ? data.options.filter(isRecord) : []
+    if (isSkiplecPermissionRequest(params, policy.toolNames ?? [], lookupTitle)) {
+      const allowOption =
+        options.find((option) => option.kind === 'allow_once') ??
+        options.find((option) => option.kind === 'allow_always')
+      const allowId = allowOption && typeof allowOption.optionId === 'string' ? allowOption.optionId : undefined
+      if (allowId) {
+        const title = redactText(permissionTitle(params, lookupTitle), MAX_DENIED_TITLE_LENGTH)
+        policy.log('tool_permission_allowed', { provider, method, tool: title })
+        connection.reply(id, { outcome: { outcome: 'selected', optionId: allowId } })
+        return
+      }
+    }
+    const title = redactText(permissionTitle(params, lookupTitle), MAX_DENIED_TITLE_LENGTH)
+    policy.onDenied(title)
+    policy.log('tool_permission_denied', { provider, method, tool: title })
     const chosen =
       options.find((option) => option.kind === 'reject_once') ??
       options.find((option) => option.kind === 'reject_always')
@@ -777,7 +855,7 @@ function respondToServerRequest(
     else connection.reply(id, { outcome: { outcome: 'cancelled' } })
     return
   }
-  log('server_request_rejected', { provider, method })
+  policy.log('server_request_rejected', { provider, method })
   connection.replyError(id, -32601, `Method not found: ${method}`)
 }
 
@@ -822,7 +900,8 @@ export class AcpProvider implements AgentProvider {
     const models = base.models.length > 0 ? base.models : this.cached.models
     const thinkingOptions =
       base.thinking_options.length > 0 ? base.thinking_options : this.cached.thinking_options
-    const modes = base.modes.length > 0 ? base.modes : this.cached.modes
+    // A run accepts only the modes its live session offers, so a successful probe publishes the session's modes.
+    const modes = this.cached.status.available ? this.cached.modes : base.modes
     return describeProvider(
       { ...base, models, modes, thinking_options: thinkingOptions },
       this.cached.status,
@@ -861,7 +940,13 @@ export class AcpProvider implements AgentProvider {
     }
     const sandbox = await createProviderSandbox(this.sandboxOptions(resolution.value, hostEnv, input))
     try {
-      return await this.runInSandbox(input, resolution.value, sandbox)
+      const result = await this.runInSandbox(input, resolution.value, sandbox)
+      if (input.session && result.harness_session_id) {
+        if (!(await sandbox.saveSession(result.harness_session_id))) {
+          delete result.harness_session_id
+        }
+      }
+      return result
     } finally {
       await sandbox.cleanup()
     }
@@ -934,10 +1019,15 @@ export class AcpProvider implements AgentProvider {
       credentialName: 'credentials.json',
       ...(input
         ? {
+            stateDir: this.config.stateDir,
             inputFiles: {
               'prompt.txt': input.prompt,
               ...(input.systemPrompt ? { 'system_prompt.txt': input.systemPrompt } : {}),
             },
+            ...(input.tools && input.tools.length > 0 && input.callTool
+              ? { tools: { list: input.tools, call: input.callTool } }
+              : {}),
+            ...(input.session ? { session: input.session } : {}),
           }
         : {}),
       ...(this.config.platform ? { platform: this.config.platform } : {}),
@@ -1029,7 +1119,10 @@ export class AcpProvider implements AgentProvider {
       })
       if (connection.pid) active.pid = connection.pid
       connection.onServerRequest = (id, method, params) => {
-        respondToServerRequest(this.name, connection as AcpConnection, id, method, params, () => undefined, () => undefined)
+        respondToServerRequest(this.name, connection as AcpConnection, id, method, params, {
+          onDenied: () => undefined,
+          log: () => undefined,
+        })
       }
       const initResult = await race(
         connection.request('initialize', { protocolVersion: 1, clientCapabilities: {} }),
@@ -1106,37 +1199,42 @@ export class AcpProvider implements AgentProvider {
     let aborted = false
     let writeLimitError: DaemonError | undefined
     let sessionId: string | undefined
+    let promptSent = false
     let currentMessageId: string | undefined
     let currentMessageText = ''
     let failureNoticeText: string | undefined
     const deniedActions: string[] = []
+    const toolCallTitles = new Map<string, string>()
+    const toolNames = sandbox.toolServer ? (input.tools ?? []).map((tool) => tool.name) : []
     const startNewTextSegment = (): void => {
       currentMessageId = undefined
       currentMessageText = ''
     }
 
     connection.onServerRequest = (id, method, params) => {
-      respondToServerRequest(
-        this.name,
-        connection,
-        id,
-        method,
-        params,
-        (title) => {
+      respondToServerRequest(this.name, connection, id, method, params, {
+        toolNames,
+        toolCallTitle: (toolCallId) => toolCallTitles.get(toolCallId),
+        onDenied: (title) => {
           deniedActions.push(title)
           startNewTextSegment()
         },
-        input.log,
-      )
+        log: input.log,
+      })
     }
     connection.onNotification = (method, params) => {
       if (method !== 'session/update') return
+      // Replayed history updates arrive while session/load runs; only this prompt's updates count.
+      if (!promptSent) return
       const data = isRecord(params) ? params : {}
       const updateSessionId = typeof data.sessionId === 'string' ? data.sessionId : undefined
       if (sessionId && updateSessionId && updateSessionId !== sessionId) return
       const update = isRecord(data.update) ? data.update : undefined
       if (!update) return
       if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined
+        const title = typeof update.title === 'string' ? update.title : undefined
+        if (toolCallId && title && title.trim()) toolCallTitles.set(toolCallId, title)
         startNewTextSegment()
         return
       }
@@ -1192,9 +1290,46 @@ export class AcpProvider implements AgentProvider {
       Promise.race([connection.request(method, params), abortPromise, quotaPromise])
 
     try {
-      await request('initialize', { protocolVersion: 1, clientCapabilities: {} })
-      const sessionResult = await request('session/new', { cwd: sandbox.workspaceDir, mcpServers: [] })
-      const session = parseSessionResult(sessionResult)
+      const initResult = await request('initialize', { protocolVersion: 1, clientCapabilities: {} })
+      const supportsLoadSession = extractLoadSessionCapability(initResult)
+      const mcpServers = sandbox.toolServer
+        ? [
+            {
+              name: 'skiplec',
+              command: sandbox.toolServer.command,
+              args: sandbox.toolServer.args,
+              env: [],
+            },
+          ]
+        : []
+      let session: ParsedSession
+      if (sandbox.resumedSessionId) {
+        if (!supportsLoadSession) {
+          throw new DaemonError('session_not_found', `The saved ${this.spec.label} session could not be loaded`)
+        }
+        try {
+          const loadResult = await request('session/load', {
+            sessionId: sandbox.resumedSessionId,
+            cwd: sandbox.workspaceDir,
+            mcpServers,
+          })
+          session = parseSessionResult(loadResult)
+          session.sessionId = sandbox.resumedSessionId
+        } catch (error) {
+          if (error instanceof AcpRpcError) {
+            const failure = acpFailure(this.spec.label, error.body)
+            if (RESUME_PRESERVED_FAILURE_CODES.has(failure.code)) {
+              if (failure.code === 'provider_auth_error') this.markNotSignedIn()
+              throw failure
+            }
+            throw new DaemonError('session_not_found', `The saved ${this.spec.label} session could not be loaded`)
+          }
+          throw error
+        }
+      } else {
+        const sessionResult = await request('session/new', { cwd: sandbox.workspaceDir, mcpServers })
+        session = parseSessionResult(sessionResult)
+      }
       sessionId = session.sessionId
       if (!sessionId) {
         throw new DaemonError('provider_error', `${this.spec.label} ACP session/new returned no session id`)
@@ -1205,6 +1340,17 @@ export class AcpProvider implements AgentProvider {
         model: session.currentModelId,
         available_models: session.availableModelIds.length,
       })
+
+      if (input.mode) {
+        const availableModes = session.modes.map((mode) => mode.id)
+        if (!availableModes.includes(input.mode)) {
+          throw new DaemonError(
+            'invalid_request',
+            `${this.spec.label} does not offer mode "${input.mode}"; available modes: ${availableModes.join(', ') || '(none)'}`,
+          )
+        }
+        await request('session/set_mode', { sessionId, modeId: input.mode })
+      }
 
       let actualModel = session.currentModelId
       if (input.model !== actualModel) {
@@ -1265,7 +1411,7 @@ export class AcpProvider implements AgentProvider {
         }
       }
 
-      const promptText = buildPromptText(input)
+      const promptText = buildPromptText(input, Boolean(sandbox.toolServer))
       const promptBlocks: Array<Record<string, unknown>> = []
       if (promptText) promptBlocks.push({ type: 'text', text: promptText })
       for (const image of input.images ?? []) {
@@ -1273,6 +1419,7 @@ export class AcpProvider implements AgentProvider {
       }
       if (!promptBlocks.length) promptBlocks.push({ type: 'text', text: '' })
 
+      promptSent = true
       const promptResult = await request('session/prompt', { sessionId, prompt: promptBlocks })
       if (writeLimitError) throw writeLimitError
       if (aborted || input.signal.aborted) throw abortToError(input.signal.reason)
@@ -1292,6 +1439,7 @@ export class AcpProvider implements AgentProvider {
         promptResult: resultRecord,
         deniedActions,
         effortApplied,
+        supportsLoadSession,
       })
     } catch (error) {
       if (writeLimitError) throw writeLimitError
@@ -1330,10 +1478,21 @@ export class AcpProvider implements AgentProvider {
     promptResult: Record<string, unknown>
     deniedActions: string[]
     effortApplied: boolean
+    supportsLoadSession: boolean
   }): ProviderResult {
-    const { input, session, actualModel, stopReason, text, promptResult, deniedActions, effortApplied } = options
+    const {
+      input,
+      session,
+      actualModel,
+      stopReason,
+      text,
+      promptResult,
+      deniedActions,
+      effortApplied,
+      supportsLoadSession,
+    } = options
     const label = this.spec.label
-    if (deniedActions.length && this.spec.failOnDeniedActions) {
+    if (deniedActions.length && this.spec.failOnDeniedActions && !input.session) {
       const actions = deniedActions.join('; ')
       throw new DaemonError(
         'provider_permission_denied',
@@ -1352,10 +1511,10 @@ export class AcpProvider implements AgentProvider {
     if (!text.trim()) {
       if (deniedActions.length) {
         const actions = deniedActions.join('; ')
-        throw new DaemonError(
-          'provider_permission_denied',
-          `${label} denied tool actions (${actions}) and produced no answer. Skiplec runs agents without tools; choose another model or retry.`,
-        )
+        const message = input.session
+          ? `${label} tried actions that Skiplec does not allow (${actions}) and wrote no answer. Retry, or choose another model.`
+          : `${label} denied tool actions (${actions}) and produced no answer. Skiplec runs agents without tools; choose another model or retry.`
+        throw new DaemonError('provider_permission_denied', message)
       }
       throw new DaemonError('provider_error', `${label} returned an empty reply.`)
     }
@@ -1371,6 +1530,7 @@ export class AcpProvider implements AgentProvider {
       usage: acpUsage(promptResult.usage),
       provider_meta: meta,
     }
+    if (input.session && supportsLoadSession) result.harness_session_id = session.sessionId
     if (input.outputSchema) {
       const structured = parseStructuredOutput(text)
       if (structured !== undefined) result.structured_output = structured

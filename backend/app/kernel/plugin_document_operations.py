@@ -20,6 +20,7 @@ from app.notes.trash_store import get_trash_store
 Collection = Annotated[str, Field(max_length=48, pattern=r"^[a-z][a-z0-9]*([_-][a-z0-9]+)*$")]
 Key = Annotated[str, Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")]
 Link = Annotated[str, Field(pattern=r"^(note|point|course):[^:\s\x00]{1,256}$")]
+PluginId = Annotated[str, Field(max_length=64, pattern=f"^{plugin_registry.PLUGIN_ID}$")]
 
 
 _document_types: dict[str, jsonschema.Draft202012Validator | None] = {}
@@ -49,9 +50,11 @@ class Page(ops.OperationInput):
 
 
 class ListPluginDocuments(Page):
+    plugin_id: PluginId | None = None
     collection: Collection | None = None
     key: Key | None = None
     link: Link | None = None
+    query: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class GetPluginDocument(DocumentId):
@@ -158,7 +161,10 @@ _save = partial(_write, plugin_only=True, undo="head", idempotent=True, output=P
 
 @_read(
     "plugin_document.list", input=ListPluginDocuments, output=PluginDocumentList, resolve=ops.own_account,
-    description="List visible plugin documents, optionally filtered by collection, key or link.",
+    description=(
+        "List visible plugin documents, optionally filtered by plugin_id, collection, key, link or a "
+        "case-insensitive title substring in query. A plugin lists only its own documents."
+    ),
 )
 def list_documents(request: ListPluginDocuments, call: ops.OperationCall) -> PluginDocumentList:
     return PluginDocumentList(**docs.list_documents(call.caller, **request.model_dump()))

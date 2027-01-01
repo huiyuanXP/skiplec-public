@@ -1352,7 +1352,8 @@ export const paperUpdateFolder: OperationDefinition<'paper.update_folder'> = {
 
 export const pluginList: OperationDefinition<'plugin.list'> = {
   name: 'plugin.list',
-  description: "List installed plugins, their contributions and this account's settings and delivery errors.",
+  description:
+    "List installed plugins, their contributions and this account's settings and delivery errors, the document count of each plugin, and uninstalled plugins that still hold this account's documents.",
   inputSchema: { additionalProperties: false, properties: {}, title: 'ListPlugins', type: 'object' },
 }
 
@@ -1370,7 +1371,8 @@ export const pluginRetryEvents: OperationDefinition<'plugin.retry_events'> = {
 
 export const pluginSetEnabled: OperationDefinition<'plugin.set_enabled'> = {
   name: 'plugin.set_enabled',
-  description: 'Enable or disable a plugin for this account. Disabling stops its turns and jobs.',
+  description:
+    'Enable or disable a plugin for this account. Disabling stops its turns and jobs. A failed plugin must be fixed and the server restarted before its state can change.',
   inputSchema: {
     additionalProperties: false,
     properties: { plugin_id: { title: 'Plugin Id', type: 'string' }, enabled: { title: 'Enabled', type: 'boolean' } },
@@ -1440,12 +1442,18 @@ export const pluginDocumentHistory: OperationDefinition<'plugin_document.history
 
 export const pluginDocumentList: OperationDefinition<'plugin_document.list'> = {
   name: 'plugin_document.list',
-  description: 'List visible plugin documents, optionally filtered by collection, key or link.',
+  description:
+    'List visible plugin documents, optionally filtered by plugin_id, collection, key, link or a case-insensitive title substring in query. A plugin lists only its own documents.',
   inputSchema: {
     additionalProperties: false,
     properties: {
       limit: { default: 50, maximum: 200, minimum: 1, title: 'Limit', type: 'integer' },
       offset: { default: 0, minimum: 0, title: 'Offset', type: 'integer' },
+      plugin_id: {
+        anyOf: [{ maxLength: 64, pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*$', type: 'string' }, { type: 'null' }],
+        default: null,
+        title: 'Plugin Id',
+      },
       collection: {
         anyOf: [{ maxLength: 48, pattern: '^[a-z][a-z0-9]*([_-][a-z0-9]+)*$', type: 'string' }, { type: 'null' }],
         default: null,
@@ -1460,6 +1468,11 @@ export const pluginDocumentList: OperationDefinition<'plugin_document.list'> = {
         anyOf: [{ pattern: '^(note|point|course):[^:\\s\\x00]{1,256}$', type: 'string' }, { type: 'null' }],
         default: null,
         title: 'Link',
+      },
+      query: {
+        anyOf: [{ maxLength: 256, minLength: 1, type: 'string' }, { type: 'null' }],
+        default: null,
+        title: 'Query',
       },
     },
     title: 'ListPluginDocuments',

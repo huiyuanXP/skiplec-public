@@ -49,8 +49,16 @@ def _status(available: bool = True, code: str = "", reason: str = "") -> dict:
     return {"available": available, "code": code, "reason": reason}
 
 
-def _caps(images: bool = True, structured_output: str = "native", streaming: bool = True) -> dict:
-    return {"images": images, "structured_output": structured_output, "streaming": streaming}
+def _caps(
+    images: bool = True,
+    structured_output: str = "native",
+    streaming: bool = True,
+    sessions: bool | None = True,
+) -> dict:
+    caps = {"images": images, "structured_output": structured_output, "streaming": streaming}
+    if sessions is not None:
+        caps["sessions"] = sessions
+    return caps
 
 
 def _catalog() -> list[dict]:
@@ -174,6 +182,7 @@ def test_hosted_lists_only_pi_and_never_calls_daemon(monkeypatch, unified_authen
         "images": True,
         "structured_output": "native",
         "streaming": True,
+        "sessions": True,
     }
     assert get_agent_provider(UNIFIED_TEST_USER_CLERK_ID, "pi").provider_id == "pi"
     assert get_agent_provider(UNIFIED_TEST_USER_CLERK_ID, "claude") is None
@@ -216,11 +225,13 @@ def test_self_hosted_lists_builtins_then_custom_acp_sorted_by_id(monkeypatch, un
         "images": True,
         "structured_output": "native",
         "streaming": True,
+        "sessions": True,
     }
     assert by_id["antigravity"]["capabilities"] == {
         "images": False,
         "structured_output": "prompted",
         "streaming": False,
+        "sessions": True,
     }
     assert claude["modes"] == [{"id": "default", "label": "Default"}, {"id": "plan", "label": "Plan"}]
     assert claude["thinking_options"] == _THINKING
@@ -288,6 +299,7 @@ def test_daemon_offline_lists_builtins_unavailable_with_added_models(
             "added": True,
         }
     ]
+    assert claude["capabilities"]["sessions"] is False
     assert claude["modes"] == []
     assert claude["thinking_options"] == []
     codex = by_id["codex"]
@@ -343,6 +355,15 @@ def test_daemon_timeout_marks_external_unavailable(monkeypatch, unified_authenti
         {
             **_catalog()[1],
             "capabilities": {"images": True, "structured_output": "other", "streaming": True},
+        },
+        {
+            **_catalog()[1],
+            "capabilities": {
+                "images": True,
+                "structured_output": "native",
+                "streaming": True,
+                "sessions": "yes",
+            },
         },
     ],
 )
@@ -684,6 +705,7 @@ def test_unavailable_status_keeps_known_models_and_reports_reason(monkeypatch, u
         "images": False,
         "structured_output": "prompted",
         "streaming": False,
+        "sessions": True,
     }
 
 
@@ -767,6 +789,7 @@ def test_agent_unsupported_reason_names_the_capability_and_next_step(monkeypatch
     codex = get_agent_provider(settings.LOCAL_USER_CLERK_ID, "codex")
 
     assert agent_unsupported_reason(claude, Capability.CHAT) == ""
+    assert agent_unsupported_reason(claude, Capability.SESSION) == ""
     tools = agent_unsupported_reason(claude, Capability.TOOLS)
     assert "Claude Code is not supported for this step yet" in tools
     assert "API model" in tools
@@ -774,3 +797,25 @@ def test_agent_unsupported_reason_names_the_capability_and_next_step(monkeypatch
     assert "Claude Code does not accept images" in vision
     assert "Pi model" in vision
     assert agent_unsupported_reason(codex, Capability.VISION) == ""
+
+
+@pytest.mark.usefixtures("self_hosted_edition")
+def test_missing_sessions_capability_blocks_conversations_with_daemon_update_reason(monkeypatch):
+    catalog = _catalog()
+    for descriptor in catalog:
+        descriptor["capabilities"] = _caps(sessions=None)
+    _install_catalog(monkeypatch, catalog)
+
+    claude = get_agent_provider(settings.LOCAL_USER_CLERK_ID, "claude")
+    codex = get_agent_provider(settings.LOCAL_USER_CLERK_ID, "codex")
+
+    assert claude.capabilities.sessions is False
+    assert codex.capabilities.sessions is False
+    reason = agent_unsupported_reason(claude, Capability.SESSION)
+    assert reason == (
+        "Claude Code needs a newer Skiplec daemon to hold a conversation. "
+        "Update Skiplec on the computer that runs the daemon and restart the daemon, "
+        "or choose another model."
+    )
+    assert agent_unsupported_reason(claude, Capability.CHAT) == ""
+    assert "this step runs in Skiplec's built-in agent" in agent_unsupported_reason(claude, Capability.TOOLS)

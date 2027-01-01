@@ -12,10 +12,9 @@ from fastapi import HTTPException
 from app.agent_sessions import runtime, store
 from app.agent_sessions.store import Turn
 from app.auth.dependencies import CurrentUser
-from app.chat.conversation_routes import _validate_thinking
 from app.gateway.capabilities import Capability
 from app.learning.service import KnowledgeService
-from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
+from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch, validate_thinking
 from app.llm.model_source import agent_provider_id
 from app.notes.trash import ensure_live_note
 from app.persistence.locking import named_lock
@@ -42,8 +41,10 @@ def study_turn(turn: Turn) -> StudyTurn:
         task_id=turn.request["task_id"],
         status=turn.status,
         lost=turn.lost,
+        scope=turn.request["scope"],
         model=turn.request["model"],
         provider=turn.request.get("provider"),
+        thinking=turn.request.get("thinking"),
         input=study_input(turn),
         error=result.get("error"),
         error_kind=result.get("error_kind"),
@@ -93,8 +94,8 @@ def _validate(user: CurrentUser, service: KnowledgeService, task_id: str, body: 
         if isinstance(action.target, PointBranchTarget) and subject.point_id:
             action.target.point_id = subject.point_id
     if agent_provider_id(body.provider) is not None:
-        resolve_endpoint_for_dispatch(uid, body.provider, body.model, needs=Capability.TOOLS)
-    _validate_thinking(body.model, body.thinking)
+        resolve_endpoint_for_dispatch(uid, body.provider, body.model, needs=Capability.SESSION)
+    validate_thinking(uid, body.provider, body.model, body.thinking)
 
 
 def _start(user: CurrentUser, service: KnowledgeService, task_id: str, body: StudyTurnRequest) -> tuple[Turn, bool]:
@@ -126,7 +127,7 @@ def _start(user: CurrentUser, service: KnowledgeService, task_id: str, body: Stu
                 conversation_id=None,
                 clerk_user_id=uid,
                 kind=KIND,
-                provider="pi",
+                provider=agent_provider_id(body.provider) or "pi",
                 request=request_payload(task_id, body),
                 owner=runtime.owner_id(),
             )

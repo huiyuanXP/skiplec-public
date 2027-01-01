@@ -10,17 +10,27 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import struct
 import uuid
+import zlib
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel
 
+from app.agent_sessions import runtime
+from app.agent_sessions import store as turn_store
 from app.auth.local_mode import ensure_local_user
+from app.chat import routes as chat_routes
+from app.chat.service import NewMessage, conversation_service
+from app.chat.turns import ChatTurnKind
 from app.core.config import settings
 from app.core.db import engine
+from app.core.db_models import ChatMessage
 from app.gateway import agent_provider, protocols
 from app.learning.progress_merge import note_digest
 from app.llm import agent_provider_registry, profile_store, url_security
@@ -51,8 +61,8 @@ def _status(available: bool = True, code: str = "", reason: str = "") -> dict:
     return {"available": available, "code": code, "reason": reason}
 
 
-def _caps(images: bool = True) -> dict:
-    return {"images": images, "structured_output": "native", "streaming": True}
+def _caps(images: bool = True, sessions: bool = True) -> dict:
+    return {"images": images, "structured_output": "native", "streaming": True, "sessions": sessions}
 
 
 CATALOG = [
@@ -64,7 +74,7 @@ CATALOG = [
         "models": [
             {"id": MODEL, "label": "Opus 5.6", "thinking_options": []},
         ],
-        "modes": [{"id": "default", "label": "Default"}],
+        "modes": [{"id": "default", "label": "Default"}, {"id": "plan", "label": "Plan"}],
         "thinking_options": [],
         "status": _status(),
         "capabilities": _caps(),
@@ -218,7 +228,8 @@ def _assert_dispatch(env: Env) -> None:
     assert env.daemon.run_calls or env.daemon.stream_calls
 
 
-def test_chat_rejects_an_external_agent_with_the_reason(env: Env):
+def test_chat_rejects_an_external_agent_without_sessions_and_names_the_daemon_update(env: Env):
+    env.daemon.catalog = [{**CATALOG[0], "capabilities": _caps(sessions=False)}]
     response = env.client.post(
         f"/api/conversations/{uuid.uuid4()}/turns",
         json={
@@ -229,9 +240,11 @@ def test_chat_rejects_an_external_agent_with_the_reason(env: Env):
         },
     )
     assert response.status_code == 422, response.text
-    assert "tool loop" in response.json()["detail"]
-    assert "API model" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "newer Skiplec daemon" in detail
+    assert "restart the daemon" in detail
     assert env.http.calls == []
+    assert env.daemon.run_calls == [] and env.daemon.stream_calls == []
 
 
 def test_chaptered_note_rejects_an_external_agent_with_the_reason(env: Env):
@@ -249,14 +262,16 @@ def test_chaptered_note_rejects_an_external_agent_with_the_reason(env: Env):
     assert env.http.calls == []
 
 
-def _external_profile(env: Env, profile_id: str = "claude-profile") -> Profile:
-    profile = Profile(
-        profile_id=profile_id,
-        name="Claude",
-        provider_id="claude",
-        endpoint_id="",
-        model=MODEL,
-    )
+def _external_profile(env: Env, profile_id: str = "claude-profile", **overrides) -> Profile:
+    values = {
+        "profile_id": profile_id,
+        "name": "Claude",
+        "provider_id": "claude",
+        "endpoint_id": "",
+        "model": MODEL,
+    }
+    values.update(overrides)
+    profile = Profile(**values)
     profile_store.insert_profile(env.clerk, profile)
     return profile
 
@@ -450,3 +465,421 @@ def test_chaptered_outline_offline_reports_the_next_step(env: Env):
         },
     )
     _offline(env, response)
+
+
+def _png() -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+_PNG = _png()
+
+
+def _turn_body(
+    message: str,
+    *,
+    turn_id: str | None = None,
+    question_id: str | None = None,
+    parent_id: str | None = None,
+    provider: str | None = SOURCE,
+    model: str = MODEL,
+    attachments: list[dict] | None = None,
+    **extra,
+) -> dict:
+    question = {
+        "id": question_id or uuid.uuid4().hex,
+        "content": message,
+        "parent_id": parent_id,
+    }
+    if attachments is not None:
+        question["attachments"] = attachments
+    body = {
+        "turn_id": turn_id or uuid.uuid4().hex,
+        "model": model,
+        "provider": provider,
+        "user_message": question,
+        "create": {},
+        **extra,
+    }
+    return body
+
+
+def _start_turn(env: Env, monkeypatch, body: dict, *, conversation_id: str | None = None, run: bool = False):
+    if run:
+        monkeypatch.setattr(runtime, "dispatch_turn", lambda turn: runtime.run_turn(turn.id, turn.owner))
+    else:
+        monkeypatch.setattr(runtime, "dispatch_turn", lambda turn: None)
+    cid = conversation_id or str(uuid.uuid4())
+    response = env.client.post(f"/api/conversations/{cid}/turns", json=body)
+    return response, turn_store.get(body["turn_id"], env.clerk), cid
+
+
+def _prepared_plan(env: Env, monkeypatch, body: dict, *, conversation_id: str | None = None):
+    response, turn, cid = _start_turn(env, monkeypatch, body, conversation_id=conversation_id)
+    assert response.status_code == 201, response.text
+    assert turn is not None
+    return ChatTurnKind().prepare(turn), turn, cid
+
+
+def _seed_conversation(env: Env, messages: list[dict], *, provider: str | None = SOURCE, model: str = MODEL):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    built = []
+    parent = None
+    for item in messages:
+        message_id = item.get("id") or uuid.uuid4().hex
+        built.append(
+            NewMessage(
+                id=message_id,
+                role=item["role"],
+                content=item["content"],
+                created_at=now,
+                extra_metadata=item.get("metadata"),
+                parent_id=parent,
+                parent_specified=True,
+            )
+        )
+        parent = message_id
+    conversation = conversation_service.create_conversation(
+        env.clerk, messages=built, provider=provider, model=model
+    )
+    return conversation.id, parent
+
+
+def _agent_meta(message_id: str, *, source: str = SOURCE, session_id: str | None = None, status: str | None = None) -> dict:
+    metadata = {
+        "agent_session": {
+            "source": source,
+            "id": session_id or message_id,
+            "harness_session_id": f"harness-{message_id}",
+        }
+    }
+    if status is not None:
+        metadata["status"] = status
+    return metadata
+
+
+def test_external_chat_first_turn_runs_without_resume_and_saves_the_session(env: Env, monkeypatch):
+    _external_profile(env)
+    env.daemon.stream_reply = lambda kwargs: [
+        {"type": "text", "text": "Answer"},
+        {
+            "type": "result",
+            "text": "Answer",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "session": {"id": "session-1", "harness_session_id": "harness-1"},
+        },
+    ]
+    title = MagicMock(side_effect=AssertionError("title generation must not run"))
+    monkeypatch.setattr(chat_routes, "_generate_title_with_fallback", title)
+    turn_id = uuid.uuid4().hex
+    question = "x" * 50
+    response, turn, cid = _start_turn(
+        env, monkeypatch, _turn_body(question, turn_id=turn_id), run=True
+    )
+
+    assert response.status_code == 201, response.text
+    assert turn is not None and not turn.active
+    assert turn.provider == "claude"
+    assert turn.status == "completed"
+    assert env.daemon.run_calls == []
+    assert len(env.daemon.stream_calls) == 1
+    assert env.http.calls == []
+    title.assert_not_called()
+
+    fetched = env.client.get(f"/api/conversations/{cid}")
+    assert fetched.status_code == 200, fetched.text
+    data = fetched.json()
+    assert data["title"] == question[:40] + "..."
+    messages = data["messages"]
+    assert [message["role"] for message in messages] == ["user", "assistant"]
+    assert messages[1]["id"] == turn_id
+    with Session(engine) as session:
+        stored = session.get(ChatMessage, turn_id)
+        assert stored is not None
+        assert stored.extra_metadata["agent_session"] == {
+            "source": SOURCE,
+            "id": "session-1",
+            "harness_session_id": "harness-1",
+        }
+
+
+def test_external_chat_plan_starts_a_session_without_resume(env: Env, monkeypatch):
+    response, turn, _ = _start_turn(env, monkeypatch, _turn_body("first question"))
+    assert response.status_code == 201, response.text
+    plan = ChatTurnKind().prepare(turn)
+
+    assert plan.session_id == turn.id
+    assert plan.resume is None
+    assert turn.provider == "claude"
+
+
+def test_pi_chat_turn_records_the_pi_provider(env: Env, monkeypatch):
+    store_endpoint(env.clerk, "pi-lab", model_ids=["gpt-4o-mini"], default_model="gpt-4o-mini", is_active=True)
+    response, turn, _ = _start_turn(
+        env, monkeypatch, _turn_body("hello", provider="pi-lab", model="gpt-4o-mini")
+    )
+    assert response.status_code == 201, response.text
+    assert turn.provider == "pi"
+
+
+def test_external_chat_resumes_from_the_parent_assistant_of_the_same_source(env: Env, monkeypatch):
+    first_question = uuid.uuid4().hex
+    first_answer = uuid.uuid4().hex
+    cid, parent = _seed_conversation(
+        env,
+        [
+            {"id": first_question, "role": "user", "content": "first question"},
+            {
+                "id": first_answer,
+                "role": "assistant",
+                "content": "first answer",
+                "metadata": _agent_meta(first_answer),
+            },
+        ],
+    )
+    plan, turn, _ = _prepared_plan(
+        env, monkeypatch, _turn_body("second question", parent_id=parent), conversation_id=cid
+    )
+
+    assert plan.session_id == turn.id
+    assert plan.resume == first_answer
+    assert [message["content"] for message in plan.messages[:-1]] == ["first question", "first answer"]
+
+
+def test_external_chat_with_another_parent_source_or_pi_runs_with_full_history(env: Env, monkeypatch):
+    store_endpoint(env.clerk, "pi-lab", model_ids=["gpt-4o-mini"], default_model="gpt-4o-mini", is_active=True)
+
+    def seed_codex_parent() -> tuple[str, str]:
+        answer_id = uuid.uuid4().hex
+        return _seed_conversation(
+            env,
+            [
+                {"role": "user", "content": "earlier question"},
+                {
+                    "id": answer_id,
+                    "role": "assistant",
+                    "content": "earlier answer",
+                    "metadata": _agent_meta(answer_id, source="agent:codex"),
+                },
+            ],
+        )
+
+    cid, parent = seed_codex_parent()
+    switched = _prepared_plan(
+        env, monkeypatch, _turn_body("new question", parent_id=parent), conversation_id=cid
+    )[0]
+    assert switched.resume is None
+    assert [message["content"] for message in switched.messages[:-1]] == ["earlier question", "earlier answer"]
+
+    cid_pi, parent_pi = seed_codex_parent()
+    pi_plan = _prepared_plan(
+        env,
+        monkeypatch,
+        _turn_body("pi question", parent_id=parent_pi, provider="pi-lab", model="gpt-4o-mini"),
+        conversation_id=cid_pi,
+    )[0]
+    assert pi_plan.session_id is None and pi_plan.resume is None
+    assert [message["content"] for message in pi_plan.messages[:-1]] == ["earlier question", "earlier answer"]
+
+    cid2, parent2 = _seed_conversation(
+        env,
+        [
+            {"role": "user", "content": "earlier question"},
+            {
+                "role": "assistant",
+                "content": "earlier answer",
+                "metadata": _agent_meta(uuid.uuid4().hex, source="agent:codex"),
+            },
+            {"role": "user", "content": "pi question"},
+            {"role": "assistant", "content": "pi answer"},
+        ],
+    )
+    back = _prepared_plan(
+        env, monkeypatch, _turn_body("back to claude", parent_id=parent2), conversation_id=cid2
+    )[0]
+    assert back.resume is None
+    assert [message["content"] for message in back.messages[:-1]] == [
+        "earlier question",
+        "earlier answer",
+        "pi question",
+        "pi answer",
+    ]
+
+
+def test_external_chat_does_not_resume_a_stopped_or_failed_parent(env: Env, monkeypatch):
+    for status in ("stopped", "failed"):
+        question_id = uuid.uuid4().hex
+        answer_id = uuid.uuid4().hex
+        cid, parent = _seed_conversation(
+            env,
+            [
+                {"id": question_id, "role": "user", "content": "earlier question"},
+                {
+                    "id": answer_id,
+                    "role": "assistant",
+                    "content": "partial answer" if status == "stopped" else "failed answer",
+                    "metadata": _agent_meta(answer_id, status=status),
+                },
+            ],
+        )
+        plan = _prepared_plan(
+            env, monkeypatch, _turn_body(f"after {status}", parent_id=parent), conversation_id=cid
+        )[0]
+        assert plan.resume is None
+        assert any(message["content"] == "earlier question" for message in plan.messages[:-1])
+
+
+def test_external_chat_branching_from_an_earlier_assistant_resumes_that_message(env: Env, monkeypatch):
+    first_question = uuid.uuid4().hex
+    first_answer = uuid.uuid4().hex
+    second_question = uuid.uuid4().hex
+    second_answer = uuid.uuid4().hex
+    cid, _ = _seed_conversation(
+        env,
+        [
+            {"id": first_question, "role": "user", "content": "first question"},
+            {
+                "id": first_answer,
+                "role": "assistant",
+                "content": "first answer",
+                "metadata": _agent_meta(first_answer),
+            },
+            {"id": second_question, "role": "user", "content": "second question"},
+            {
+                "id": second_answer,
+                "role": "assistant",
+                "content": "second answer",
+                "metadata": _agent_meta(second_answer),
+            },
+        ],
+    )
+    plan = _prepared_plan(
+        env, monkeypatch, _turn_body("branch question", parent_id=first_answer), conversation_id=cid
+    )[0]
+    assert plan.resume == first_answer
+    assert [message["content"] for message in plan.messages[:-1]] == ["first question", "first answer"]
+
+
+def test_external_chat_retry_resumes_the_assistant_before_the_question(env: Env, monkeypatch):
+    question_id = uuid.uuid4().hex
+    answer_id = uuid.uuid4().hex
+    stopped_id = uuid.uuid4().hex
+    cid, _ = _seed_conversation(
+        env,
+        [
+            {"role": "user", "content": "first question"},
+            {
+                "id": answer_id,
+                "role": "assistant",
+                "content": "first answer",
+                "metadata": _agent_meta(answer_id),
+            },
+            {"id": question_id, "role": "user", "content": "retried question"},
+            {
+                "id": stopped_id,
+                "role": "assistant",
+                "content": "stopped reply",
+                "metadata": {"status": "stopped"},
+            },
+        ],
+    )
+    response, turn, _ = _start_turn(
+        env,
+        monkeypatch,
+        {
+            "turn_id": uuid.uuid4().hex,
+            "model": MODEL,
+            "provider": SOURCE,
+            "parent_id": question_id,
+            "replace_from": stopped_id,
+        },
+        conversation_id=cid,
+    )
+    assert response.status_code == 201, response.text
+    plan = ChatTurnKind().prepare(turn)
+    assert plan.resume == answer_id
+
+
+def test_external_chat_uses_profile_mode_system_prompt_and_thinking(env: Env, monkeypatch):
+    _external_profile(
+        env, profile_id="plan-profile", mode="plan", system_prompt="Always answer with a plan."
+    )
+    plan, turn, _ = _prepared_plan(
+        env, monkeypatch, _turn_body("hi", thinking="high")
+    )
+
+    assert plan.mode == "plan"
+    assert plan.effort == "high"
+    assert "Always answer with a plan." in plan.system
+    assert plan.session_id == turn.id
+
+
+def test_external_chat_ignores_a_profile_mode_no_longer_offered(env: Env, monkeypatch):
+    _external_profile(
+        env, profile_id="old-mode", mode="plan", system_prompt="Keep this prompt."
+    )
+    env.daemon.catalog = [
+        {**CATALOG[0], "modes": [{"id": "default", "label": "Default"}]}
+    ]
+    plan, _, _ = _prepared_plan(env, monkeypatch, _turn_body("hi"))
+
+    assert plan.mode is None
+    assert "Keep this prompt." in plan.system
+
+
+def test_pi_chat_turn_applies_the_profile_system_prompt(env: Env, monkeypatch):
+    store_endpoint(env.clerk, "pi-lab", model_ids=["gpt-4o-mini"], default_model="gpt-4o-mini", is_active=True)
+    profile_store.insert_profile(
+        env.clerk,
+        Profile(
+            profile_id="pi-prompt",
+            name="Pi Prompt",
+            provider_id="pi",
+            endpoint_id="pi-lab",
+            model="gpt-4o-mini",
+            system_prompt="Cite primary sources.",
+        ),
+    )
+    plan = _prepared_plan(
+        env,
+        monkeypatch,
+        _turn_body("hello", provider="pi-lab", model="gpt-4o-mini"),
+    )[0]
+
+    assert "Cite primary sources." in plan.system
+    assert plan.session_id is None and plan.resume is None and plan.mode is None
+
+    default_plan = _prepared_plan(
+        env,
+        monkeypatch,
+        _turn_body("hello", provider=None, model="gpt-4o-mini"),
+    )[0]
+    assert "Cite primary sources." in default_plan.system
+
+
+def test_external_chat_without_image_capability_notes_images_are_not_sent(env: Env, monkeypatch):
+    env.daemon.catalog = [{**CATALOG[0], "capabilities": _caps(images=False)}]
+    uploaded = env.client.post(
+        "/api/chat/attachments",
+        files={"file": ("diagram.png", _PNG, "image/png")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    attachment_id = uploaded.json()["id"]
+    plan, _, _ = _prepared_plan(
+        env,
+        monkeypatch,
+        _turn_body("look at this", attachments=[{"id": attachment_id}]),
+    )
+
+    assert plan.accepts_images is False
+    user_message = plan.messages[-1]
+    assert user_message["images"] == []
+    assert "not sent" in user_message["content"]
+    assert "diagram.png" in user_message["content"]

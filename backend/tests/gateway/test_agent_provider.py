@@ -12,7 +12,8 @@ from app.gateway import agent_provider, core, endpoints, protocols
 from app.gateway.billing import CallAttribution
 from app.gateway.capabilities import Capability
 from app.gateway.core import prepare_chat_from_config
-from app.gateway.errors import AgentProviderError, GatewayError
+from app.gateway.endpoints import GatewayEndpoint
+from app.gateway.errors import AgentProviderError, GatewayError, GatewayRequestError
 from app.llm import agent_provider_registry
 from app.llm.agent_provider_registry import AgentProvider, CatalogModel, ProviderCapabilities
 from app.llm.daemon_client import AgentProviderError as DaemonAgentProviderError
@@ -60,6 +61,7 @@ def _provider(
     models: tuple[str, ...] = ("gpt-6",),
     hidden: tuple[str, ...] = (),
     images: bool = True,
+    sessions: bool = True,
     enabled: bool = True,
     available: bool = True,
     unavailable_code: str = "",
@@ -77,7 +79,9 @@ def _provider(
         models=tuple(CatalogModel(id=model, label=model, hidden=model in hidden) for model in models),
         modes=(),
         thinking_options=(),
-        capabilities=ProviderCapabilities(images=images, structured_output="native", streaming=True),
+        capabilities=ProviderCapabilities(
+            images=images, structured_output="native", streaming=True, sessions=sessions
+        ),
     )
 
 
@@ -121,15 +125,20 @@ class FakeDaemon:
         run_effects: list | None = None,
         stream_effects: list | None = None,
         status_effects: list | None = None,
+        tool_result_effects: list | None = None,
         cancel_aware: bool = False,
     ) -> None:
         self.run_effects = list(run_effects) if run_effects is not None else None
         self.stream_effects = list(stream_effects) if stream_effects is not None else None
         self.status_effects = list(status_effects) if status_effects is not None else None
+        self.tool_result_effects = list(tool_result_effects) if tool_result_effects is not None else None
         self.cancel_aware = cancel_aware
         self.run_calls: list[dict] = []
         self.stream_calls: list[dict] = []
         self.status_calls: list[str] = []
+        self.tool_result_calls: list[dict] = []
+        self.cancel_calls: list[str] = []
+        self.tool_result_received = threading.Event()
         self.closed = False
 
     def __enter__(self) -> FakeDaemon:
@@ -183,6 +192,32 @@ class FakeDaemon:
                 raise item
             return item
         return {"status": "completed", "result": {"text": "ok", "usage": {"input_tokens": 1, "output_tokens": 1}}}
+
+    def tool_result(self, run_id, call_id, content, *, is_error, provider=None):
+        self.tool_result_calls.append(
+            {
+                "run_id": run_id,
+                "call_id": call_id,
+                "content": content,
+                "is_error": is_error,
+                "provider": provider,
+            }
+        )
+        self.tool_result_received.set()
+        if self.tool_result_effects is not None:
+            item = (
+                self.tool_result_effects.pop(0)
+                if len(self.tool_result_effects) > 1
+                else self.tool_result_effects[0]
+            )
+            if isinstance(item, BaseException):
+                raise item
+            return item
+        return True
+
+    def cancel(self, run_id, *, provider=None):
+        self.cancel_calls.append(run_id)
+        return {"run_id": run_id, "cancelled": True, "status": "cancelled"}
 
 
 def _install(monkeypatch, daemon: FakeDaemon) -> FakeDaemon:
@@ -493,7 +528,7 @@ def test_tools_are_rejected_before_calling_the_daemon(monkeypatch, http_protocol
         prepared.complete([{"role": "user", "content": "hi"}], tools=tools)
     assert exc.value.code == "capability_unsupported"
     assert exc.value.status_code == 422
-    assert "one-shot tasks" in exc.value.message
+    assert "this step runs in Skiplec's built-in agent" in exc.value.message
 
     with pytest.raises(AgentProviderError) as stream_exc:
         list(prepared.stream([{"role": "user", "content": "hi"}], tools=tools))
@@ -820,12 +855,26 @@ def test_dispatch_resolves_agent_sources_and_rejects_unsupported_capabilities(mo
     _dispatch_fixture_provider(monkeypatch, _provider())
 
     assert resolve_endpoint_for_dispatch("clerk_test", "agent:codex", "gpt-6") == "agent:codex"
+    assert (
+        resolve_endpoint_for_dispatch("clerk_test", "agent:codex", "gpt-6", needs=Capability.SESSION)
+        == "agent:codex"
+    )
     assert resolve_endpoint_for_user("clerk_test", "agent:codex") == "agent:codex"
 
     with pytest.raises(AgentProviderError) as tools:
         resolve_endpoint_for_dispatch("clerk_test", "agent:codex", "gpt-6", needs=Capability.TOOLS)
     assert tools.value.code == "capability_unsupported"
     assert tools.value.status_code == 422
+
+    _dispatch_fixture_provider(monkeypatch, _provider(sessions=False))
+    with pytest.raises(AgentProviderError) as sessions:
+        resolve_endpoint_for_dispatch(
+            "clerk_test", "agent:codex", "gpt-6", needs=Capability.SESSION
+        )
+    assert sessions.value.code == "capability_unsupported"
+    assert sessions.value.status_code == 422
+    assert "newer Skiplec daemon" in sessions.value.message
+    assert resolve_endpoint_for_dispatch("clerk_test", "agent:codex", "gpt-6") == "agent:codex"
 
     with pytest.raises(AgentProviderError) as empty:
         resolve_endpoint_for_dispatch("clerk_test", "agent:codex", "")
@@ -1001,4 +1050,428 @@ def test_cancel_event_does_not_leak_into_extra(monkeypatch, http_protocols):
         "images",
         "cancel_event",
     }
+    assert http_protocols.calls == []
+
+
+class ToolTurnDaemon(FakeDaemon):
+    def __init__(self, *, after: str = "Answer", final_text: str = "Answer", session: dict | None = None) -> None:
+        super().__init__()
+        self.after = after
+        self.final_text = final_text
+        self.session = session
+
+    def stream(self, **kwargs):
+        self.stream_calls.append(kwargs)
+        yield {"type": "text", "text": "Checking. "}
+        yield {
+            "type": "tool_call",
+            "run_id": "run-1",
+            "call_id": "call-1",
+            "name": "search_notes",
+            "arguments": {"query": "mitosis"},
+        }
+        assert self.tool_result_received.wait(3.0), "the tool result was not posted"
+        yield {"type": "text", "text": self.after}
+        result: dict = {
+            "type": "result",
+            "text": self.final_text,
+            "usage": {"input_tokens": 4, "output_tokens": 2},
+        }
+        if self.session is not None:
+            result["session"] = self.session
+        yield result
+
+
+def test_stream_turn_runs_a_tool_between_text_and_reports_final_only_when_it_differs(
+    monkeypatch, http_protocols
+):
+    daemon = _install(
+        monkeypatch,
+        ToolTurnDaemon(session={"id": "chat-1", "harness_session_id": "harness-1"}),
+    )
+    calls: list[tuple] = []
+
+    def call_tool(call_id, name, arguments):
+        calls.append((call_id, name, arguments))
+        return {"content": [{"type": "text", "text": "2 notes"}], "is_error": False}
+
+    tools = [{"name": "search_notes", "description": "Search notes", "input_schema": {"type": "object"}}]
+    turn = agent_provider.AgentTurn(
+        tools=tools, call_tool=call_tool, session_id="chat-1", resume="chat-0", mode="plan", max_turns=3
+    )
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "earlier question"},
+        {"role": "assistant", "content": "earlier answer"},
+        {"role": "user", "content": "current question"},
+    ]
+
+    events = list(_prepared().stream(messages, preview=True, agent_turn=turn))
+
+    assert [event["type"] for event in events] == [
+        "text",
+        "tool_call",
+        "text",
+        "session",
+        "usage",
+        "done",
+    ]
+    assert events[0] == {"type": "text", "text": "Checking. "}
+    assert events[1] == {
+        "type": "tool_call",
+        "id": "call-1",
+        "name": "search_notes",
+        "arguments": {"query": "mitosis"},
+    }
+    assert events[2] == {"type": "text", "text": "Answer"}
+    assert events[3] == {
+        "type": "session",
+        "session": {"id": "chat-1", "harness_session_id": "harness-1"},
+    }
+    assert calls == [("call-1", "search_notes", {"query": "mitosis"})]
+    assert daemon.tool_result_calls == [
+        {
+            "run_id": "run-1",
+            "call_id": "call-1",
+            "content": [{"type": "text", "text": "2 notes"}],
+            "is_error": False,
+            "provider": "codex",
+        }
+    ]
+    call = daemon.stream_calls[0]
+    assert call["prompt"] == "current question"
+    assert call["system_prompt"] == "rules"
+    assert call["tools"] == tools
+    assert call["mode"] == "plan"
+    assert call["max_turns"] == 3
+    assert call["session"] == {"id": "chat-1", "resume": "chat-0"}
+    assert call["images"] is None
+    assert http_protocols.calls == []
+
+    _install(monkeypatch, ToolTurnDaemon(after="Answer", final_text="A longer answer"))
+    events = list(
+        _prepared().stream(
+            messages,
+            preview=True,
+            agent_turn=agent_provider.AgentTurn(tools=tools, call_tool=call_tool),
+        )
+    )
+    assert [event["type"] for event in events] == [
+        "text",
+        "tool_call",
+        "text",
+        "final",
+        "usage",
+        "done",
+    ]
+    assert events[3] == {"type": "final", "text": "A longer answer"}
+    assert http_protocols.calls == []
+
+
+def test_stream_turn_resume_sends_only_the_latest_question(monkeypatch, http_protocols):
+    daemon = _install(
+        monkeypatch,
+        FakeDaemon(
+            stream_effects=[[{"type": "result", "text": "ok", "usage": {"input_tokens": 1}}]]
+        ),
+    )
+    messages = [
+        {"role": "system", "content": "rules"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "earlier"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}},
+            ],
+        },
+        {"role": "assistant", "content": "previous"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "now"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,aGU="}},
+            ],
+        },
+    ]
+
+    events = list(
+        _prepared(capability=Capability.VISION).stream(
+            messages,
+            agent_turn=agent_provider.AgentTurn(
+                tools=[],
+                call_tool=lambda *args: {"content": [], "is_error": False},
+                session_id="chat-1",
+                resume="chat-0",
+            ),
+        )
+    )
+
+    assert events[-1]["type"] == "done"
+    call = daemon.stream_calls[0]
+    assert call["prompt"] == "now\n[image 1]"
+    assert call["images"] == [{"media_type": "image/jpeg", "data": "aGU="}]
+    assert call["system_prompt"] == "rules"
+    assert call["session"] == {"id": "chat-1", "resume": "chat-0"}
+    assert http_protocols.calls == []
+
+
+@pytest.mark.parametrize(
+    "first_failure",
+    [
+        pytest.param(
+            DaemonAgentProviderError("session_not_found", "session gone", provider="codex"),
+            id="http 404",
+        ),
+        pytest.param(
+            [DaemonAgentProviderError("session_not_found", "session gone", provider="codex")],
+            id="stream error",
+        ),
+    ],
+)
+def test_stream_turn_retries_once_with_full_history_when_the_session_is_gone(
+    monkeypatch, http_protocols, first_failure
+):
+    fresh = [{"type": "result", "text": "fresh answer", "usage": {"input_tokens": 2}}]
+    daemon = _install(monkeypatch, FakeDaemon(stream_effects=[first_failure, fresh]))
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "earlier question"},
+        {"role": "assistant", "content": "earlier answer"},
+        {"role": "user", "content": "current question"},
+    ]
+
+    events = list(
+        _prepared().stream(
+            messages,
+            agent_turn=agent_provider.AgentTurn(
+                tools=[],
+                call_tool=lambda *args: {"content": [], "is_error": False},
+                session_id="chat-1",
+                resume="chat-0",
+            ),
+        )
+    )
+
+    assert [event for event in events if event["type"] in {"text", "final"}] == [
+        {"type": "text", "text": "fresh answer"}
+    ]
+    assert events[-1]["type"] == "done"
+    assert len(daemon.stream_calls) == 2
+    first_call, second_call = daemon.stream_calls
+    assert first_call["session"] == {"id": "chat-1", "resume": "chat-0"}
+    assert first_call["prompt"] == "current question"
+    assert second_call["session"] == {"id": "chat-1"}
+    assert "resume" not in second_call["session"]
+    assert second_call["prompt"] == (
+        "Earlier conversation, oldest first:\n\n"
+        "User:\nearlier question\n\n"
+        "Assistant:\nearlier answer\n\n"
+        "Current message:\ncurrent question"
+    )
+    assert second_call["system_prompt"] == "rules"
+    assert http_protocols.calls == []
+
+
+def test_stream_turn_session_retry_failure_is_raised_after_two_requests(monkeypatch, http_protocols):
+    error = DaemonAgentProviderError("session_not_found", "session gone", provider="codex")
+    daemon = _install(monkeypatch, FakeDaemon(stream_effects=[error, error]))
+
+    with pytest.raises(AgentProviderError) as exc:
+        list(
+            _prepared().stream(
+                [{"role": "user", "content": "hi"}],
+                agent_turn=agent_provider.AgentTurn(
+                    tools=[],
+                    call_tool=lambda *args: {"content": [], "is_error": False},
+                    session_id="chat-1",
+                    resume="chat-0",
+                ),
+            )
+        )
+
+    assert exc.value.code == "session_not_found"
+    assert len(daemon.stream_calls) == 2
+    assert http_protocols.calls == []
+
+
+def test_stream_turn_reports_tool_exceptions_and_ignores_a_finished_run(monkeypatch, http_protocols):
+    daemon = _install(monkeypatch, ToolTurnDaemon(after="", final_text="Done"))
+
+    def call_tool(call_id, name, arguments):
+        raise RuntimeError("search exploded")
+
+    events = list(
+        _prepared().stream(
+            [{"role": "user", "content": "hi"}],
+            agent_turn=agent_provider.AgentTurn(tools=[], call_tool=call_tool),
+        )
+    )
+
+    assert daemon.tool_result_calls[0]["is_error"] is True
+    assert daemon.tool_result_calls[0]["content"] == [{"type": "text", "text": "search exploded"}]
+    assert {"type": "text", "text": "Done"} in events
+    assert events[-1]["type"] == "done"
+
+    daemon2 = _install(monkeypatch, ToolTurnDaemon(after="", final_text="Done"))
+    daemon2.tool_result_effects = [False]
+    events2 = list(
+        _prepared().stream(
+            [{"role": "user", "content": "hi"}],
+            agent_turn=agent_provider.AgentTurn(
+                tools=[],
+                call_tool=lambda *args: {"content": [{"type": "text", "text": "ok"}], "is_error": False},
+            ),
+        )
+    )
+
+    assert {"type": "text", "text": "Done"} in events2
+    assert events2[-1]["type"] == "done"
+    assert daemon2.cancel_calls == []
+    assert http_protocols.calls == []
+
+
+def test_stream_turn_cancel_while_waiting_for_a_tool_raises_cancelled(monkeypatch, http_protocols):
+    class CancelWhileToolDaemon(FakeDaemon):
+        def __init__(self) -> None:
+            super().__init__()
+            self.saw_cancel = False
+
+        def stream(self, **kwargs):
+            self.stream_calls.append(kwargs)
+            yield {"type": "text", "text": "before"}
+            yield {
+                "type": "tool_call",
+                "run_id": "run-1",
+                "call_id": "call-1",
+                "name": "slow",
+                "arguments": {},
+            }
+            assert kwargs["cancel_event"].wait(2.0), "cancel event was not set"
+            self.saw_cancel = True
+            raise DaemonAgentProviderError("cancelled", "Agent Provider run was cancelled.", provider="codex")
+
+    daemon = _install(monkeypatch, CancelWhileToolDaemon())
+    cancel_event = threading.Event()
+    release_tool = threading.Event()
+
+    def call_tool(call_id, name, arguments):
+        assert release_tool.wait(2.0)
+        return {"content": [{"type": "text", "text": "late"}], "is_error": False}
+
+    events = _prepared().stream(
+        [{"role": "user", "content": "hi"}],
+        cancel_event=cancel_event,
+        agent_turn=agent_provider.AgentTurn(tools=[], call_tool=call_tool),
+    )
+    assert next(events) == {"type": "text", "text": "before"}
+    assert next(events) == {
+        "type": "tool_call",
+        "id": "call-1",
+        "name": "slow",
+        "arguments": {},
+    }
+    cancel_event.set()
+    with pytest.raises(AgentProviderError) as exc:
+        next(events)
+    release_tool.set()
+
+    assert exc.value.code == "cancelled"
+    assert daemon.saw_cancel is True
+    assert http_protocols.calls == []
+
+
+def test_stream_turn_records_agent_usage_at_zero_amount(monkeypatch, http_protocols):
+    from app.billing.token_service import TokenService
+
+    records: list = []
+
+    def capture(self, record, **kwargs):
+        records.append(record)
+        return record.amount
+
+    monkeypatch.setattr(TokenService, "record_usage", capture)
+    _install(
+        monkeypatch,
+        FakeDaemon(
+            stream_effects=[
+                [{"type": "result", "text": "ok", "usage": {"input_tokens": 5, "output_tokens": None}}]
+            ]
+        ),
+    )
+
+    events = list(
+        _prepared().stream(
+            [{"role": "user", "content": "hi"}],
+            agent_turn=agent_provider.AgentTurn(
+                tools=[], call_tool=lambda *args: {"content": [], "is_error": False}
+            ),
+        )
+    )
+
+    assert events[-1]["type"] == "done"
+    assert len(records) == 1
+    record = records[0]
+    assert record.amount == 0
+    assert record.endpoint == "agent:codex"
+    assert record.provider == "codex"
+    assert record.status == "success"
+    assert record.input_tokens == 5
+    assert record.output_tokens is None
+    assert record.cache_read_tokens is None
+    assert record.cache_write_tokens is None
+    assert http_protocols.calls == []
+
+
+def test_stream_turn_failure_propagates_without_falling_back(monkeypatch, http_protocols):
+    error = DaemonAgentProviderError("provider_error", "task failed", provider="codex")
+    daemon = _install(monkeypatch, FakeDaemon(stream_effects=[error]))
+
+    with pytest.raises(GatewayError) as exc:
+        list(
+            _prepared().stream(
+                [{"role": "user", "content": "hi"}],
+                agent_turn=agent_provider.AgentTurn(
+                    tools=[], call_tool=lambda *args: {"content": [], "is_error": False}
+                ),
+            )
+        )
+
+    assert isinstance(exc.value, AgentProviderError)
+    assert exc.value.code == "provider_error"
+    assert len(daemon.stream_calls) == 1
+    assert http_protocols.calls == []
+
+
+def test_agent_turn_requires_an_external_agent_endpoint(monkeypatch, http_protocols):
+    daemon = _install(monkeypatch, FakeDaemon())
+    endpoint = GatewayEndpoint(
+        provider_id="openai",
+        display_name="OpenAI",
+        driver="openai_chat",
+        protocol="openai_chat",
+        base_url="https://api.example.com/v1",
+        api_key="sk-test",
+        model="gpt-4o-mini",
+        default_model="gpt-4o-mini",
+        model_ids=("gpt-4o-mini",),
+    )
+    prepared = core.PreparedChat(
+        endpoint=endpoint,
+        capability=Capability.CHAT,
+        clerk_user_id="clerk_test",
+        attribution=CallAttribution("chat"),
+    )
+
+    with pytest.raises(GatewayRequestError) as exc:
+        list(
+            prepared.stream(
+                [{"role": "user", "content": "hi"}],
+                agent_turn=agent_provider.AgentTurn(
+                    tools=[], call_tool=lambda *args: {"content": [], "is_error": False}
+                ),
+            )
+        )
+
+    assert exc.value.code == "invalid_request"
+    assert daemon.stream_calls == []
     assert http_protocols.calls == []

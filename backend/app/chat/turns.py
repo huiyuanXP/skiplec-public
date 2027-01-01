@@ -36,8 +36,9 @@ from app.chat.turn_prompt import document_tools, history_messages, history_promp
 from app.gateway.billing import CallAttribution, negative_balance
 from app.gateway.capabilities import Capability
 from app.kernel.operations import OperationCaller
-from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_source import agent_provider_id
+from app.llm.agent_provider_registry import require_agent_model
+from app.llm.model_source import agent_provider_id, agent_source
+from app.llm.profile_service import session_profile
 from app.persistence import chat
 from app.shared.logger import get_logger
 from app.shared.path_helper import UniversalFileHandler
@@ -165,14 +166,42 @@ def _prepare(turn: Turn) -> TurnPlan:
         budget_chars=SCOPE_CONTEXT_BUDGET_CHARS,
     )
     model = request["model"]
+    source = request.get("provider")
     effort = request.get("thinking") or None
     # Thinking tokens share the output limit, so stronger levels get a larger cap.
     max_tokens = 32768 if effort in {"high", "xhigh", "max"} else 16384
-    if agent_provider_id(request.get("provider")) is not None:
-        resolve_endpoint_for_dispatch(
-            uid, request.get("provider"), model, needs=Capability.TOOLS
-        )
-    vision = model_accepts_images(model)
+    provider = (
+        require_agent_model(uid, source or "", model, needs=Capability.SESSION)
+        if agent_provider_id(source) is not None
+        else None
+    )
+    mode = None
+    session_id = None
+    resume = None
+    if provider is not None:
+        endpoint_id = agent_source(provider.provider_id)
+        profile = session_profile(uid, "chat", source or "", model)
+        if profile is not None and profile.mode and any(
+            option.id == profile.mode for option in provider.modes
+        ):
+            mode = profile.mode
+        session_id = turn.id
+        parent = branch[-1] if branch else None
+        parent_meta = (parent.extra_metadata or {}) if parent is not None else {}
+        session = parent_meta.get("agent_session")
+        if (
+            parent is not None
+            and parent.role == "assistant"
+            and parent_meta.get("status") not in ("stopped", "failed")
+            and isinstance(session, dict)
+            and agent_provider_id(session.get("source")) == provider.provider_id
+            and isinstance(session.get("id"), str)
+        ):
+            resume = session["id"]
+    else:
+        endpoint_id = routes.gpt_handler.get_endpoint_config(uid, source, model).endpoint_id
+        profile = session_profile(uid, "chat", endpoint_id, model)
+    vision = model_accepts_images(model) and (provider is None or provider.capabilities.images)
     images, notes, readable = _images(current, model, vision)
     context = build_scope_context(
         username=user.username,
@@ -191,6 +220,9 @@ def _prepare(turn: Turn) -> TurnPlan:
         request_instruction=request.get("custom_instruction"),
         conversation_instruction=request.get("conversation_instruction"),
     )
+    profile_prompt = profile.system_prompt if profile is not None else ""
+    if profile_prompt.strip():
+        instruction = "\n\n".join(part for part in (instruction.strip(), profile_prompt.strip()) if part)
     tools = document_tools(scope) if scope else []
     system = compose_chat_system_prompt(
         instruction,
@@ -202,11 +234,10 @@ def _prepare(turn: Turn) -> TurnPlan:
         parts.append(f"[Selected sources context]:\n{context.summary}")
     messages: list[dict[str, Any]] = [history_prompt(msg) for msg in history]
     messages.append({"role": "user", "content": "\n\n".join([*parts, *notes]), "images": images})
-    config = routes.gpt_handler.get_endpoint_config(uid, request.get("provider"), model)
     return TurnPlan(
         system=system,
         messages=messages,
-        endpoint_id=config.endpoint_id,
+        endpoint_id=endpoint_id,
         model=model,
         accepts_images=vision,
         max_tokens=max_tokens,
@@ -219,6 +250,9 @@ def _prepare(turn: Turn) -> TurnPlan:
         tools=tools,
         workspaces=workspaces,
         meta={"sources": [source.model_dump() for source in context.used_sources], "truncated": context.truncated},
+        mode=mode,
+        session_id=session_id,
+        resume=resume,
     )
 
 
@@ -246,7 +280,7 @@ class ChatTurnKind:
         question = turn.request.get("first_question")
         if not question or outcome.status != "completed" or not outcome.content or not live():
             return outcome
-        if document:
+        if document or agent_provider_id(turn.request.get("provider")) is not None:
             title = routes._truncate_title(question, 40)
         else:
             try:
@@ -271,6 +305,7 @@ class ChatTurnKind:
             "truncated": outcome.meta.get("truncated"),
             "output_truncated": outcome.output_truncated,
             "rewrite_of": request.get("rewrite_of"),
+            "agent_session": outcome.meta.get("agent_session"),
         }
         assert turn.conversation_id
         chat.save_turn_reply(

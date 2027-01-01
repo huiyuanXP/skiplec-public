@@ -237,6 +237,13 @@ class DaemonClient:
                 provider=provider,
                 http_status=http_status,
             )
+        if code == "session_not_found":
+            return AgentProviderError(
+                code,
+                f"Agent Provider '{provider or 'external'}' session was not found: {message}",
+                provider=provider,
+                http_status=http_status,
+            )
         if code == "cancelled":
             return AgentProviderError(
                 code,
@@ -383,6 +390,9 @@ class DaemonClient:
         images: list[dict[str, Any]] | None,
         timeout: float,
         stream: bool,
+        mode: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        session: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "protocol_version": PROTOCOL_VERSION,
@@ -403,6 +413,12 @@ class DaemonClient:
             body["max_turns"] = max_turns
         if images:
             body["images"] = images
+        if mode:
+            body["mode"] = mode
+        if tools:
+            body["tools"] = tools
+        if session:
+            body["session"] = session
         if stream:
             body["stream"] = True
         return body
@@ -503,9 +519,12 @@ class DaemonClient:
         timeout_sec: float | None = None,
         max_turns: int | None = None,
         images: list[dict[str, Any]] | None = None,
+        mode: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        session: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> Generator[dict[str, Any], None, None]:
-        """Yield ``text`` deltas and the final ``result`` from the daemon's NDJSON stream.
+        """Yield ``text`` deltas, ``tool_call`` requests and the final ``result`` from the daemon's NDJSON stream.
 
         Closing the generator closes the response, which tells the daemon to cancel the run.
         """
@@ -527,6 +546,9 @@ class DaemonClient:
             images=images,
             timeout=timeout,
             stream=True,
+            mode=mode,
+            tools=tools,
+            session=session,
         )
         credential = read_credential(self.credential_path)
         logger.info(
@@ -563,6 +585,16 @@ class DaemonClient:
                         if isinstance(text, str) and text:
                             yield {"type": "text", "text": text}
                         continue
+                    if event_type == "tool_call":
+                        arguments = event.get("arguments")
+                        yield {
+                            "type": "tool_call",
+                            "run_id": run_id,
+                            "call_id": event.get("call_id"),
+                            "name": event.get("name"),
+                            "arguments": arguments if isinstance(arguments, dict) else {},
+                        }
+                        continue
                     if event_type == "error":
                         raise self._error_from_payload(
                             event.get("error"),
@@ -589,6 +621,30 @@ class DaemonClient:
             raise self._connection_error(exc, provider, run_id) from exc
         finally:
             self._stop_cancel_watch(stop_watch, watcher)
+
+    def tool_result(
+        self,
+        run_id: str,
+        call_id: str,
+        content: Any,
+        *,
+        is_error: bool,
+        provider: str | None = None,
+    ) -> bool:
+        """Deliver one tool result to a running run; ``False`` means the run already ended."""
+        try:
+            self._request(
+                "POST",
+                f"/v1/runs/{run_id}/tool-results",
+                json_body={"call_id": call_id, "content": content, "is_error": is_error},
+                provider=provider,
+                timeout=10.0,
+            )
+        except AgentProviderError as exc:
+            if exc.code in {"run_not_found", "not_found"}:
+                return False
+            raise
+        return True
 
     def cancel(self, run_id: str, *, provider: str | None = None) -> dict[str, Any]:
         try:

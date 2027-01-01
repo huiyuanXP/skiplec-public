@@ -467,6 +467,10 @@ describe('error rule coverage', () => {
       'Skiplec daemon 返回的 Provider 目录无效：provider_catalog[0].capabilities.streaming 必须是布尔值。请检查宿主机上的 Provider 配置。',
     ],
     [
+      'Skiplec daemon returned an invalid provider catalog: provider_catalog[0].capabilities.sessions must be a boolean',
+      'Skiplec daemon 返回的 Provider 目录无效：provider_catalog[0].capabilities.sessions 必须是布尔值。请检查宿主机上的 Provider 配置。',
+    ],
+    [
       'Timed out waiting for the Skiplec daemon at http://host.docker.internal:17890. Retry the request or raise SKIPLEC_DAEMON_RUN_TIMEOUT_SEC.',
       '等待 http://host.docker.internal:17890 上的 Skiplec daemon 响应超时。请重试请求，或调高 SKIPLEC_DAEMON_RUN_TIMEOUT_SEC。',
     ],
@@ -535,8 +539,12 @@ describe('error rule coverage', () => {
       'Agent Provider“codex”用完了本次运行的时间。请每次少选几个步骤，再重试。',
     ],
     [
-      "Claude Code is not supported for this step yet: it runs one-shot tasks, and this step needs Skiplec's tool loop. Choose an API model for this step.",
-      'Claude Code 暂不支持此步骤：它只执行一次性任务，此步骤需要 Skiplec 的工具循环。请选择 API 模型。',
+      "Claude Code needs a newer Skiplec daemon to hold a conversation. Update Skiplec on the computer that runs the daemon and restart the daemon, or choose another model.",
+      'Claude Code 需要更新版本的 Skiplec daemon 才能对话。请在运行 daemon 的电脑上更新 Skiplec 并重启 daemon，或改选其他模型。',
+    ],
+    [
+      "Claude Code is not supported for this step yet: this step runs in Skiplec's built-in agent. Choose an API model for this step.",
+      'Claude Code 暂不支持此步骤：此步骤由 Skiplec 内置的 Agent 执行。请选择 API 模型。',
     ],
     [
       "Claude Code runs one-shot tasks in Skiplec, and writing a note by chapters needs Skiplec's tool loop. Start the new note again and choose a Pi model as the note generation model.",
@@ -756,7 +764,27 @@ describe('error rule coverage', () => {
     ],
     [
       "Agent Provider 'codex' run was cancelled: Skiplec daemon shut down before the run finished",
-      'Agent Provider“codex”的运行已取消：Skiplec daemon 在运行结束前关闭',
+      'Agent Provider“codex”的运行已取消：Skiplec daemon 在运行结束前关闭。请重新启动 daemon 后重试。',
+    ],
+    [
+      "Agent Provider 'claude' task failed: Claude Code used all of its tool turns before answering. Ask a narrower question, then retry.",
+      'Agent Provider“claude”任务失败：Claude Code 在回答前用完了所有工具调用轮次。请缩小问题范围后重试。',
+    ],
+    [
+      "Agent Provider 'antigravity' had actions denied: Antigravity tried actions that Skiplec does not allow (Run shell command) and wrote no answer. Retry, or choose another model.",
+      'Agent Provider“antigravity”有操作被拒绝：Antigravity 尝试了 Skiplec 不允许的操作（Run shell command），且未给出回答。请重试或选择其他模型。',
+    ],
+    [
+      "Agent Provider 'codex' could not deliver a tool result: connection reset",
+      'Agent Provider“codex”无法提交工具结果：connection reset。请稍后重试。',
+    ],
+    [
+      'Antigravity does not offer mode "plan"; available modes: default',
+      'Antigravity 不提供模式“plan”，请选择其他模式。可用模式：default',
+    ],
+    [
+      'Unsupported Claude Code mode: plan2. Use default or plan.',
+      '不支持 Claude Code 模式“plan2”。请使用 default 或 plan。',
     ],
     [
       "Agent Provider 'codex' run was cancelled: Client disconnected; the daemon cancelled the run",

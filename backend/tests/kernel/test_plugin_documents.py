@@ -23,12 +23,15 @@ from app.auth.dependencies import CurrentUser, get_current_user
 from app.core.config import settings
 from app.core.db import engine
 from app.core.db_models import AuthUser
+from app.kernel import plugin_registry
 from app.kernel.artifacts import get_artifact_store
 from app.kernel.operations import ALL_SCOPES, OperationCaller, OperationError, execute_operation
+from app.kernel.plugin_registry import PluginInfo
 from app.kernel.proposals import apply_proposal, get_proposal
 from app.main import app
 from app.notes import trash, trash_store
 from app.persistence import artifacts as data_api_artifacts
+from app.persistence import plugin_documents as index
 from app.persistence import task_jobs as data_api_tasks
 from app.shared.path_helper import UniversalFileHandler, get_app_dir
 from app.shared.s3_service import S3Service
@@ -39,7 +42,7 @@ pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="ker
 
 _TABLES = (
     "artifacts, artifact_heads, op_records, workspace_migrations, plugin_documents, "
-    "plugin_document_links, courses, knowledge_points, note_trash, note_folders, task_jobs"
+    "plugin_document_links, plugin_titles, courses, knowledge_points, note_trash, note_folders, task_jobs"
 )
 
 
@@ -328,6 +331,76 @@ def test_other_plugin_and_other_user_get_not_found_for_the_document_id(harness):
     assert _put(other_user, base_version=0).id != document.id
     intact = execute_operation("plugin_document.get", {"document_id": document.id}, owner)
     assert (intact.version, intact.title, intact.markdown) == (1, "Cards", "body\n")
+
+
+def test_list_documents_filters_by_plugin_id_and_restricts_plugin_callers(harness):
+    ghost = harness.plugin()
+    other = harness.plugin("other-plugin")
+    session = harness.session()
+    _put(ghost, key="ghost-card", base_version=0)
+    _put(other, key="other-card", base_version=0)
+    _put(other, key="other-deck", collection="decks", base_version=0)
+
+    listed = execute_operation("plugin_document.list", {"plugin_id": "other-plugin", "limit": 1}, session)
+    assert listed.total == 2
+    assert len(listed.documents) == 1 and listed.documents[0].plugin_id == "other-plugin"
+    assert execute_operation("plugin_document.list", {}, session).total == 3
+
+    own = execute_operation("plugin_document.list", {"plugin_id": "ghost"}, ghost)
+    assert own.total == 1
+    assert [(item.plugin_id, item.key) for item in own.documents] == [("ghost", "ghost-card")]
+    with pytest.raises(OperationError) as error:
+        execute_operation("plugin_document.list", {"plugin_id": "other-plugin"}, ghost)
+    assert (error.value.status_code, error.value.code) == (403, "forbidden")
+
+
+def test_list_documents_search_matches_titles_case_insensitively_and_literally(harness):
+    plugin = harness.plugin()
+    session = harness.session()
+    _put(plugin, key="percent", title="100% Pure", base_version=0)
+    _put(plugin, key="thousand", title="1000 items", base_version=0)
+    _put(plugin, key="cards", title="Study Cards", base_version=0)
+    _put(plugin, key="path", title="a\\b", base_version=0)
+
+    def listed(query: str) -> list[str]:
+        result = execute_operation("plugin_document.list", {"query": query}, session)
+        return sorted(item.key for item in result.documents)
+
+    assert listed("STUDY") == ["cards"]
+    assert listed("100%") == ["percent"]
+    assert listed("%") == ["percent"]
+    assert listed("_") == []
+    assert listed("a\\b") == ["path"]
+
+
+def test_summaries_keep_recorded_plugin_titles_and_count_visible_owned_documents(harness, monkeypatch):
+    monkeypatch.setitem(
+        plugin_registry._plugins,
+        "ghost",
+        PluginInfo(id="ghost", text={"en": {"title": "Study cards"}, "zh": {"title": "学习卡片"}}),
+    )
+    plugin = harness.plugin()
+    alice_live = _put(plugin, key="deck", title="Deck", base_version=0)
+    alice_trashed = _put(plugin, key="trashed", title="Trashed", base_version=0)
+    assert execute_operation(
+        "plugin_document.delete", {"document_id": alice_trashed.id}, harness.session()
+    ).success is True
+    bob_plugin = harness.plugin("ghost", harness.bob)
+    _put(bob_plugin, key="deck", title="Deck", base_version=0)
+    _put(bob_plugin, key="extra", title="Extra", base_version=0)
+
+    monkeypatch.delitem(plugin_registry._plugins, "ghost")
+
+    with trash_store._transaction() as tx:
+        alice = index.summaries(tx, harness.alice.clerk_user_id)
+        bob = index.summaries(tx, harness.bob.clerk_user_id)
+
+    assert set(alice) == {"ghost"}
+    assert alice["ghost"]["count"] == 1
+    assert alice["ghost"]["titles"] == {"en": "Study cards", "zh": "学习卡片"}
+    assert alice["ghost"]["updated_at"] == alice_live.updated_at
+    assert bob["ghost"]["count"] == 2
+    assert bob["ghost"]["titles"] == {"en": "Study cards", "zh": "学习卡片"}
 
 
 def test_dead_links_are_not_found_and_leave_no_document(harness):

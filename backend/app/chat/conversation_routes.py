@@ -38,8 +38,7 @@ from app.chat.turns import ChatTurnKind
 from app.core.db_models import MAX_CONVERSATION_NOTE_ID_LENGTH
 from app.core.errors import capture_error
 from app.gateway.capabilities import Capability
-from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch
-from app.llm.model_efforts import supported_efforts
+from app.llm.endpoint_config_service import resolve_endpoint_for_dispatch, validate_thinking
 from app.llm.model_source import agent_provider_id
 from app.notes import trash
 from app.notes.chat_identity import NoteIdFormat, migrate_chat_note_ids, resolve_chat_key
@@ -498,21 +497,6 @@ def _validate_conversation_scope(current_user: CurrentUser, scope: ChatSourceSco
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
 
 
-def _validate_thinking(model: str | None, thinking: str | None) -> None:
-    """Reject a thinking effort the model does not offer; an empty value means the model default."""
-    if not thinking:
-        return
-    supported = supported_efforts(model or "")
-    if thinking in supported:
-        return
-    detail = (
-        f"Model '{model or ''}' supports these thinking efforts: {', '.join(supported)}"
-        if supported
-        else f"Model '{model or ''}' supports no thinking efforts"
-    )
-    raise HTTPException(status_code=422, detail=detail)
-
-
 def _migrate_history(user: CurrentUser) -> None:
     try:
         migrate_chat_note_ids(user.username, user.clerk_user_id)
@@ -567,7 +551,7 @@ def create_conversation(
     """
     request = request or CreateConversationRequest()
     _validate_conversation_scope(current_user, request.resource_scope)
-    _validate_thinking(request.model, request.thinking)
+    validate_thinking(current_user.clerk_user_id, request.provider, request.model, request.thinking)
     key = _document_key(current_user, request.note_id, request.note_id_format)
     if request.note_id and not key:
         raise HTTPException(status_code=409, detail="Ambiguous chat note ID")
@@ -629,7 +613,7 @@ def append_messages(
     Replaying a stored message id is a no-op. `replace_from` drops that message and the ones after it first,
     which is how a retry replaces the failed turn.
     """
-    _validate_thinking(request.model, request.thinking)
+    validate_thinking(current_user.clerk_user_id, request.provider, request.model, request.thinking)
     try:
         summary = conversation_service.append_messages(
             conversation_id,
@@ -739,7 +723,7 @@ def update_conversation(
     if "title" in request.model_fields_set and request.title is not None:
         changes["title"] = request.title
     if "model" in request.model_fields_set and request.model is not None:
-        _validate_thinking(request.model, request.thinking)
+        validate_thinking(clerk_user_id, request.provider, request.model, request.thinking)
         changes["model"] = request.model
         changes["provider"] = request.provider or ""
         changes["thinking"] = request.thinking or ""
@@ -853,7 +837,7 @@ def _start_turn(
         conversation_id=cid,
         clerk_user_id=uid,
         kind=ChatTurnKind.name,
-        provider="pi",
+        provider=agent_provider_id(request.provider) or "pi",
         request=payload,
         owner=runtime.owner_id(),
     )
@@ -903,13 +887,13 @@ def start_turn(
 ) -> StartTurnResponse:
     if runtime.draining():
         raise HTTPException(503, "Server is shutting down")
-    _validate_thinking(request.model, request.thinking)
+    validate_thinking(current_user.clerk_user_id, request.provider, request.model, request.thinking)
     if agent_provider_id(request.provider) is not None:
         resolve_endpoint_for_dispatch(
             current_user.clerk_user_id,
             request.provider,
             request.model,
-            needs=Capability.TOOLS,
+            needs=Capability.SESSION,
         )
     try:
         # The account lock serializes cap eviction and joins store.start to the conversation transaction.

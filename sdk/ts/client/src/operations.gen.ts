@@ -44,6 +44,10 @@ export type KnowledgeKind = 'memory' | 'concept' | 'procedure' | 'design'
  * Where a definition's text comes from.
  */
 export type DefinitionSource = 'user' | 'note' | 'wikipedia'
+/**
+ * How much explanation a mastered score gets and whether the note body highlights it.
+ */
+export type MasteryLevel = 'low' | 'partial' | 'mastered'
 export type SuggestionState = 'suggested' | 'accepted' | 'ignored'
 export type QuestionType = 'choice' | 'numeric' | 'open'
 /**
@@ -795,6 +799,7 @@ export interface KnowledgeOperationsPointResponse {
   source_task_id: string | null
   course_id: string | null
   mastery: number
+  mastery_level: MasteryLevel
   mastery_source: string
   needs_attention: boolean
   review_step: number
@@ -832,6 +837,7 @@ export interface ExplainPoint {
 export interface ExplanationResponse {
   id: string
   text: string
+  summary: string
   created_at: string
   stale: boolean
   has_previous: boolean
@@ -859,6 +865,7 @@ export interface PointDetailResponse {
   source_task_id: string | null
   course_id: string | null
   mastery: number
+  mastery_level: MasteryLevel
   mastery_source: string
   needs_attention: boolean
   review_step: number
@@ -1034,6 +1041,7 @@ export interface PointEditResponse {
   source_task_id: string | null
   course_id: string | null
   mastery: number
+  mastery_level: MasteryLevel
   mastery_source: string
   needs_attention: boolean
   review_step: number
@@ -1453,6 +1461,7 @@ export interface UpdatePaperFolderRequest {
 }
 export interface PluginList {
   plugins: PluginView[]
+  uninstalled: UninstalledPlugin[]
 }
 export interface PluginView {
   id: string
@@ -1469,6 +1478,7 @@ export interface PluginView {
   permissions: string[]
   operations: string[]
   purposes: PluginPurpose[]
+  document_count: number
   failed_events: number
   last_event_error: string | null
 }
@@ -1477,6 +1487,14 @@ export interface PluginPurpose {
   usage_label: {
     [k: string]: string
   }
+}
+export interface UninstalledPlugin {
+  id: string
+  titles: {
+    [k: string]: string
+  }
+  document_count: number
+  updated_at: string
 }
 export interface PluginRequest {
   plugin_id: string
@@ -1540,9 +1558,11 @@ export interface PluginDocumentVersion {
 export interface ListPluginDocuments {
   limit?: number
   offset?: number
+  plugin_id?: string | null
   collection?: string | null
   key?: string | null
   link?: string | null
+  query?: string | null
 }
 export interface PluginDocumentList {
   documents: PluginDocumentSummary[]

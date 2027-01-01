@@ -231,6 +231,7 @@ class ExplainPoint(TypedDict):
 class ExplanationResponse(TypedDict):
     id: str
     text: str
+    summary: str
     created_at: str
     stale: bool
     has_previous: bool
@@ -386,9 +387,11 @@ class ListPaperFoldersRequest(TypedDict):
 class ListPluginDocuments(TypedDict):
     limit: NotRequired[int]
     offset: NotRequired[int]
+    plugin_id: NotRequired[str | None]
     collection: NotRequired[str | None]
     key: NotRequired[str | None]
     link: NotRequired[str | None]
+    query: NotRequired[str | None]
 
 
 class ListPlugins(TypedDict):
@@ -402,6 +405,9 @@ class ListProposals(TypedDict):
 
 class ListSources(TypedDict):
     pass
+
+
+type MasteryLevel = Literal["low", "partial", "mastered"]
 
 
 class MatchText(TypedDict):
@@ -624,6 +630,7 @@ class PluginView(TypedDict):
     permissions: list[str]
     operations: list[str]
     purposes: list[PluginPurpose]
+    document_count: int
     failed_events: int
     last_event_error: str | None
 
@@ -649,6 +656,7 @@ class PointEditResponse(TypedDict):
     source_task_id: str | None
     course_id: str | None
     mastery: int
+    mastery_level: MasteryLevel
     mastery_source: str
     needs_attention: bool
     review_step: int
@@ -1054,6 +1062,13 @@ class UndoChange(TypedDict):
     change_id: str
 
 
+class UninstalledPlugin(TypedDict):
+    id: str
+    titles: dict[str, str]
+    document_count: int
+    updated_at: str
+
+
 class UpdatePaperFolderRequest(TypedDict):
     folder_id: str
     base_version: int
@@ -1140,6 +1155,7 @@ class KnowledgeOperationsPointResponse(TypedDict):
     source_task_id: str | None
     course_id: str | None
     mastery: int
+    mastery_level: MasteryLevel
     mastery_source: str
     needs_attention: bool
     review_step: int
@@ -1408,6 +1424,7 @@ class PluginDocumentList(TypedDict):
 
 class PluginList(TypedDict):
     plugins: list[PluginView]
+    uninstalled: list[UninstalledPlugin]
 
 
 class PointDetailResponse(TypedDict):
@@ -1421,6 +1438,7 @@ class PointDetailResponse(TypedDict):
     source_task_id: str | None
     course_id: str | None
     mastery: int
+    mastery_level: MasteryLevel
     mastery_source: str
     needs_attention: bool
     review_step: int
